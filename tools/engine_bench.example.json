@@ -1,0 +1,37 @@
+{
+ "_doc": "Example config for tools/engine_bench.py. Paths are placeholders: copy this file, point the vars at your binaries and models. An engine = one entry. Strings may use {gguf} {port} {ctx} {threads} {uuid} {numa} {workdir} {tokenizer_dir} {card_total_mib} {vram_budget_mib} {vram_reserve_mib} and any var (engine vars, card vars, model vars, --var k=v).",
+ "out": "engine-bench-out",
+ "reference": "llama.cpp",
+ "port_base": 18700,
+ "threads": 8,
+ "cards": {
+  "gpu0": {"uuid": "GPU-00000000-0000-0000-0000-000000000000", "numa": 0, "vars": {"vk_index": "0"}}
+ },
+ "models": {
+  "my-moe-q4": {"gguf": "/path/to/model.gguf", "arch": "lfm2moe", "tokenizer_dir": "/path/to/pack/tokenizer", "ctx": 20480,
+                "think": false, "budget_vars": {"10240": {"ncmoe": "18", "moe_cache_mib": "6500"}}}
+ },
+ "engines": {
+  "llama.cpp": {
+   "ours": false, "archs": ["*"],
+   "vars": {"llama_dir": "/path/to/llama.cpp/build"},
+   "env": {"LD_LIBRARY_PATH": "{llama_dir}/bin"},
+   "cmd": ["{llama_dir}/bin/llama-server", "-m", "{gguf}", "-ngl", "99", "-fa", "on", "-c", "{ctx}", "-np", "1", "-t", "{threads}",
+           "--host", "127.0.0.1", "--port", "{port}", "--no-webui", "--jinja"],
+   "budget": {"args": ["-ncmoe", "{ncmoe}"]},
+   "ready": "/health",
+   "version": {"cmd": ["{llama_dir}/bin/llama-server", "--version"], "files": ["{llama_dir}/bin/llama-server"]}
+  },
+  "polystrata": {
+   "ours": true, "archs": ["lfm2moe", "qwen35moe", "gemma4"],
+   "vars": {"strata_exe": "/path/to/strata-poly", "strata_src": "/path/to/this/repo", "strata_py": "python3", "cuda_libs": "/usr/local/cuda/lib64"},
+   "cmd": ["{strata_py}", "{strata_src}/serve/server.py", "--engine", "strata", "--config", "{workdir}/strata.json", "--host", "127.0.0.1", "--port", "{port}"],
+   "files": {"strata.json": {"exe": "{strata_exe}", "args": ["--model", "{gguf}", "--max-context", "{ctx}", "--threads", "{threads}", "--vram-reserve-mib", "{vram_reserve_mib}"],
+                             "cwd": "{workdir}", "tokenizer": "{tokenizer_dir}", "model_name": "bench", "log": "{workdir}/engine.log",
+                             "lib_dirs": ["{cuda_libs}"], "env": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "{uuid}"}}},
+   "budget": {"args": []},
+   "ready": "/v1/models",
+   "version": {"files": ["{strata_exe}"], "git": ["{strata_src}"]}
+  }
+ }
+}
