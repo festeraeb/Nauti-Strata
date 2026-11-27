@@ -1113,18 +1113,33 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_kernel(ConvMixArgs c
     for (int s = 0; s < NS; ++s)
 #pragma unroll
         for (int k = 0; k <= NQ; ++k) sum[s][k] = 0.0f;
+    const bool fast4 = (c.taps == 4);
 #pragma unroll
     for (int h = 0; h < kMixHeld; ++h) {
         const int i = tid + h * kMixThreads;
         if (i < n_embd) {
             const float x0 = c.cx[i];
             float cacc = 0.0f;
-            for (int j = 0; j < c.taps - 1; ++j)
-                cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
-            cacc += x0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+            if (fast4) {
+                const float4 cw4 = reinterpret_cast<const float4*>(c.cw)[i];
+                const float s0 = c.state[i];
+                const float s1 = c.state[size_t(n_embd) + i];
+                const float s2 = c.state[size_t(2) * n_embd + i];
+                cacc += s0 * cw4.x;
+                cacc += s1 * cw4.y;
+                cacc += s2 * cw4.z;
+                cacc += x0 * cw4.w;
+                c.state[i] = s1;
+                c.state[size_t(n_embd) + i] = s2;
+                c.state[size_t(2) * n_embd + i] = x0;
+            } else {
+                for (int j = 0; j < c.taps - 1; ++j)
+                    cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
+                cacc += x0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+                conv_state_at(c.cx, c.state, n_embd, c.taps, 1, i);
+            }
             const float y = (x0 + cacc) * c.cnorm;
             c.ao[i] = y;
-            conv_state_at(c.cx, c.state, n_embd, c.taps, 1, i);
             const float old_r = c.acc[i];
             float new_r;
             if (c.mode == 0) {
@@ -1162,17 +1177,31 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_rows_kernel(ConvMixA
     for (int s = 0; s < NS; ++s)
 #pragma unroll
         for (int k = 0; k <= NQ; ++k) sum[s][k] = 0.0f;
+    const bool fast4 = (c.taps == 4);
 #pragma unroll
     for (int h = 0; h < kMixHeld; ++h) {
         const int i = tid + h * kMixThreads;
         if (i < n_embd) {
+            const float xt = c.cx[row + i];
             float cacc = 0.0f;
-            for (int j = 0; j < c.taps; ++j) {
-                const int u = t - (c.taps - 1 - j);
-                const float pv = u >= 0 ? c.cx[size_t(u) * n_embd + i] : c.state[size_t(c.taps - 1 + u) * n_embd + i];
-                cacc += pv * c.cw[size_t(i) * c.taps + j];
+            if (fast4) {
+                const float4 cw4 = reinterpret_cast<const float4*>(c.cw)[i];
+                const float p0 = t >= 3 ? c.cx[size_t(t - 3) * n_embd + i] : c.state[size_t(t) * n_embd + i];
+                const float p1 = t >= 2 ? c.cx[size_t(t - 2) * n_embd + i] : c.state[size_t(t + 1) * n_embd + i];
+                const float p2 = t >= 1 ? c.cx[size_t(t - 1) * n_embd + i] : c.state[size_t(t + 2) * n_embd + i];
+                cacc += p0 * cw4.x;
+                cacc += p1 * cw4.y;
+                cacc += p2 * cw4.z;
+                cacc += xt * cw4.w;
+            } else {
+                for (int j = 0; j < c.taps; ++j) {
+                    const int u = t - (c.taps - 1 - j);
+                    const float pv =
+                        u >= 0 ? c.cx[size_t(u) * n_embd + i] : c.state[size_t(c.taps - 1 + u) * n_embd + i];
+                    cacc += pv * c.cw[size_t(i) * c.taps + j];
+                }
             }
-            const float y = (c.cx[row + i] + cacc) * c.cnorm;
+            const float y = (xt + cacc) * c.cnorm;
             c.ao[row + i] = y;
             const float old_r = c.acc[row + i];
             float new_r;
@@ -1220,31 +1249,49 @@ template <int NS, int NQ>
 __global__ void __launch_bounds__(kMixThreads) ink_moe_conv_mix_kernel(MoeConvMixArgs c, int n_embd) {
     pdl_trigger();
     pdl_wait();
+    __shared__ float swk[16];
     const int tid = threadIdx.x;
+    if (tid < c.n_used && tid < 16) swk[tid] = c.mscale ? c.mw[tid] * c.mscale[c.mids[tid]] : c.mw[tid];
+    __syncthreads();
     float x[kMixHeld][NS];
     float sum[NS][1 + NQ];
 #pragma unroll
     for (int s = 0; s < NS; ++s)
 #pragma unroll
         for (int k = 0; k <= NQ; ++k) sum[s][k] = 0.0f;
+    const bool fast4 = (c.taps == 4);
 #pragma unroll
     for (int h = 0; h < kMixHeld; ++h) {
         const int i = tid + h * kMixThreads;
         if (i < n_embd) {
             float ms = 0.0f;
             for (int k = 0; k < c.n_used; ++k) {
-                const float wk = c.mscale ? c.mw[k] * c.mscale[c.mids[k]] : c.mw[k];
+                const float wk = k < 16 ? swk[k] : (c.mscale ? c.mw[k] * c.mscale[c.mids[k]] : c.mw[k]);
                 ms += wk * c.mx[size_t(k) * n_embd + i];
             }
             const float f0 = 0.0f + ms;
             c.fo[i] = f0;
             float cacc = 0.0f;
-            for (int j = 0; j < c.taps - 1; ++j)
-                cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
-            cacc += f0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+            if (fast4) {
+                const float4 cw4 = reinterpret_cast<const float4*>(c.cw)[i];
+                const float s0 = c.state[i];
+                const float s1 = c.state[size_t(n_embd) + i];
+                const float s2 = c.state[size_t(2) * n_embd + i];
+                cacc += s0 * cw4.x;
+                cacc += s1 * cw4.y;
+                cacc += s2 * cw4.z;
+                cacc += f0 * cw4.w;
+                c.state[i] = s1;
+                c.state[size_t(n_embd) + i] = s2;
+                c.state[size_t(2) * n_embd + i] = f0;
+            } else {
+                for (int j = 0; j < c.taps - 1; ++j)
+                    cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
+                cacc += f0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+                conv_state_at(c.fo, c.state, n_embd, c.taps, 1, i);
+            }
             const float y = (f0 + cacc) * c.cnorm;
             c.fc[i] = y;
-            conv_state_at(c.fo, c.state, n_embd, c.taps, 1, i);
             const float new_r = c.acc[i] + y * c.a_scale;
             c.acc[i] = new_r;
             float q[NQ];
@@ -4687,8 +4734,9 @@ __device__ __forceinline__ void ds_span(const DsPos& p, int nb, int window, long
     per = (int) (((nk + kDsSplits - 1) / kDsSplits + kDsTile - 1) / kDsTile * kDsTile);
 }
 
-constexpr int kDsSmTile = 8;
+constexpr int kDsSmTile = 16;
 
+template <bool HAS_TAGS>
 __global__ void __launch_bounds__(1024) ds_part_kernel(const float* q, const __half* keys, const __half* vals,
                                                       const long long* tags, long long cap, DsPos p, int nb,
                                                       int window, int heads, int kv_heads, float scale, float* part) {
@@ -4711,25 +4759,37 @@ __global__ void __launch_bounds__(1024) ds_part_kernel(const float* q, const __h
     const int tid = r * 32 + lane, nthreads = int(blockDim.y) * 32;
     __shared__ __align__(16) __half sk[kDsSmTile][kDsHead];
     __shared__ __align__(16) __half sv[kDsSmTile][kDsHead];
-    __shared__ long long s_cell[kDsSmTile];
-    __shared__ uint8_t s_valid[kDsSmTile];
+    __shared__ long long s_cell[HAS_TAGS ? kDsSmTile : 1];
+    __shared__ uint8_t s_valid[HAS_TAGS ? kDsSmTile : 1];
+    const bool direct = !HAS_TAGS && (lo + k1 <= cap);
     for (long long kt = k0; kt < k1; kt += kDsSmTile) {
         const int n_t = (int) min((long long) kDsSmTile, k1 - kt);
-        if (tid < kDsSmTile) {
-            if (tid < n_t) {
-                const long long au = lo + kt + tid;
-                const long long cu = au % cap;
-                s_cell[tid] = cu;
-                s_valid[tid] = (!tags || tags[cu] == au) ? 1 : 0;
-            } else {
-                s_valid[tid] = 0;
+        if constexpr (HAS_TAGS) {
+            if (tid < kDsSmTile) {
+                if (tid < n_t) {
+                    const long long au = lo + kt + tid;
+                    const long long cu = au % cap;
+                    s_cell[tid] = cu;
+                    s_valid[tid] = (tags[cu] == au) ? 1 : 0;
+                } else {
+                    s_valid[tid] = 0;
+                }
             }
-        }
-        __syncthreads();
-        for (int idx = tid; idx < n_t * (kDsHead / 8); idx += nthreads) {
-            const int u = idx >> 4, v8 = (idx & 15) * 8;
-            if (s_valid[u]) {
-                const size_t o = (size_t) s_cell[u] * cell_stride + g_off + v8;
+            __syncthreads();
+            for (int idx = tid; idx < n_t * (kDsHead / 8); idx += nthreads) {
+                const int u = idx >> 4, v8 = (idx & 15) * 8;
+                if (s_valid[u]) {
+                    const size_t o = (size_t) s_cell[u] * cell_stride + g_off + v8;
+                    *reinterpret_cast<uint4*>(&sk[u][v8]) = *reinterpret_cast<const uint4*>(keys + o);
+                    *reinterpret_cast<uint4*>(&sv[u][v8]) = *reinterpret_cast<const uint4*>(vals + o);
+                }
+            }
+        } else {
+            for (int idx = tid; idx < n_t * (kDsHead / 8); idx += nthreads) {
+                const int u = idx >> 4, v8 = (idx & 15) * 8;
+                const long long au = lo + kt + u;
+                const long long cu = direct ? au : (au % cap);
+                const size_t o = (size_t) cu * cell_stride + g_off + v8;
                 *reinterpret_cast<uint4*>(&sk[u][v8]) = *reinterpret_cast<const uint4*>(keys + o);
                 *reinterpret_cast<uint4*>(&sv[u][v8]) = *reinterpret_cast<const uint4*>(vals + o);
             }
@@ -4740,7 +4800,8 @@ __global__ void __launch_bounds__(1024) ds_part_kernel(const float* q, const __h
             float tm = m;
 #pragma unroll
             for (int u = 0; u < kDsSmTile; ++u) {
-                if (s_valid[u]) {
+                const bool ok = HAS_TAGS ? (s_valid[u] != 0) : (u < n_t);
+                if (ok) {
                     const __half2* kp = reinterpret_cast<const __half2*>(&sk[u][lane * 4]);
                     const float2 kf0 = __half22float2(kp[0]), kf1 = __half22float2(kp[1]);
                     const float d = warp_sum(q0 * kf0.x + q1 * kf0.y + q2 * kf1.x + q3 * kf1.y);
@@ -4757,7 +4818,8 @@ __global__ void __launch_bounds__(1024) ds_part_kernel(const float* q, const __h
                 m = tm;
 #pragma unroll
                 for (int u = 0; u < kDsSmTile; ++u) {
-                    if (s_valid[u]) {
+                    const bool ok = HAS_TAGS ? (s_valid[u] != 0) : (u < n_t);
+                    if (ok) {
                         const float w = expf(ds[u] - m);
                         l += w;
                         const __half2* vp = reinterpret_cast<const __half2*>(&sv[u][lane * 4]);
@@ -5869,9 +5931,15 @@ void ds_attend(const float* q, const uint16_t* keys, const uint16_t* vals, const
     const int grp = heads / kv_heads, R = rows * grp;
     if (heads % kv_heads || R < 1 || R > kDsRows)
         throw std::logic_error("ds_attend: more query rows a kv head than it holds");
-    ds_part_kernel<<<dim3(kv_heads, kDsSplits), dim3(32, R), 0, cs(stream)>>>(
-        q, (const __half*) keys, (const __half*) vals, tags, (long long) cap, p, rows, window, heads, kv_heads, scale,
-        part);
+    if (tags) {
+        ds_part_kernel<true><<<dim3(kv_heads, kDsSplits), dim3(32, R), 0, cs(stream)>>>(
+            q, (const __half*) keys, (const __half*) vals, tags, (long long) cap, p, rows, window, heads, kv_heads,
+            scale, part);
+    } else {
+        ds_part_kernel<false><<<dim3(kv_heads, kDsSplits), dim3(32, R), 0, cs(stream)>>>(
+            q, (const __half*) keys, (const __half*) vals, tags, (long long) cap, p, rows, window, heads, kv_heads,
+            scale, part);
+    }
     launched("ds_part");
     ds_join_kernel<<<dim3(rows, heads), kDsHead, 0, cs(stream)>>>(part, p, rows, window, heads, kv_heads, out,
                                                                   (QB*) q8);
