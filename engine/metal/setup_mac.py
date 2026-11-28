@@ -517,7 +517,7 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     use_draft = draft_on and not (a.family == "inkling" and eff_parallel >= 2)
     base = d.get("hf", fam["hf"]).format(q=model)
     for file in files:
-        asset(file, base + file.name + fam.get("remote_suffix", ""))
+        asset(file, base + file.name + d.get("remote_suffix", fam.get("remote_suffix", "")))
     S.check_shards(files)
     draft = None
     if use_draft and d.get("draft_model"):

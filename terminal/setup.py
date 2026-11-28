@@ -137,6 +137,7 @@ HF_REVISIONS = {
     "unsloth/DeepSeek-V4-Flash-0731-GGUF": "fbbb5b93fb787c21338159b0af3318bb3f4d9768",               # 2026-10-15
     "unsloth/LFM2.5-24B-A2B-GGUF": "aacc77834f6aa568c93b4dbd6d295059736be98c",                        # 2026-10-20
     "unsloth/Inkling-2-Mini-GGUF": "ea0c79b2ecd73669e774c8519b79bfabfddbc027",                        # 2026-11-21
+    "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF": "f0da1097633dd7c2f5733e4077cff861be122245",            # 2026-11-28 (GSQ-RCO IQ3_S)
     "LiquidAI/LFM2.5-24B-A2B-GGUF": "0912d33141f77e10705345a6732bfd83f0252fdc",                       # 2026-10-15
     "unsloth/flint-GGUF": "20468edfc38ab43d6914cc88b08cbecb05d0fc62",                                 # 2026-10-21
     "openbmb/MiniCPM-V-4.7-35B-A3B-gguf": "77f6d8cb08b2b115ce27d2e2ac1359e126921689",                   # 2026-10-12
@@ -935,9 +936,10 @@ FAMILIES = {
     # opt-in as for the other strata-poly families; on a Mac the engine keeps one sequence's state for it, so it answers
     # one request at a time there ("one_request": "mac": setup_mac.py writes "parallel": 1).  "vram_beside_gb" is the peak VRAM measured on an RTX 5090 with no expert on the card, a 10,081-token
     # prompt read 1,024 tokens at a time at a 32K context (2,916 MiB), plus the rows of the context's other tokens.
-    "inkling": {"title": "Inkling 2 Mini", "by": "Thinking Machines; quantized by Unsloth",
+    "inkling": {"title": "Inkling 2 Mini", "by": "Thinking Machines; quantized by Unsloth and ISTA-DASLab",
                 "about": "experimental, on the strata-poly engine: one NVIDIA card, Linux or Windows, or a Mac (beta); "
-                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 13.6 or 9.1 GB",
+                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 11.4 "
+                         "(GSQ-RCO IQ3_S), 13.6 or 9.1 GB",
                 "hf": hf("unsloth/Inkling-2-Mini-GGUF") + "Mainline_Support/", "file": "Inkling-2-Mini-{q}.gguf",
                 "remote_suffix": "_file", "shards": 1,
                 "tag": "inkling-", "name": "inkling-2-mini", "engine": "poly", "vision": True, "experimental": True,
@@ -952,7 +954,7 @@ FAMILIES = {
                 "draft_hf": hf("unsloth/Inkling-2-Mini-GGUF"),
                 "mmproj_hf": hf("unsloth/Inkling-2-Mini-GGUF"), "mmproj": "mmproj-F16.gguf", "mac_vision_cpu": True,
                 # the sizes run on a Mac (an M5 Ultra, 256 GB): setup_mac.py takes the first that fits the Mac's memory
-                "mac_measured": ("UD-Q3_K_XL", "UD-Q2_K_XL"),
+                "mac_measured": ("IQ3_S", "UD-Q3_K_XL", "UD-Q2_K_XL"),
                 "vision_gb": 0.7, "vision_vram_gb": 1.3,
                 # UD-Q3_K_XL on the RTX 4070 Laptop (8 GB), the README's benchmark, medians of 3 rounds: 43.7 -> 55.8
                 # tokens/s written in the short chat, 439 -> 466 read and 33.6 -> 41.9 written after the long prompt;
@@ -965,6 +967,14 @@ FAMILIES = {
                                           "download_gb": 18.0, "ram_gb": 21, "arena_gb": 15.797846016,
                                           "vram_beside_gb": 3.7,
                                           "draft_model": "dspark-Inkling-2-Mini-Q8_0.gguf"},
+                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 12/16 GB cards whole, and DSpark drafter",
+                                     "hf": hf("ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"),
+                                     "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+                                     "remote_suffix": "",
+                                     "draft_hf": hf("unsloth/Inkling-2-Mini-GGUF"),
+                                     "download_gb": 11.8, "ram_gb": 15, "arena_gb": 9.523298304,
+                                     "vram_beside_gb": 3.5,
+                                     "draft_model": "dspark-Inkling-2-Mini-Q8_0.gguf"},
                            "UD-Q3_K_XL": {"about": "3-bit i-quant and 4-bit experts mixed, and DSpark drafter",
                                           "download_gb": 14.0, "ram_gb": 17, "arena_gb": 12.198739968,
                                           "vram_beside_gb": 3.6,
@@ -975,6 +985,8 @@ FAMILIES = {
                                           "draft_model": "dspark-Inkling-2-Mini-Q8_0.gguf"}},
                 "sha256": {"Inkling-2-Mini-UD-Q4_K_XL.gguf":
                            (17629760736, "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"),
+                           "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf":
+                           (11425259648, "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"),
                            "Inkling-2-Mini-UD-Q3_K_XL.gguf":
                            (13631779296, "e2d03e8c92ac21cff0e3309b95f40dfd27d1825184f0d2bc09db249797273639"),
                            "Inkling-2-Mini-UD-Q2_K_XL.gguf":
@@ -10810,9 +10822,9 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
     eff_parallel = (a.parallel if a.parallel >= 2 else 1) if a.parallel is not None else (
         1 if fam.get("one_request") is True else poly_saved_parallel([cfg_path, earlier]))
     # Inkling 2's DSpark drafter runs on one NVIDIA card or a Mac, one sequence at a time: skip it automatically on AMD
-    # HIP, with --layer-split, when "parallel" >= 2, or by default on a card that holds only part of the experts
-    # (0.4 GB for the drafter crowds out cached experts; --mtp on opts in).
-    inkling_part = family == "inkling" and not multi and poly_held_gb(d, vram) < d["arena_gb"]
+    # HIP, with --layer-split, when "parallel" >= 2, or by default on a card that cannot hold every expert beside the
+    # drafter's ~0.6 GiB footprint (crowding out even a few experts disables full-VRAM drafting; --mtp on opts in).
+    inkling_part = family == "inkling" and not multi and poly_held_gb(d, vram - 0.6) < d["arena_gb"]
     skip_inkling_draft = family == "inkling" and (
         bool(hip) or bool(multi) or bool(a.layer_split) or eff_parallel >= 2
         or (inkling_part and getattr(a, "mtp", None) != "on"))
@@ -10904,7 +10916,7 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
                 ok(f"{s.name} already downloaded")
                 continue
             rel = s.relative_to(models_dir).as_posix() if s.is_relative_to(models_dir) else s.name
-            download(d.get("hf", fam["hf"]) + rel + fam.get("remote_suffix", ""), s)
+            download(d.get("hf", fam["hf"]) + rel + d.get("remote_suffix", fam.get("remote_suffix", "")), s)
     check_shards(shards)
     # a size from another repository can ship a draft model or an image encoder of the family's file names
     sha = {**fam["sha256"], **d.get("sha256", {})}

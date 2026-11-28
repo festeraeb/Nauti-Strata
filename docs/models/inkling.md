@@ -279,7 +279,7 @@ rows took 3.4 s.
 | | |
 | --- | --- |
 | **Graphics card** | One **NVIDIA** card with **8 GB of VRAM or more**. It has run on an RTX 5090 (32 GB) and on an RTX 4070 Laptop (8 GB). About 3.7 GB are taken before any expert at a 32K context. Or an **Apple Silicon Mac** (beta): it has run on an M5 Ultra. |
-| **RAM** | About **21, 17 or 13 GB** beside an 8 GB card for UD-Q4_K_XL, UD-Q3_K_XL and UD-Q2_K_XL, the installer's estimate. A 32 GB card holds any of them whole. On a Mac, setup takes UD-Q3_K_XL from 32 GB of unified memory and UD-Q2_K_XL below that. |
+| **RAM** | About **21, 15, 17 or 13 GB** beside an 8 GB card for UD-Q4_K_XL, IQ3_S, UD-Q3_K_XL and UD-Q2_K_XL, the installer's estimate. A 32 GB card holds any of them whole (a 12 or 16 GB card holds IQ3_S whole). On a Mac, setup takes IQ3_S from 24 GB of unified memory and UD-Q2_K_XL below that. |
 | **Disk** | 9.5 to 18.0 GB (the model file and its 0.4 GB DSpark drafter). |
 | **System** | Linux or Windows 10 / 11, and a current NVIDIA driver; or macOS 15 or newer. |
 
@@ -330,19 +330,23 @@ second against DSpark on a card that holds all the experts.
 ./setup.sh --family inkling
 ```
 
-Add `--model UD-Q3_K_XL` or `--model UD-Q2_K_XL` for a smaller size.
+Add `--model IQ3_S`, `--model UD-Q3_K_XL` or `--model UD-Q2_K_XL` for a smaller size.
 
 ## Which model should I pick?
 
 | Size | What it is | Download | RAM beside an 8 GB card |
 | --- | --- | ---: | ---: |
 | **UD-Q4_K_XL** | 4-bit experts, 8-bit where they write ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 18.0 GB | about 21 GB |
-| **UD-Q3_K_XL** | 3- and 4-bit experts mixed | 14.0 GB | about 17 GB |
-| **UD-Q2_K_XL** | 1- to 2-bit experts: the smallest | 9.5 GB | about 13 GB |
+| **IQ3_S** | 3.5-bit GSQ-RCO mixed quantization ([ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)): fits 12 and 16 GB cards whole | 11.8 GB | about 15 GB |
+| **UD-Q3_K_XL** | 3- and 4-bit experts mixed ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 14.0 GB | about 17 GB |
+| **UD-Q2_K_XL** | 1- to 2-bit experts: the smallest ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 9.5 GB | about 13 GB |
 
 Each download includes the 0.4 GB DSpark draft model (`dspark-Inkling-2-Mini-Q8_0.gguf`), fetched from the top of the
-repository. The installer downloads the main files under the repository's `Mainline_Support` folder, the layout llama.cpp runs
-(`inkling2_loop`). The files at the top of the repository (architecture `inkling2`, for example UD-IQ3_XXS) are
+Unsloth repository (the draft files shipped in ISTA-DASLab's repository use a newer metadata format that this engine
+does not read yet). For the Unsloth sizes, the installer downloads the main files under the repository's `Mainline_Support`
+folder, the layout llama.cpp runs (`inkling2_loop`); `IQ3_S` is fetched directly from ISTA-DASLab's repository (already
+`inkling2_loop`, with a BF16 `token_embd` that stays memory-mapped on the host so only 9.52 GB of routed experts compete
+for VRAM). The files at the top of Unsloth's repository (architecture `inkling2`, for example UD-IQ3_XXS) are
 Unsloth's layout of the same weights: the engine reads them too. Setup takes them with `--gguf-dir` or
 `--custom-gguf`; the engine run by hand takes the file as its `--model`.
 `setup --custom-gguf <file>` also takes a quantization the installer does not offer (for example IQ4_NL) as a

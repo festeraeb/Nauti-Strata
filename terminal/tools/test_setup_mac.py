@@ -837,7 +837,7 @@ class SmallerModelSetup(unittest.TestCase):
         fam = setup.FAMILIES[family]
         mmproj_name = fam["mmproj"]
         # (unified memory in GB, what --vision asks) -> the size, the "vision" section's gpu, max_tokens, threads
-        cases = [(256, "yes", "UD-Q3_K_XL"), (32, "gpu", "UD-Q3_K_XL"), (24, "cpu", "UD-Q2_K_XL"), (16, "no", "UD-Q2_K_XL")]
+        cases = [(256, "yes", "IQ3_S"), (32, "gpu", "IQ3_S"), (24, "cpu", "IQ3_S"), (16, "no", "UD-Q2_K_XL")]
         for ram, vision, want in cases:
             with self.subTest(ram=ram, vision=vision), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 root = Path(tmp)

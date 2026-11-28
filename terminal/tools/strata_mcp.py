@@ -166,10 +166,13 @@ FALLBACK_FAMILIES = {
                                   "download_gb": 25.5, "ram_gb": 31, "arena_gb": 24.4}}},
     "inkling": {"title": "Inkling 2 Mini",
                 "about": "experimental, on the strata-poly engine: one NVIDIA card, Linux or Windows, or a Mac (beta); "
-                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 13.6 or 9.1 GB",
+                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 11.4 "
+                         "(GSQ-RCO IQ3_S), 13.6 or 9.1 GB",
                 "tag": "inkling-", "engine": "poly", "vision": True, "experimental": True,
                 "models": {"UD-Q4_K_XL": {"about": "4-bit experts (NVFP4, Unsloth Dynamic), 8-bit where they write, and DSpark drafter",
                                           "download_gb": 18.0, "ram_gb": 21, "arena_gb": 15.797846016},
+                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 12/16 GB cards whole, and DSpark drafter",
+                                     "download_gb": 11.8, "ram_gb": 15, "arena_gb": 9.523298304},
                            "UD-Q3_K_XL": {"about": "3-bit i-quant and 4-bit experts mixed, and DSpark drafter",
                                           "download_gb": 14.0, "ram_gb": 17, "arena_gb": 12.198739968},
                            "UD-Q2_K_XL": {"about": "1- to 2-bit experts: the smallest, and DSpark drafter",

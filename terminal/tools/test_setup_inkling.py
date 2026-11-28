@@ -17,24 +17,28 @@ import setup  # noqa: E402
 from tools import test_setup_glm as glm_tests  # noqa: E402
 
 FAM = setup.FAMILIES["inkling"]
-SIZES = [("UD-Q4_K_XL", 17629760736), ("UD-Q3_K_XL", 13631779296), ("UD-Q2_K_XL", 9138716608)]
+SIZES = [
+    ("UD-Q4_K_XL", "Inkling-2-Mini-UD-Q4_K_XL.gguf", 17629760736),
+    ("IQ3_S", "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf", 11425259648),
+    ("UD-Q3_K_XL", "Inkling-2-Mini-UD-Q3_K_XL.gguf", 13631779296),
+    ("UD-Q2_K_XL", "Inkling-2-Mini-UD-Q2_K_XL.gguf", 9138716608),
+]
 DSPARK = "dspark-Inkling-2-Mini-Q8_0.gguf"
 DSPARK_PIN = (402278560, "2ec78510da837e8fc3be54a14757a0c5fbd2d8d9e85a0d92853fafdf674f3773")
 
 
 class Pins(unittest.TestCase):
     def test_the_files(self):
-        self.assertEqual(list(setup.family_models("inkling")), [m for m, _ in SIZES])
+        self.assertEqual(list(setup.family_models("inkling")), [m for m, _, _ in SIZES])
         self.assertRegex(FAM["hf"], r"^https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/[0-9a-f]{40}/"
                                     r"Mainline_Support/$")
         # DSpark sits at the repository root (no Mainline_Support/ folder, no _file suffix), like mmproj-F16.gguf
         self.assertRegex(FAM["draft_hf"], r"^https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/[0-9a-f]{40}/$")
         self.assertEqual(FAM["draft_hf"], FAM["mmproj_hf"])
         self.assertEqual(setup.ms_file(FAM["draft_hf"] + DSPARK), ("unsloth/Inkling-2-Mini-GGUF", DSPARK))
-        self.assertEqual(list(FAM["sha256"]), [f"Inkling-2-Mini-{m}.gguf" for m, _ in SIZES] + [DSPARK, FAM["mmproj"]])
+        self.assertEqual(list(FAM["sha256"]), [fn for _, fn, _ in SIZES] + [DSPARK, FAM["mmproj"]])
         self.assertEqual(FAM["sha256"][DSPARK], DSPARK_PIN)
-        for size, n in SIZES:
-            file = f"Inkling-2-Mini-{size}.gguf"
+        for size, file, n in SIZES:
             d = FAM["models"][size]
             self.assertEqual((setup.model_file(FAM, size, 1), setup.model_shards(FAM, size)), (file, 1))
             self.assertEqual(d["draft_model"], DSPARK)
@@ -54,14 +58,16 @@ class Main(unittest.TestCase):
     setUp, tearDown, main = glm_tests.Main.setUp, glm_tests.Main.tearDown, glm_tests.Main.main
 
     def test_install_each_size(self):
-        for size, _n in SIZES:
+        for size, file, _n in SIZES:
             with self.subTest(size):
                 self.downloads, self.runs, self.verified = [], [], []
                 code, out, _ = self.main(family="inkling", model=size, ram=64.0, vram=32607 / 1024)
                 self.assertEqual(code, 0, out)
                 cfg = json.loads((self.t / f"strata-inkling-{size.lower()}.json").read_text())
-                file = f"Inkling-2-Mini-{size}.gguf"
-                self.assertEqual(self.downloads, [FAM["hf"] + file + "_file", FAM["draft_hf"] + DSPARK])
+                d = FAM["models"][size]
+                want_url = d.get("hf", FAM["hf"]) + file + d.get("remote_suffix", FAM.get("remote_suffix", ""))
+                want_draft = (d.get("draft_hf") or FAM["draft_hf"]) + DSPARK
+                self.assertEqual(self.downloads, [want_url, want_draft])
                 self.assertEqual(self.verified, [(file, *FAM["sha256"][file]), (DSPARK, *DSPARK_PIN)])
                 args = cfg["args"]
                 self.assertEqual(Path(args[args.index("--model") + 1]), self.t / "models" / f"inkling-{size}" / file)

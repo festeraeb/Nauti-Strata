@@ -25,7 +25,7 @@ a second machine, a Windows laptop whose card has 8 GB.
 | Flint 40B-A2.5B | `flint` | `strata-poly` | Unsloth UD-Q4_K_XL, UD-Q3_K_XL, UD-Q6_K_XL and Q8_0, 18.5 to 42.3 GB | repeats only: there is no draft model |
 | Kolibri 1 | `kolibri1` | `strata-poly` | Hob-forge Q4_K_M, Q2_K and Q3_K_M, 28.6 to 47.5 GB | repeats only: there is no draft model |
 | Clover-35B-A3B-Preview | `clover_moe` | `strata-poly` | maternion Q3_K_M and Q4_K_M, IsValorum APEX-I-NanoPlus, 12.6 to 21.2 GB | repeats only: its own block guesses are off ([below](#clover-35b-a3b-preview)) |
-| Inkling 2 Mini (experimental) | `inkling2_loop` | `strata-poly` | Unsloth UD-Q4_K_XL, UD-Q3_K_XL and UD-Q2_K_XL, 9.1 to 17.6 GB | none: it answers one token at a time ([below](#inkling-2-mini-one-card)) |
+| Inkling 2 Mini (experimental) | `inkling2_loop` | `strata-poly` | Unsloth UD-Q4_K_XL, UD-Q3_K_XL, UD-Q2_K_XL and ISTA-DASLab GSQ-RCO IQ3_S, 9.1 to 17.6 GB | DSpark draft model, 0.4 GB ([below](#inkling-2-mini-one-card)) |
 
 `strata` is the first engine and runs Qwen3.8 only; nothing in it changed. `strata-poly` is the engine that reads a
 GGUF in place, and it now has nine architectures. It was called `strata-glm`, after its first model; an install
@@ -49,10 +49,10 @@ specific card preset. Installation and estimates are in [groot.md](models/groot.
 
 ### Inkling 2 Mini (one card)
 
-`python setup.py --family inkling` installs one of Unsloth's three quantizations (UD-Q4_K_XL by default, 17.6 GB;
-UD-Q3_K_XL, 13.6 GB; UD-Q2_K_XL, 9.1 GB). They are the files under the repository's `Mainline_Support` folder,
-`general.architecture` `inkling2_loop`, the layout llama.cpp runs. The files at the top of that repository are
-another layout (`inkling2`), and the engine refuses them by name.
+`python setup.py --family inkling` installs Unsloth's UD-Q4_K_XL (17.6 GB), UD-Q3_K_XL (13.6 GB) or UD-Q2_K_XL (9.1 GB)
+from `Mainline_Support`, or ISTA-DASLab's GSQ-RCO `IQ3_S` (11.4 GB, 3.50 bpw, 9.52 GB of routed experts, fitting 12 and
+16 GB cards whole). All four use `general.architecture` `inkling2_loop`, the layout llama.cpp runs. The files at the top
+of Unsloth's repository are another layout (`inkling2`), and the engine refuses them by name.
 
 The model has 24 layers of weights and runs 48: the twelve in the middle three times a token, each time with
 attention caches of its own. Forty of the 48 read the last 1,024 tokens only and keep a ring of that many rows; the
