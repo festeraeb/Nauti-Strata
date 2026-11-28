@@ -6,6 +6,8 @@
 // in strata/kernels/cpu/pool.hpp is built around the other model's expert blob.
 #pragma once
 
+#include "strata/quant/tmac.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -89,6 +91,13 @@ struct CpuExpert {
     float weight;
     int row = 0;
     float gate_scale = 1.f, up_scale = 1.f;   ///< NVFP4's global scales (ExpertScales), on the products
+    // Optional T-MAC repacked bit-plane cold-expert weights (null when inactive or evicted from VRAM).
+    const uint8_t* tmac_gate = nullptr;
+    const uint8_t* tmac_up = nullptr;
+    const uint8_t* tmac_down = nullptr;
+    strata::quant::TmacFormat tmac_gu_fmt{};
+    strata::quant::TmacFormat tmac_u_fmt{};
+    strata::quant::TmacFormat tmac_d_fmt{};
 };
 
 /// Checks that ggml-cpu has a dot product for both types.  Call once per layer format at load.

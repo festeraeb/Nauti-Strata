@@ -10,6 +10,7 @@
 #include "guesses.hpp"
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/conversation_memory.hpp"
+#include "strata/quant/tmac.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 
@@ -1779,6 +1780,12 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
                  st.route_wait_ms / (double) std::max<int64_t>(st.tokens, 1), (long long) st.swapped_experts,
                  (long long) st.ahead_sent, (long long) st.ahead_used, (long long) st.tail_experts,
                  (long long) r.guessed_right, (long long) r.guessed);
+    if (st.tmac_cpu_experts > 0)
+        std::fprintf(stderr, "strata-poly: cold T-MAC LUT handled %lld of %lld CPU expert calls (%.1f%%)\n",
+                     (long long) st.tmac_cpu_experts, (long long) st.cpu_experts,
+                     100.0 * (double) st.tmac_cpu_experts / (double) std::max<int64_t>(st.cpu_experts, 1));
+    if (st.deferred_experts > 0)
+        std::fprintf(stderr, "strata-poly: deferred %lld CPU expert evaluations\n", (long long) st.deferred_experts);
     return 0;
 }
 
@@ -1981,6 +1988,8 @@ void usage() {
                  "  --lock-experts         keep the experts outside VRAM in RAM, so the system cannot give it to other\n"
                  "                         programs: copied into pinned memory for the card where the RAM that is free\n"
                  "                         holds them, else their pages in the model file locked (Linux: up to ulimit -l)\n"
+                 "  --cold-lut             repack RAM-resident cold experts into T-MAC bit-plane LUT format at load\n"
+                 "  --cold-q2-lut          quantize and repack RAM-resident cold experts into 2-bit T-MAC LUT format\n"
                  "  --prompt-batch N       prompt tokens read at a time (default 1024); about 1.4 MiB of VRAM each\n"
                  "  --stage-mib N          VRAM the experts outside the cache pass through in a prompt batch (default\n"
                  "                         128 on an NVIDIA card where a longer read widens it, else 2048; never more\n"
@@ -2034,6 +2043,10 @@ void usage() {
                  "  --tail-skip N          an expert outside VRAM that every token of a window ranks at place N+1\n"
                  "                         or later among its experts is left out: faster, and the answers move a\n"
                  "                         little (default 0 = none is; setup gives Qwen3.6 6)\n"
+                 "  --defer-rank N         opt-in Expert Deferral: a CPU-missed expert whose min rank in a decode /\n"
+                 "                         verify call is >= N is computed asynchronously while the card runs the\n"
+                 "                         next layer and merged there (-1 = off, byte-identical; 0 = defer all\n"
+                 "                         CPU misses; last MoE layer never defers; STRATA_DEFER_RANK=N overrides)\n"
                  "  --route-top N          a token's experts from place N+1 on are left out, in VRAM or not, where\n"
                  "                         the host routes (default 0 = none is)\n"
                  "  --attn-requant TYPE    Inkling 2: its attention's matrices quantized again to TYPE (q5_k, q6_k,\n"
@@ -2156,6 +2169,8 @@ int main(int argc, char** argv) {
         else if (a == "--no-gpu-experts") o.gpu_experts = false;
         else if (a == "--any-node") o.stay_near = false;
         else if (a == "--lock-experts") o.lock_experts = true;
+        else if (a == "--cold-lut") o.cold_lut = true;
+        else if (a == "--cold-q2-lut") o.cold_q2_lut = true;
         else if (a == "--no-graphs") o.graphs = false;
         else if (a == "--kv-whole") o.kv_grow = false;
         else if (a == "--kv-resident") o.kv_resident = std::atoi(val());
@@ -2180,6 +2195,10 @@ int main(int argc, char** argv) {
         else if (a == "--expert-swaps") o.expert_swaps = std::atoi(val());
         else if (a == "--ram-experts-mib") o.ram_experts_mib = std::atoll(val());
         else if (a == "--tail-skip") o.tail_skip = std::atoi(val());
+        else if (a == "--defer-rank") {
+            const std::string v = val();
+            o.defer_rank = (v == "off" || v == "none") ? -1 : std::atoi(v.c_str());
+        }
         else if (a == "--route-top") o.route_top = std::atoi(val());
         else if (a == "--attn-requant") {
             // off / none: the file's types, so a flag appended to a run config can undo setup's q5_k
@@ -2285,6 +2304,10 @@ int main(int argc, char** argv) {
     }
     // over --tail-skip, as Strata's engine reads it: =0 turns a model's default off
     if (const char* v = std::getenv("STRATA_ROUTE_TAIL_SKIP")) o.tail_skip = std::atoi(v);
+    if (const char* v = std::getenv("STRATA_DEFER_RANK"); v && *v) {
+        const std::string s(v);
+        o.defer_rank = (s == "off" || s == "none") ? -1 : std::atoi(v);
+    }
     const long long most = 1LL << 24;   // MiB: 16 TiB
     if (cache.o.checkpoints < 0 || cache.o.every < 0 || cache.o.park_mib < 0 || cache.o.park_mib > most ||
         cache.o.pin_mib < 0 || cache.o.pin_mib > most ||
@@ -2302,6 +2325,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata-poly: loaded in %.1f s; %d of %d routed experts in VRAM (%.1f GiB), %d CPU threads\n",
                      ms_since(t0) / 1000.0, engine.cached_experts(), engine.total_experts(), engine.cached_gib(),
                      engine.threads());
+        if (engine.cold_lut_active()) {
+            const double saved_pct = engine.cold_lut_orig_gib() > 0.0
+                                         ? 100.0 * (1.0 - engine.cold_lut_gib() / engine.cold_lut_orig_gib())
+                                         : 0.0;
+            std::fprintf(stderr,
+                         "strata-poly: cold T-MAC LUT (%s, %s): repacked %d cold experts in %.2f s "
+                         "(%.2f GiB -> %.2f GiB, %.1f%% RAM saved)\n",
+                         engine.cold_lut_q2() ? "q2" : "native",
+                         strata::quant::tmac_isa_name(strata::quant::tmac_best_isa()), engine.cold_lut_experts(),
+                         engine.cold_lut_repack_s(), engine.cold_lut_orig_gib(), engine.cold_lut_gib(), saved_pct);
+        }
         if (engine.ram_experts_mib() >= 0)
             std::fprintf(stderr, "strata-poly: %lld MiB of RAM for the %.1f GiB of experts outside VRAM; the others "
                                  "come from the file cache when a token needs them (--ram-experts-mib, -1 for all)\n",
@@ -2319,6 +2353,10 @@ int main(int argc, char** argv) {
                                  "at place %d or later among its experts is left out; STRATA_ROUTE_TAIL_SKIP=0 turns "
                                  "it off\n",
                          o.tail_skip, o.tail_skip + 1);
+        if (o.defer_rank >= 0)
+            std::fprintf(stderr, "strata-poly: expert deferral rank %d: CPU-missed experts ranked >= %d in decode/"
+                                 "verify overlap asynchronously with the next layer (STRATA_DEFER_RANK=-1 turns it off)\n",
+                         o.defer_rank, o.defer_rank);
         // Pages on another node than the threads are read at about two thirds of the speed.  The file cache puts a
         // page on the node of whatever read it first, so a file read back by something else lands on any.
         const bool far = engine.numa_share() > 0.0 && engine.numa_share() < 0.95;

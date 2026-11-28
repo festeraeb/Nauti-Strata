@@ -554,6 +554,83 @@ int loopcd_extrap() {
     return bad;
 }
 
+int defer_add() {
+    const int ch = 2304, taps = 4, rows = 4;
+    const float norm = 1.0f / std::sqrt(float(taps + 1));
+    const auto def0 = values((size_t) rows * ch, 0.7f);
+    const auto dst0 = values((size_t) rows * ch, 1.3f);
+    const auto w0 = values((size_t) ch * taps, 0.5f);
+    const auto st0 = values((size_t) (taps - 1) * ch, 0.9f);
+    const unsigned snap_bits = 0b0101u;  // after row 0 and row 2
+    const size_t snap_stride = (size_t) (taps - 1) * ch + 64;
+    const auto sn0 = values(2 * snap_stride, 0.4f);
+
+    // 1) exact f_conv injection + state + snapshot patch (and pinned host def buffer, matching Engine::h_cpu_def_)
+    float* h_def = nullptr;
+    if (strata::gpu::malloc_host(&h_def, def0.size() * sizeof(float)) != strata::gpu::kSuccess) {
+        std::printf("ink_defer_add: malloc_host failed\n");
+        return 1;
+    }
+    std::memcpy(h_def, def0.data(), def0.size() * sizeof(float));
+    Buffer D(dst0), W(w0), ST(st0), SN(sn0);
+    ink_defer_add(h_def, D.as(), W.as(), ST.as(), SN.as(), snap_stride, snap_bits, ch, taps, rows, nullptr);
+
+    std::vector<float> dst_ref = dst0, st_ref = st0, sn_ref = sn0;
+    for (int c = 0; c < ch; ++c) {
+        for (int t = 0; t < rows; ++t) {
+            float acc = 0.0f;
+            for (int k = 0; k < taps && k <= t; ++k) acc += def0[(size_t) (t - k) * ch + c] * w0[(size_t) c * taps + (taps - 1 - k)];
+            dst_ref[(size_t) t * ch + c] += (def0[(size_t) t * ch + c] + acc) * norm;
+        }
+        const int keep = taps - 1;
+        for (int k = 0; k < keep; ++k) {
+            const int u = rows - keep + k;
+            if (u >= 0) st_ref[(size_t) k * ch + c] += def0[(size_t) u * ch + c];
+        }
+        const int snap_rows[2] = {1, 3};
+        for (int s = 0; s < 2; ++s) {
+            for (int k = 0; k < keep; ++k) {
+                const int u = snap_rows[s] - keep + k;
+                if (u >= 0) sn_ref[(size_t) s * snap_stride + (size_t) k * ch + c] += def0[(size_t) u * ch + c];
+            }
+        }
+    }
+    int bad = compare(D.read(dst_ref.size()), dst_ref, "ink_defer_add exact dst", 1e-4f) +
+              compare(ST.read(st_ref.size()), st_ref, "ink_defer_add exact state", 1e-4f) +
+              compare(SN.read(sn_ref.size()), sn_ref, "ink_defer_add exact snap", 1e-4f);
+
+    // 2) naive fo injection (prev_w == nullptr)
+    Buffer D2(dst0);
+    ink_defer_add(h_def, D2.as(), nullptr, nullptr, nullptr, 0, 0, ch, taps, rows, nullptr);
+    std::vector<float> dst_fo = dst0;
+    for (size_t i = 0; i < dst_fo.size(); ++i) dst_fo[i] += def0[i];
+    bad += compare(D2.read(dst_fo.size()), dst_fo, "ink_defer_add naive", 1e-5f);
+
+    // 3) multi-sequence ink_defer_add_rows (4 independent sequences)
+    Buffer D3(dst0);
+    Buffer S0(st0), S1(st0), S2(st0), S3(st0);
+    InkStateRows sr{};
+    sr.p[0] = S0.as(), sr.p[1] = S1.as(), sr.p[2] = S2.as(), sr.p[3] = S3.as();
+    ink_defer_add_rows(h_def, D3.as(), W.as(), sr, ch, taps, rows, nullptr);
+    std::vector<float> dr_ref = dst0;
+    std::vector<std::vector<float>> sr_ref(rows, st0);
+    for (int t = 0; t < rows; ++t) {
+        for (int c = 0; c < ch; ++c) {
+            const size_t idx = (size_t) t * ch + c;
+            dr_ref[idx] += def0[idx] * (1.0f + w0[(size_t) c * taps + (taps - 1)]) * norm;
+            sr_ref[(size_t) t][(size_t) (taps - 2) * ch + c] += def0[idx];
+        }
+    }
+    bad += compare(D3.read(dr_ref.size()), dr_ref, "ink_defer_add_rows dst", 1e-4f) +
+           compare(S0.read(st0.size()), sr_ref[0], "ink_defer_add_rows st0", 1e-4f) +
+           compare(S1.read(st0.size()), sr_ref[1], "ink_defer_add_rows st1", 1e-4f) +
+           compare(S2.read(st0.size()), sr_ref[2], "ink_defer_add_rows st2", 1e-4f) +
+           compare(S3.read(st0.size()), sr_ref[3], "ink_defer_add_rows st3", 1e-4f);
+
+    strata::gpu::free_host(h_def);
+    return bad;
+}
+
 }  // namespace
 
 int main() {
@@ -572,6 +649,7 @@ int main() {
     bad += qkv();
     bad += situ_gates();
     bad += loopcd_extrap();
+    bad += defer_add();
     std::printf("%s\n", bad ? "FAILED" : "all passed");
     return bad != 0;
 }

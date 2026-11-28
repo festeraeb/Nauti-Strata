@@ -245,6 +245,23 @@ void Inkling2::load_geometry() {
         need(n_pass_ >= 2, "LoopCD-Hidden requires at least 2 loop passes");
         std::fprintf(stderr, "strata-poly: LoopCD-Hidden active (omega=%.4f, passes=%d)\n", loopcd_hidden_, n_pass_);
     }
+    if (opt_.defer_rank >= 0) {
+        if (const char* v = std::getenv("STRATA_DEFER_SCOPE"); v && *v) {
+            const std::string s(v);
+            if (s == "same_pass" || s == "auto") defer_scope_ = DeferScope::kSamePass;
+            else if (s == "block") defer_scope_ = DeferScope::kBlock;
+            else if (s == "post") defer_scope_ = DeferScope::kPost;
+            else if (s == "no_loop") defer_scope_ = DeferScope::kNoLoop;
+            else if (s == "all") defer_scope_ = DeferScope::kAll;
+            else throw std::runtime_error("invalid STRATA_DEFER_SCOPE (expected same_pass, block, post, no_loop, or all): " + s);
+        }
+        if (const char* v = std::getenv("STRATA_DEFER_INJECT"); v && *v) {
+            const std::string s(v);
+            if (s == "exact" || s == "auto") defer_inject_fo_ = false;
+            else if (s == "fo" || s == "naive") defer_inject_fo_ = true;
+            else throw std::runtime_error("invalid STRATA_DEFER_INJECT (expected exact or fo): " + s);
+        }
+    }
 #if !defined(STRATA_GPU_METAL)
     // Turing's prompt products on the int8 kernel that Ampere and newer take by default (i8_mma.cuh), only with
     // --prompt-int8: on Turing it gave the same most likely token as the halves at 560 of 576 steps (97.2%), under
@@ -2634,6 +2651,71 @@ int Inkling2::next_layer(int il) {
     }
     return il + 1;
 }
+
+bool Inkling2::can_defer_step(int il) const {
+    if (opt_.defer_rank < 0 || all_cached()) return false;
+    // Never defer the last effective MoE step (or card boundary).
+    if (il < lo_ || il >= hi_ - 1) return false;
+    const bool loop_end_boundary = (il == core_end_ - 1 && pass_ + 1 < n_pass_);
+    switch (defer_scope_) {
+        case DeferScope::kAll:
+            return true;
+        case DeferScope::kSamePass:
+            return !loop_end_boundary;
+        case DeferScope::kBlock:
+            return !loop_end_boundary && ((il + 1) % blk_ != 0);
+        case DeferScope::kPost:
+            return il >= core_end_;
+        case DeferScope::kNoLoop:
+            return (il < core_start_ - 1) || (il >= core_end_);
+    }
+    return false;
+}
+
+float* Inkling2::defer_target(int cur_il, int cur_pass) const {
+    if (defer_inject_fo_) return fo_;
+    if (cur_il % blk_ != 0) return r_;
+    if (cur_il == core_start_ && cur_pass > 0) return bank_out_;
+    return bl_[cur_il / blk_];
+}
+
+void Inkling2::apply_deferred(int prev_il, int prev_pass, int cur_il, const float* def, int n) {
+    if (prev_il < 0 || !def || n <= 0) return;
+    float* const dst = defer_target(cur_il, pass_of(cur_il));
+    const float* const prev_w = defer_inject_fo_ ? nullptr : fp(blocks_[(size_t) prev_il].f_conv);
+    if (rows_of_) {
+        InkStateRows st{};
+        if (!defer_inject_fo_) {
+            const Slot& base = slots_[(size_t) slot_of(prev_il, prev_pass)];
+            const float* const base_pf = past_f(base);
+            for (int i = 0; i < n; ++i) st.p[i] = seq_state(rows_of_[i].seq, base_pf);
+        }
+        ink_defer_add_rows(def, dst, prev_w, st, n_embd_, taps_, n, st_);
+        return;
+    }
+    float* prev_st = nullptr;
+    float* prev_sn = nullptr;
+    if (!defer_inject_fo_) {
+        const Slot& ps = slots_[(size_t) slot_of(prev_il, prev_pass)];
+        prev_st = past_f(ps);
+        prev_sn = snap_bits_ ? snap_of(prev_st) : nullptr;
+    }
+    ink_defer_add(def, dst, prev_w, prev_st, prev_sn, rec_n_, snap_bits_, n_embd_, taps_, n, st_);
+}
+
+#if !defined(STRATA_GPU_METAL)
+void Inkling2::bell_apply_deferred(int prev_il, int prev_pass, int cur_il, int n) {
+    float* const dst = prev_il >= 0 ? defer_target(cur_il, pass_of(cur_il)) : nullptr;
+    const float* const prev_w = (prev_il >= 0 && !defer_inject_fo_) ? fp(blocks_[(size_t) prev_il].f_conv) : nullptr;
+    float* prev_st = nullptr;
+    if (prev_il >= 0 && !defer_inject_fo_) {
+        const Slot& ps = slots_[(size_t) slot_of(prev_il, prev_pass)];
+        prev_st = rows_of_ ? seq_state(rows_of_[0].seq, past_f(ps)) : past_f(ps);
+    }
+    bell_add_ink_defer(h_bell_, d_bell_seq_, h_cpu_, fo_, h_cpu_def_[0], h_cpu_def_[1], dst, prev_w, prev_st,
+                       n_embd_, taps_, n, st_);
+}
+#endif
 
 // A layer's recordings: one a pass of the core, and for a full layer one a size of the rows it reads.
 int Inkling2::head_key(int il, int n) const {

@@ -102,6 +102,8 @@ struct Options {
     bool lock_experts = false;    ///< the experts outside VRAM kept in RAM, so the system cannot give it to another
                                   ///< program: copied into the pinned mirror (Engine::build_mirror()), or where there
                                   ///< is none, their pages in the file locked (Linux: up to ulimit -l)
+    bool cold_lut = false;        ///< repack RAM-resident cold experts to T-MAC bit-plane LUT format (--cold-lut)
+    bool cold_q2_lut = false;     ///< quantize and repack RAM-resident cold experts to 2-bit T-MAC LUT (--cold-q2-lut)
     bool stay_near = true;       ///< with several NUMA nodes, keep the CPU threads on the one that holds the experts
     bool graphs = true;           ///< a token's fixed launches are recorded once, a CUDA graph a layer, and replayed
     bool kv_grow = true;          ///< the attention caches get VRAM as the sequence grows, where the card can map it
@@ -123,6 +125,10 @@ struct Options {
     int tail_skip = 0;            ///< a routed expert outside VRAM that every token of a call ranks this far down or
                                   ///< further (the router's first choice is 0) is left out (--tail-skip,
                                   ///< STRATA_ROUTE_TAIL_SKIP); 0: none is
+    int defer_rank = -1;          ///< opt-in Expert Deferral (--defer-rank, STRATA_DEFER_RANK): a routed expert outside
+                                  ///< VRAM whose min rank across the decode/verify call is >= defer_rank is computed
+                                  ///< asynchronously on the CPU while the card advances and merged at the next MoE step
+                                  ///< (-1: off, byte-identical; 0: defer all CPU misses; last MoE step never defers)
     int route_top = 0;            ///< a token's routed experts from this place on (the router's first choice is 0) are
                                   ///< left out, in VRAM or not, where the host routes (--route-top); 0: none is
     float skip_weight = 0;        ///< in place of tail_skip: a routed expert outside VRAM whose router weight is under
@@ -217,7 +223,9 @@ struct Stats {
     int64_t tokens = 0, gpu_experts = 0, cpu_experts = 0, batch_cached = 0, batch_staged = 0;
     int64_t swapped_experts = 0;   ///< experts that took a cached one's slot (follow())
     int64_t tail_experts = 0;      ///< a token's experts left out by Options::tail_skip
+    int64_t deferred_experts = 0;  ///< CPU-missed experts deferred to the next MoE step by Options::defer_rank
     int64_t ahead_sent = 0, ahead_used = 0;   ///< experts uploaded ahead of their layer (vram_ahead()), and run so
+    int64_t tmac_cpu_experts = 0;  ///< CPU experts computed through T-MAC bit-plane LUT kernels
     double cpu_ms = 0, route_wait_ms = 0;
 };
 
@@ -420,6 +428,12 @@ public:
     /// them), and those experts' GiB.
     int64_t ram_experts_mib() const { return opt_.ram_experts_mib; }
     double outside_gib() const { return double(outside_bytes_) / double(1ull << 30); }
+    bool cold_lut_active() const { return !cold_lut_entries_.empty(); }
+    int cold_lut_experts() const { return cold_lut_count_; }
+    double cold_lut_gib() const { return double(cold_lut_bytes_) / double(1ull << 30); }
+    double cold_lut_orig_gib() const { return double(cold_lut_orig_bytes_) / double(1ull << 30); }
+    double cold_lut_repack_s() const { return cold_lut_repack_s_; }
+    bool cold_lut_q2() const { return opt_.cold_q2_lut; }
     int total_experts() const { return n_moe_ * n_expert_ + (next_ ? next_->total_experts() : 0); }
     double cached_gib() const { return double(exp_at_) / double(1ull << 30) + (next_ ? next_->cached_gib() : 0); }
     /// The cache as load() filled it, which is as large as resize_cache() makes it again.
@@ -531,6 +545,18 @@ protected:
     /// The layer a call runs after layer il's tail: the next one, unless the architecture runs some of its layers
     /// more than once a token (a looped core).  hi_ or more ends the call's layers.
     virtual int next_layer(int il) { return il + 1; }
+    /// Whether layer il's current run may defer rank >= defer_rank CPU-missed experts to the next MoE step.
+    /// The last MoE step of a pass must always return false.
+    virtual bool can_defer_step(int il) const;
+    /// Current loop pass index (0 for non-looped architectures), paired with layer index when deferring.
+    virtual int current_pass() const { return 0; }
+    /// Merge deferred CPU expert output `def` (n * n_embd floats, pinned) from (prev_il, prev_pass) at cur_il.
+    virtual void apply_deferred(int prev_il, int prev_pass, int cur_il, const float* def, int n);
+#if !defined(STRATA_GPU_METAL)
+    /// Doorbell merge at cur_il: waits for previous deferred share (seq[2]) and current immediate share (seq[1]),
+    /// merges both, and advances seq[2] = seq[3], seq[3] = 0, seq[1] = 0.
+    virtual void bell_apply_deferred(int prev_il, int prev_pass, int cur_il, int n);
+#endif
     /// Whether read() may take a prompt's calls through a layer together before the next layer.  Not where a call's
     /// layers keep rows of their own between them, or do not run in order.
     virtual bool reads_by_layer() const { return true; }
@@ -744,8 +770,28 @@ protected:
     void save_last(uint8_t* dst);
     void moe_router(const Layer& L, int n);
     bool moe(Layer& L, int il, int n, const std::function<void()>* first = nullptr);
+    struct DeferState {
+        bool active = false;
+        int prev_il = -1;
+        int prev_pass = 0;
+        int rows = 0;
+        int slot = 0;
+        int gu_type = 0, u_type = 0, d_type = 0;
+        float limit = 0.f;
+        std::vector<CpuExpert> jobs;
+        std::vector<float> x_copy;
+        std::vector<uint8_t> late;
+        std::vector<size_t> pinned_slots;
+        std::function<void(int)> wait;
+        std::function<void()> task;   ///< kept alive until defer_aside_->finish() (Aside::start stores &fn)
+        double cpu_ms = 0.0;
+    };
+    bool moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState& pending,
+                   const std::function<void()>* apply_prev = nullptr);
+    void defer_finish(DeferState& pending);
     bool card_moe(int n);
-    bool moe_card(Layer& L, int il, int n);
+    bool moe_card(Layer& L, int il, int n, bool defer_active = false, int prev_il = -1, int prev_pass = 0,
+                  bool defer_cur = false);
     /// Whether n tokens take layer L's routed experts as a prompt batch, through MMQ (moe_rows()), and not a few at
     /// a time (moe()).
     bool batched(const Layer& L, int n) const;
@@ -904,6 +950,7 @@ protected:
     const Shards* block_ = nullptr;   ///< the file the draft block is in: gg_ or dg_
     std::shared_ptr<Workers> workers_;   ///< on several cards, one for all of them: they take turns
     std::unique_ptr<Aside> aside_;       ///< hands the card a call's cached experts while the workers do the CPU's
+    std::unique_ptr<Aside> defer_aside_; ///< runs deferred CPU experts asynchronously while the card advances to next layer
 #if !defined(STRATA_GPU_METAL)
     std::unique_ptr<ExpertCard> ecard_;  ///< --expert-gpu's card, or null
 #endif
@@ -1205,6 +1252,10 @@ protected:
 
     // pinned host buffers
     float *h_r_ = nullptr, *h_rl_ = nullptr, *h_x_ = nullptr, *h_cpu_ = nullptr, *h_logits_ = nullptr;
+    // Expert Deferral (--defer-rank >= 0): ping-pong host buffers for deferred inputs (doorbell) and outputs (both paths)
+    float *h_x_def_[2] = {}, *h_cpu_def_[2] = {};
+    int defer_slot_ = 0;
+    bool eval_wants_logits_ = false;   ///< eval(want_logits) context for gating decode-only deferral on n == 1
 
     // A prompt batch's MoE (moe_rows).  A row is a token and one of the experts it routes to.
     std::unique_ptr<Mmq> mmq_;   ///< null when the card has no MMQ tile for the experts' types
@@ -1247,6 +1298,7 @@ protected:
     uint8_t* zero_slot_ = nullptr;                ///< an expert of zeros: a miss's products are 0 on the card
     void* ev_bell_ = nullptr;
     bool bell_ = false;                           ///< this call rings (run())
+    bool bell_defer_ = false;                     ///< this call uses deferred doorbell slots (dslot[0..1], ack_def)
     bool bell_counts_ = false;                    ///< a call since follow() last read d_use_ rang: picks to read
     bool bell_on(int n) const;
     // Where a token alone routes on the card (the doorbell), rows the host takes are routed there too (route_card(),
@@ -1256,6 +1308,7 @@ protected:
     bool picks_like_alone(const Layer& L) const;
     void bell_serve();
     bool bell_job(uint32_t seq);
+    void bell_job_defer(uint32_t seq);
     void bell_unwind();
     uint8_t* stage_ = nullptr;                    ///< experts that are not cached, on their way through VRAM
     uint8_t* h_stage_[2] = {};                    ///< pinned; filled in turn
@@ -1436,6 +1489,24 @@ protected:
     std::vector<int64_t> use_, prior_;   ///< routed count per (layer, expert): this run, and the profile's
     Stats stats_;
     bool stream_stage_ = false;         ///< opt-in streaming CPU stores into the existing expert upload buffers
+
+    // T-MAC bit-plane LUT store for RAM-resident cold experts (--cold-lut / --cold-q2-lut).
+    struct ColdLutEntry {
+        const uint8_t* gate = nullptr;
+        const uint8_t* up = nullptr;
+        const uint8_t* down = nullptr;
+        strata::quant::TmacFormat gu_fmt{};
+        strata::quant::TmacFormat u_fmt{};
+        strata::quant::TmacFormat d_fmt{};
+    };
+    std::unique_ptr<uint8_t[]> cold_lut_buf_;
+    std::vector<ColdLutEntry> cold_lut_entries_;
+    int cold_lut_count_ = 0;
+    size_t cold_lut_bytes_ = 0;
+    size_t cold_lut_orig_bytes_ = 0;
+    double cold_lut_repack_s_ = 0.0;
+    void build_cold_lut();
+    bool attach_cold_lut(int il, int e, CpuExpert& ce) const;
 };
 
 }  // namespace strata::poly

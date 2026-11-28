@@ -479,6 +479,74 @@ kernel void ink_conv_tail(constant Args& a [[buffer(0)]], uint2 g [[thread_posit
                 a.n[1], rows, int(g.x));
 }
 
+// ink_defer_add(): p[0] def, p[1] dst, p[2] prev_w, p[3] prev_state, p[4] prev_snap;
+// n: channels, taps, rows, snap_bits; stride: snap_stride; f[0]: norm.
+kernel void ink_defer_add(constant Args& a [[buffer(0)]], uint c_u [[thread_position_in_grid]]) {
+    const int channels = a.n[0], taps = a.n[1], rows = a.n[2];
+    const int c = int(c_u);
+    if (c >= channels) return;
+    device const float* def = P<float>(a, 0);
+    device float* dst = P<float>(a, 1);
+    device const float* prev_w = P<float>(a, 2);
+    if (!prev_w) {
+        for (int t = 0; t < rows; ++t) {
+            const ulong idx = ulong(t) * channels + c;
+            dst[idx] += def[idx];
+        }
+        return;
+    }
+    const float norm = a.f[0];
+    float w_c[8], d_t[8];
+    for (int j = 0; j < taps; ++j) w_c[j] = prev_w[ulong(c) * taps + j];
+    for (int t = 0; t < rows; ++t) d_t[t] = def[ulong(t) * channels + c];
+    for (int t = 0; t < rows; ++t) {
+        float acc = 0.0f;
+        for (int k = 0; k < taps && k <= t; ++k) acc += d_t[t - k] * w_c[taps - 1 - k];
+        dst[ulong(t) * channels + c] += (d_t[t] + acc) * norm;
+    }
+    const int keep = taps - 1;
+    device float* prev_state = P<float>(a, 3);
+    if (prev_state) {
+        for (int k = 0; k < keep; ++k) {
+            const int u = rows - keep + k;
+            if (u >= 0) prev_state[ulong(k) * channels + c] += d_t[u];
+        }
+    }
+    device float* prev_snap = P<float>(a, 4);
+    const uint snap_bits = uint(a.n[3]);
+    if (prev_snap && snap_bits) {
+        int sidx = 0;
+        for (uint b = snap_bits; b; b &= b - 1, ++sidx) {
+            const int r_snap = int(ctz(b)) + 1;
+            device float* sp = prev_snap + ulong(sidx) * a.stride;
+            for (int k = 0; k < keep; ++k) {
+                const int u = r_snap - keep + k;
+                if (u >= 0) sp[ulong(k) * channels + c] += d_t[u];
+            }
+        }
+    }
+}
+
+// ink_defer_add_rows(): p[0] def, p[1] dst, p[2] prev_w, p[3 + t] prev_state.p[t] (t < rows <= 32);
+// n: channels, taps, rows; f[0]: norm.  Grid {blocks(channels, 256), rows, 1}, threads {256, 1, 1}.
+kernel void ink_defer_add_rows(constant Args& a [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+    const int channels = a.n[0], taps = a.n[1], rows = a.n[2];
+    const int c = int(gid.x), t = int(gid.y);
+    if (c >= channels || t >= rows) return;
+    const ulong idx = ulong(t) * channels + c;
+    const float d = P<float>(a, 0)[idx];
+    device float* dst = P<float>(a, 1);
+    device const float* prev_w = P<float>(a, 2);
+    if (!prev_w) {
+        dst[idx] += d;
+        return;
+    }
+    const float y = d * (1.0f + prev_w[ulong(c) * taps + (taps - 1)]) * a.f[0];
+    dst[idx] += y;
+    device float* st = P<float>(a, 3 + t);
+    if (st) st[ulong(taps - 2) * channels + c] += d;
+}
+
 // ink_moe_conv_add(): p x, w, scale, ids, fo, state, cw, out, acc; n: n_used, channels, taps; f: a, norm.
 kernel void ink_moe_conv_add(constant Args& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     const int used = a.n[0], channels = a.n[1], taps = a.n[2];

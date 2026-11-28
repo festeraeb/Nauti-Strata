@@ -631,6 +631,51 @@ void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void
     elem(a, 3, n, stream);
 }
 
+namespace {
+const void* map_gpu_ptr(const void* p) {
+    if (!p) return nullptr;
+    void* mapped = nullptr;
+    const auto rc = gpu::host_device_pointer_raw(&mapped, const_cast<void*>(p));
+    if (rc != gpu::kSuccess) throw std::runtime_error(gpu::error_string(rc));
+    return mapped;
+}
+}  // namespace
+
+void ink_defer_add(const float* def, float* dst, const float* prev_w, float* prev_state, float* prev_snap,
+                   size_t snap_stride, unsigned snap_bits, int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kConvFew || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add: 2 to 8 taps, 1 to 8 rows");
+    Args a;
+    a.p[0] = map_gpu_ptr(def);
+    a.p[1] = map_gpu_ptr(dst);
+    a.p[2] = map_gpu_ptr(prev_w);
+    a.p[3] = map_gpu_ptr(prev_state);
+    a.p[4] = snap_bits ? map_gpu_ptr(prev_snap) : nullptr;
+    a.n[0] = channels;
+    a.n[1] = taps;
+    a.n[2] = rows;
+    a.n[3] = (int) snap_bits;
+    a.stride = snap_stride;
+    a.f[0] = 1.0f / std::sqrt((float) (taps + 1));
+    run("ink_defer_add", a, stream, {blocks((size_t) channels, 256), 1, 1}, 256);
+}
+
+void ink_defer_add_rows(const float* def, float* dst, const float* prev_w, const InkStateRows& prev_state,
+                        int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kInkRows || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add_rows: 2 to 8 taps, 1 to kInkRows rows");
+    Args a;
+    a.p[0] = map_gpu_ptr(def);
+    a.p[1] = map_gpu_ptr(dst);
+    a.p[2] = map_gpu_ptr(prev_w);
+    for (int t = 0; t < rows; ++t) a.p[3 + t] = map_gpu_ptr(prev_state.p[t]);
+    a.n[0] = channels;
+    a.n[1] = taps;
+    a.n[2] = rows;
+    a.f[0] = 1.0f / std::sqrt((float) (taps + 1));
+    run("ink_defer_add_rows", a, stream, {blocks((size_t) channels, 256), uint32_t(rows), 1}, 256);
+}
+
 // ---- the attention ----
 
 // online softmax: no scores are written out
@@ -813,7 +858,8 @@ void ink_warmup() {
                               "ink_gate", "ink_conv_few", "ink_conv_rows", "ink_conv_tail", "ink_moe_conv_add",
                               "ink_moe_conv_add_rows", "ink_moe_sum_rows", "ink_conv_mix_3_1", "ink_conv_mix_3_4",
                               "ink_moe_conv_mix_3_1", "ink_moe_conv_mix_3_4", "ink_conv_mix_rows_3_1",
-                              "ink_conv_mix_rows_3_4", "ink_clips", "ink_qkv", "ink_qkv_win", "ink_elem", "ink_situ",
+                              "ink_conv_mix_rows_3_4", "ink_defer_add", "ink_defer_add_rows", "ink_clips", "ink_qkv",
+                              "ink_qkv_win", "ink_elem", "ink_situ",
                               "ink_attn_128", "ink_attn_join", "ink_attn_128_fused", "ink_attn_128_sg8",
                               "ink_attn_join_sg8", "ink_attn_128_sg_rows", "ink_attn_join_sg_rows"})
             gpu::metal::pipeline("poly_inkling", source().c_str(), k, err);

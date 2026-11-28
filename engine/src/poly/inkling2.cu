@@ -5,6 +5,7 @@
 // The attention of a few tokens reads a key or a value with a warp, its lanes side by side: ink_attend().
 // q81_div(): a block's scale divided as native_mmvq.cu's --use_fast_math division does it (q8_1_finite.hpp)
 #define STRATA_Q81_FASTMATH_DIV 1
+#include "bell.cuh"
 #include "inkling2_kernels.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/kernels/q8_1_finite.hpp"
@@ -1496,6 +1497,123 @@ __global__ void ink_loopcd_extrap_kernel(float* dst, const float* __restrict__ r
     if (i < n) {
         const float v = dst[i];
         dst[i] = v + omega * (v - ref[i]);
+    }
+}
+
+__global__ void ink_defer_add_kernel(const float* __restrict__ def, float* __restrict__ dst,
+                                     const float* __restrict__ prev_w, float* __restrict__ prev_state,
+                                     float* __restrict__ prev_snap, size_t snap_stride, unsigned snap_bits,
+                                     int channels, int taps, int rows, float norm) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= channels) return;
+    if (!prev_w) {
+        for (int t = 0; t < rows; ++t) {
+            const size_t idx = size_t(t) * channels + c;
+            dst[idx] += def[idx];
+        }
+        return;
+    }
+    float w_c[8], d_t[8];
+    for (int j = 0; j < taps; ++j) w_c[j] = prev_w[size_t(c) * taps + j];
+    for (int t = 0; t < rows; ++t) d_t[t] = def[size_t(t) * channels + c];
+    for (int t = 0; t < rows; ++t) {
+        float acc = 0.0f;
+        for (int k = 0; k < taps && k <= t; ++k) acc += d_t[t - k] * w_c[taps - 1 - k];
+        dst[size_t(t) * channels + c] += (d_t[t] + acc) * norm;
+    }
+    const int keep = taps - 1;
+    if (prev_state) {
+        for (int k = 0; k < keep; ++k) {
+            const int u = rows - keep + k;
+            if (u >= 0) prev_state[size_t(k) * channels + c] += d_t[u];
+        }
+    }
+    if (prev_snap && snap_bits) {
+        int sidx = 0;
+        for (unsigned b = snap_bits; b; b &= b - 1, ++sidx) {
+            const int r_snap = __ffs(b);
+            float* sp = prev_snap + size_t(sidx) * snap_stride;
+            for (int k = 0; k < keep; ++k) {
+                const int u = r_snap - keep + k;
+                if (u >= 0) sp[size_t(k) * channels + c] += d_t[u];
+            }
+        }
+    }
+}
+
+__global__ void ink_defer_add_rows_kernel(const float* __restrict__ def, float* __restrict__ dst,
+                                          const float* __restrict__ prev_w, InkStateRows prev_state,
+                                          int channels, int taps, float norm) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= channels) return;
+    const int t = blockIdx.y;
+    const size_t idx = size_t(t) * channels + c;
+    const float d = def[idx];
+    if (!prev_w) {
+        dst[idx] += d;
+        return;
+    }
+    const float y = d * (1.0f + prev_w[size_t(c) * taps + (taps - 1)]) * norm;
+    dst[idx] += y;
+    if (prev_state.p[t]) prev_state.p[t][size_t(taps - 2) * channels + c] += d;
+}
+
+__global__ void bell_add_ink_defer_kernel(const ExpertBell* bell, uint32_t* __restrict__ seq, const float* hy_imm,
+                                          float* __restrict__ fo, const float* hy_def0, const float* hy_def1,
+                                          float* __restrict__ def_dst, const float* __restrict__ prev_w,
+                                          float* __restrict__ prev_state, int channels, int taps, int rows,
+                                          float norm) {
+    const uint32_t s_imm = seq[1];
+    const uint32_t s_def = seq[2];
+    if (threadIdx.x == 0) {
+        if (s_def != 0) bell_wait_ge(&bell->ack_def, bell, s_def);
+        if (s_imm != 0) bell_wait_ge(&bell->ack, bell, s_imm);
+    }
+    __syncthreads();
+    if (s_def != 0 || s_imm != 0) {
+        __threadfence_system();
+        const int total = rows * channels;
+        if (s_imm != 0) {
+            for (int i = threadIdx.x; i < total; i += blockDim.x) fo[i] += *(volatile const float*) (hy_imm + i);
+        }
+        if (s_def != 0 && def_dst != nullptr) {
+            const float* const hd = (s_def & 1u) ? hy_def1 : hy_def0;
+            if (!prev_w) {
+                for (int i = threadIdx.x; i < total; i += blockDim.x)
+                    def_dst[i] += *(volatile const float*) (hd + i);
+            } else if (rows == 1) {
+                for (int c = threadIdx.x; c < channels; c += blockDim.x) {
+                    const float d = *(volatile const float*) (hd + c);
+                    const float y = d * (1.0f + prev_w[size_t(c) * taps + (taps - 1)]) * norm;
+                    def_dst[c] += y;
+                    if (prev_state) prev_state[size_t(taps - 2) * channels + c] += d;
+                }
+            } else {
+                const int keep = taps - 1;
+                for (int c = threadIdx.x; c < channels; c += blockDim.x) {
+                    float w_c[8], d_t[8];
+                    for (int j = 0; j < taps; ++j) w_c[j] = prev_w[size_t(c) * taps + j];
+                    for (int t = 0; t < rows; ++t) d_t[t] = *(volatile const float*) (hd + size_t(t) * channels + c);
+                    for (int t = 0; t < rows; ++t) {
+                        float acc = 0.0f;
+                        for (int k = 0; k < taps && k <= t; ++k) acc += d_t[t - k] * w_c[taps - 1 - k];
+                        def_dst[size_t(t) * channels + c] += (d_t[t] + acc) * norm;
+                    }
+                    if (prev_state) {
+                        for (int k = 0; k < keep; ++k) {
+                            const int u = rows - keep + k;
+                            if (u >= 0) prev_state[size_t(k) * channels + c] += d_t[u];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        seq[2] = seq[3];
+        seq[3] = 0;
+        seq[1] = 0;
     }
 }
 
@@ -4130,6 +4248,37 @@ void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void
     if (n == 0 || omega == 0.0f) return;
     ink_loopcd_extrap_kernel<<<grid(n, 256), 256, 0, cs(stream)>>>(dst, ref, omega, n);
     launched("ink_loopcd_extrap");
+}
+
+void ink_defer_add(const float* def, float* dst, const float* prev_w, float* prev_state, float* prev_snap,
+                   size_t snap_stride, unsigned snap_bits, int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kConvFew || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add: 2 to 8 taps, 1 to 8 rows");
+    const float norm = 1.0f / std::sqrt((float) (taps + 1));
+    ink_defer_add_kernel<<<grid((size_t) channels, 256), 256, 0, cs(stream)>>>(
+        def, dst, prev_w, prev_state, prev_snap, snap_stride, snap_bits, channels, taps, rows, norm);
+    launched("ink_defer_add");
+}
+
+void ink_defer_add_rows(const float* def, float* dst, const float* prev_w, const InkStateRows& prev_state,
+                        int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kInkRows || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add_rows: 2 to 8 taps, 1 to kInkRows rows");
+    const float norm = 1.0f / std::sqrt((float) (taps + 1));
+    ink_defer_add_rows_kernel<<<dim3(grid((size_t) channels, 256), rows), 256, 0, cs(stream)>>>(
+        def, dst, prev_w, prev_state, channels, taps, norm);
+    launched("ink_defer_add_rows");
+}
+
+void bell_add_ink_defer(const ExpertBell* bell, uint32_t* seq, const float* hy_imm, float* fo,
+                        const float* hy_def0, const float* hy_def1, float* def_dst, const float* prev_w,
+                        float* prev_state, int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kConvFew || taps < 2 || taps > 8)
+        throw std::invalid_argument("bell_add_ink_defer: 2 to 8 taps, 1 to 8 rows");
+    const float norm = 1.0f / std::sqrt((float) (taps + 1));
+    bell_add_ink_defer_kernel<<<1, 512, 0, cs(stream)>>>(
+        bell, seq, hy_imm, fo, hy_def0, hy_def1, def_dst, prev_w, prev_state, channels, taps, rows, norm);
+    launched("bell_add_ink_defer");
 }
 
 // The warps of a block of the value kernel: as many as have their sums in a block's shared memory.

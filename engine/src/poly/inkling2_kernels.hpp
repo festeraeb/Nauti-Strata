@@ -227,6 +227,25 @@ void ink_softcap(float* logits, int n_keep, int n_all, int rows, float cap, void
 /// LoopCD-Hidden in-place extrapolation: dst[i] += omega * (dst[i] - ref[i]), n values.
 void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void* stream);
 
+/// Expert Deferral for Inkling 2 (non-doorbell single-sequence path: eval/window): injects deferred CPU expert sum
+/// `def` (rows x channels) from the previous MoE step into its target residual stream `dst` through the previous
+/// layer's linear ffn_post_conv weights `prev_w`, and patches `prev_state` (plus optional window snapshots `prev_snap`)
+/// so future tokens see exact convolution history.
+void ink_defer_add(const float* def, float* dst, const float* prev_w, float* prev_state, float* prev_snap,
+                   size_t snap_stride, unsigned snap_bits, int channels, int taps, int rows, void* stream);
+/// Same for multi-sequence step() rows (each row is an independent sequence, no cross-row convolution).
+void ink_defer_add_rows(const float* def, float* dst, const float* prev_w, const InkStateRows& prev_state,
+                        int channels, int taps, int rows, void* stream);
+#if !defined(STRATA_GPU_METAL)
+/// Doorbell merge with Inkling 2 exact ffn_post_conv injection: waits for seq[2] (previous deferred share) and seq[1]
+/// (current immediate share), adds hy_imm -> fo, injects hy_def[seq[2]&1] -> def_dst through prev_w (and patches
+/// prev_state), then advances seq[2] = seq[3], seq[3] = 0, seq[1] = 0.  When prev_w is null, adds hy_def directly onto
+/// def_dst (naive/fo ablation).
+void bell_add_ink_defer(const ExpertBell* bell, uint32_t* seq, const float* hy_imm, float* fo,
+                        const float* hy_def0, const float* hy_def1, float* def_dst, const float* prev_w,
+                        float* prev_state, int channels, int taps, int rows, void* stream);
+#endif
+
 /// One token's ink_conv() of K and V with their states, ink_clip() of Q, K and the relative positions' values,
 /// ink_head_rms() of V, and the stores of K and V as cache row p, or p % ring when ring > 0 (p: pos, or at[0] when the
 /// card holds it), in one launch with the same bits.  Heads of up to 128 values.

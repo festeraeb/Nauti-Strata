@@ -10,7 +10,7 @@ macro(strata_quant_layer)
   set(_sq ${STRATA_QUANT_ROOT})
   set(_strata_quant_srcs ${_sq}/src/quant/types.cpp ${_sq}/src/quant/isa.cpp ${_sq}/src/quant/dispatch.cpp ${_sq}/src/quant/selfcheck.cpp
                          ${_sq}/src/quant/act_ref.cpp ${_sq}/src/quant/dot_generic.cpp ${_sq}/src/quant/dequant.cpp
-                         ${_sq}/src/quant/sk_codecs.cpp)
+                         ${_sq}/src/quant/sk_codecs.cpp ${_sq}/src/quant/tmac.cpp)
   add_library(strata_quant STATIC ${_strata_quant_srcs})
   target_include_directories(strata_quant PUBLIC ${_sq}/include PRIVATE ${_sq}/src/quant)
   if(NOT MSVC)
@@ -22,7 +22,8 @@ macro(strata_quant_layer)
     # select what ggml-cpu selects for that flavour (the release builds are AVX2; STRATA_ISA_FLOOR=avx is the AVX-only one)
     target_sources(strata_quant PRIVATE ${_sq}/src/quant/x86/dot_avx2.cpp ${_sq}/src/quant/x86/act_avx2.cpp ${_sq}/src/quant/x86/dot_avx.cpp
                                        ${_sq}/src/quant/x86/act_avx.cpp ${_sq}/src/quant/x86/dot_avx512.cpp ${_sq}/src/quant/x86/act_avx512.cpp
-                                       ${_sq}/src/quant/x86/dot_avx512vbmi.cpp)
+                                       ${_sq}/src/quant/x86/dot_avx512vbmi.cpp
+                                       ${_sq}/src/quant/x86/tmac_avx2.cpp ${_sq}/src/quant/x86/tmac_avx512.cpp)
     target_compile_definitions(strata_quant PRIVATE STRATA_QUANT_X86_TIERS=1)
     # the AVX-VNNI tier where the compiler has the instructions (GCC 11 and later; MSVC has the intrinsics under /arch:AVX2)
     include(CheckCXXCompilerFlag)
@@ -35,14 +36,14 @@ macro(strata_quant_layer)
       # MSVC contracts neither ggml-cpu's C nor these files' intrinsics (measured: 0 differences from its own ggml in all three flavours); the Windows bits
       # differ from GCC's in the Q5_K and IQ1_S dots, see below.  Under clang-cl (MSVC frontend + Clang compiler), /arch:AVX512 enables Skylake-X only,
       # so pass /clang:-mavx512vnni explicitly so dot_avx512.cpp emits VPDPBUSD.
-      set_source_files_properties(${_sq}/src/quant/x86/dot_avx2.cpp ${_sq}/src/quant/x86/act_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+      set_source_files_properties(${_sq}/src/quant/x86/dot_avx2.cpp ${_sq}/src/quant/x86/act_avx2.cpp ${_sq}/src/quant/x86/tmac_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
       set_source_files_properties(${_sq}/src/quant/x86/dot_avx.cpp ${_sq}/src/quant/x86/act_avx.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX")
       if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set_source_files_properties(${_sq}/src/quant/x86/dot_avx512.cpp ${_sq}/src/quant/x86/act_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/clang:-mavx512vnni")
-        set_source_files_properties(${_sq}/src/quant/x86/dot_avx512vbmi.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/clang:-mavx512vnni;/clang:-mavx512vbmi")
+        set_source_files_properties(${_sq}/src/quant/x86/dot_avx512vbmi.cpp ${_sq}/src/quant/x86/tmac_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/clang:-mavx512vnni;/clang:-mavx512vbmi")
         set_source_files_properties(${_sq}/src/quant/x86/dot_avxvnni.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/clang:-mavxvnni")
       else()
-        set_source_files_properties(${_sq}/src/quant/x86/dot_avx512.cpp ${_sq}/src/quant/x86/act_avx512.cpp ${_sq}/src/quant/x86/dot_avx512vbmi.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        set_source_files_properties(${_sq}/src/quant/x86/dot_avx512.cpp ${_sq}/src/quant/x86/act_avx512.cpp ${_sq}/src/quant/x86/dot_avx512vbmi.cpp ${_sq}/src/quant/x86/tmac_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
         set_source_files_properties(${_sq}/src/quant/x86/dot_avxvnni.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
       endif()
     else()
@@ -56,14 +57,14 @@ macro(strata_quant_layer)
       # built here is compared for information.  MSVC (branch above, no pin): ours equals MSVC's ggml, which does not contract the intrinsics, so
       # Q5_K and IQ1_S dots differ from GCC's by 1-512 ulp (the golden file's msvc lines).
       set(STRATA_QUANT_AVX2_EXTRA "" CACHE STRING "extra compile options for the AVX2 tier files (experiments), semicolon separated")
-      set_source_files_properties(${_sq}/src/quant/x86/dot_avx2.cpp ${_sq}/src/quant/x86/act_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-ffp-contract=fast;${STRATA_QUANT_AVX2_EXTRA}")
+      set_source_files_properties(${_sq}/src/quant/x86/dot_avx2.cpp ${_sq}/src/quant/x86/act_avx2.cpp ${_sq}/src/quant/x86/tmac_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-ffp-contract=fast;${STRATA_QUANT_AVX2_EXTRA}")
       # AVX2, FMA and F16C explicitly off: a -march=native build host must not leak wider code into the AVX-only tier
       set_source_files_properties(${_sq}/src/quant/x86/dot_avx.cpp ${_sq}/src/quant/x86/act_avx.cpp PROPERTIES COMPILE_OPTIONS "-mavx;-mno-avx2;-mno-fma;-mno-f16c;-ffp-contract=fast")
       # the 512-bit kernels of the Avx2 contract: F/DQ/BW/VL + VNNI (what Isa::Avx512 means), called only behind caps()
       set_source_files_properties(${_sq}/src/quant/x86/dot_avx512.cpp ${_sq}/src/quant/x86/act_avx512.cpp PROPERTIES COMPILE_OPTIONS
                                   "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx2;-mfma;-mf16c;-ffp-contract=fast")
       # the same with VBMI (what Isa::Avx512Vbmi means), called only behind caps()
-      set_source_files_properties(${_sq}/src/quant/x86/dot_avx512vbmi.cpp PROPERTIES COMPILE_OPTIONS
+      set_source_files_properties(${_sq}/src/quant/x86/dot_avx512vbmi.cpp ${_sq}/src/quant/x86/tmac_avx512.cpp PROPERTIES COMPILE_OPTIONS
                                   "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mavx2;-mfma;-mf16c;-ffp-contract=fast")
       # the AVX2 kernels with VEX AVX-VNNI (what Isa::AvxVnni means), called only behind caps()
       set_source_files_properties(${_sq}/src/quant/x86/dot_avxvnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=fast")
@@ -86,14 +87,14 @@ macro(strata_quant_layer)
       set(_sq_ref_contract on)
     endif()
     set_source_files_properties(${_sq}/src/quant/act_ref.cpp ${_sq}/src/quant/dequant.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=${_sq_ref_contract}")
-    target_sources(strata_quant PRIVATE ${_sq}/src/quant/arm/dot_neon.cpp ${_sq}/src/quant/arm/act_neon.cpp)
+    target_sources(strata_quant PRIVATE ${_sq}/src/quant/arm/dot_neon.cpp ${_sq}/src/quant/arm/act_neon.cpp ${_sq}/src/quant/arm/tmac_neon.cpp)
     target_compile_definitions(strata_quant PRIVATE STRATA_QUANT_ARM_TIERS=1)
     set(STRATA_QUANT_NEON_EXTRA "" CACHE STRING "extra compile options for the Arm tier files (experiments), semicolon separated")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-      set_source_files_properties(${_sq}/src/quant/arm/dot_neon.cpp ${_sq}/src/quant/arm/act_neon.cpp PROPERTIES COMPILE_OPTIONS
+      set_source_files_properties(${_sq}/src/quant/arm/dot_neon.cpp ${_sq}/src/quant/arm/act_neon.cpp ${_sq}/src/quant/arm/tmac_neon.cpp PROPERTIES COMPILE_OPTIONS
                                   "-march=armv8.2-a+dotprod+fp16+i8mm;-ffp-contract=fast;${STRATA_QUANT_NEON_EXTRA}")
     else()
-      set_source_files_properties(${_sq}/src/quant/arm/dot_neon.cpp ${_sq}/src/quant/arm/act_neon.cpp PROPERTIES COMPILE_OPTIONS
+      set_source_files_properties(${_sq}/src/quant/arm/dot_neon.cpp ${_sq}/src/quant/arm/act_neon.cpp ${_sq}/src/quant/arm/tmac_neon.cpp PROPERTIES COMPILE_OPTIONS
                                   "-march=armv8.2-a+dotprod+fp16+i8mm;${STRATA_QUANT_NEON_EXTRA}")
     endif()
   endif()
@@ -103,6 +104,9 @@ macro(strata_quant_layer)
     add_executable(quant_selftest ${_sq}/tests/quant/quant_selftest.cpp)
     target_link_libraries(quant_selftest PRIVATE strata_quant)
     add_test(NAME quant_selftest COMMAND quant_selftest)
+    add_executable(tmac_test ${_sq}/tests/quant/tmac_test.cpp)
+    target_link_libraries(tmac_test PRIVATE strata_quant)
+    add_test(NAME tmac_test COMMAND tmac_test)
     if(STRATA_CPU_X86)
       # the AVX2 IQ1_S dot against the kernel whose bits it gives, on data where the float order shows (skipped, 77, without AVX2)
       add_executable(iq1s_avx2_test ${_sq}/tests/quant/iq1s_avx2_test.cpp)

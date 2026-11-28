@@ -53,6 +53,12 @@ protected:
     void layer_head(Layer& L, int il, int n) override;
     void layer_tail(Layer& L, int il, int n) override;
     int next_layer(int il) override;
+    bool can_defer_step(int il) const override;
+    int current_pass() const override { return pass_; }
+    void apply_deferred(int prev_il, int prev_pass, int cur_il, const float* def, int n) override;
+#if !defined(STRATA_GPU_METAL)
+    void bell_apply_deferred(int prev_il, int prev_pass, int cur_il, int n) override;
+#endif
     // a layer is some 20 launches: the card has 4 layers' work while the host launches the other 44
     int whole_first_layers() const override { return 4; }
     // its kernels in inkling2.cu wait for the launch before them in pdl_wait()
@@ -325,6 +331,11 @@ private:
     float loopcd_hidden_ = 0.f;
     float *cd_h1_ = nullptr, *cd_bl2_ = nullptr;
     float* cd_home_[2] = {};
+    // Expert Deferral policy for looped core & residual blocks (STRATA_DEFER_SCOPE, STRATA_DEFER_INJECT)
+    enum class DeferScope { kSamePass = 0, kBlock = 1, kPost = 2, kNoLoop = 3, kAll = 4 };
+    DeferScope defer_scope_ = DeferScope::kSamePass;
+    bool defer_inject_fo_ = false;
+    float* defer_target(int cur_il, int cur_pass) const;
 };
 
 }  // namespace strata::poly
