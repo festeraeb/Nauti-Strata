@@ -8636,6 +8636,8 @@ constexpr int W2_RB = 128, W2_CB = 64, W2_KT = 64, W2_NT = 256, W2_LD = W2_KT + 
 template <int TY> struct w2_traits;
 template <> struct w2_traits<22> { static constexpr int raw_k = 256, raw_b = 82, segw = 21, segw_s = 21, ntab = 1024 + 16; };
 template <> struct w2_traits<20> { static constexpr int raw_k = 128, raw_b = 72, segw = 18, segw_s = 19, ntab = 128; };
+// NVFP4: one 64-value block a stage (4 UE4M3 scales, then 4 x 8 code bytes), no table
+template <> struct w2_traits<40> { static constexpr int raw_k = 64, raw_b = 36, segw = 9, segw_s = 9, ntab = 16; };
 template <int TY> __host__ __device__ constexpr int w2_nl() { return (W2_RB * w2_traits<TY>::segw + W2_NT - 1) / W2_NT; }
 
 __device__ __forceinline__ uint32_t w2_ld_b2(const uint8_t* p) {   // 4 bytes at a 2-byte aligned address
@@ -8748,7 +8750,7 @@ __global__ void __launch_bounds__(W2_NT, 2) gemm_iq_f16_w2_kernel(const uint8_t*
     load_y(0);
     if constexpr (TY == 20) {
         reinterpret_cast<half2*>(tab)[tid] = __halves2half2(__int2half_rn(kvalues_iq4nl[tid & 15]), __int2half_rn(kvalues_iq4nl[tid >> 4]));
-    } else {
+    } else if constexpr (TY == 22) {
         for (int i = tid; i < 1024; i += W2_NT) tab[i] = reinterpret_cast<const uint2*>(iq2s_grid)[i];
         if (tid < 16)   // a sign nibble -> masks of its bits 0-1 and 2-3 (bit 2p -> bit 15, bit 2p + 1 -> bit 31)
             tab[1024 + tid] = make_uint2(((tid >> 0) & 1u) << 15 | ((tid >> 1) & 1u) << 31, ((tid >> 2) & 1u) << 15 | ((tid >> 3) & 1u) << 31);
@@ -8771,8 +8773,22 @@ __global__ void __launch_bounds__(W2_NT, 2) gemm_iq_f16_w2_kernel(const uint8_t*
 #pragma unroll
         for (int h = 0; h < NSUB; ++h) {
             const int k0 = (rs * NSUB + h) * W2_KT;
-            if constexpr (TY == 20) w2_dq_iq4_nl(rr + 18 * (2 * h + sub), xrow, reinterpret_cast<const half2*>(tab));
-            else w2_dq_iq2_s(rr, 2 * h + sub, xrow, tab);
+            if constexpr (TY == 20) {
+                w2_dq_iq4_nl(rr + 18 * (2 * h + sub), xrow, reinterpret_cast<const half2*>(tab));
+            } else if constexpr (TY == 40) {
+                // this row's 64-value block: the thread's 32 values are its sub-blocks 2 sub and 2 sub + 1 (the scale of
+                // sub-block s is byte s, its 8 code bytes are words 1 + 2 s and 2 + 2 s); bit for bit dq_nvfp4's values
+                const uint32_t* rw = reinterpret_cast<const uint32_t*>(rr);
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const int s = 2 * sub + j;
+                    const __half2 sc = __half2half2(__float2half_rn(ue4m3_to_f32_half(rr[s])));
+                    nvfp4_dq8(xrow + 16 * j, rw[1 + 2 * s], rw[2 + 2 * s], 0, sc);
+                    nvfp4_dq8(xrow + 16 * j + 8, rw[1 + 2 * s], rw[2 + 2 * s], 1, sc);
+                }
+            } else {
+                w2_dq_iq2_s(rr, 2 * h + sub, xrow, tab);
+            }
 #pragma unroll
             for (int u = 0; u < 2; ++u) *reinterpret_cast<uint4*>(ys + (yc + 32 * u) * W2_LD + 8 * yq) = Yr[u];
             __syncthreads();
@@ -8859,9 +8875,10 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, 
             major < 7)
             return false;
     }
-    // STRATA_PF_WMMA2=1 (opt-in): IQ2_S gate/up and IQ4_NL down through gemm_iq_f16_w2_kernel (above)
+    // STRATA_PF_WMMA2=1 (opt-in): IQ2_S gate/up, IQ4_NL down and NVFP4 through gemm_iq_f16_w2_kernel (above)
     if (w2_on() && n_out % W2_RB == 0 && ldx % 8 == 0 && ldy % 8 == 0 && (uintptr_t) X % 16 == 0 && (uintptr_t) Y % 32 == 0 &&
-        (uintptr_t) W % 4 == 0 && expert_bytes % 4 == 0 && ((ty == 22 && K % 512 == 0) || (ty == 20 && K % 128 == 0))) {
+        (uintptr_t) W % 4 == 0 && expert_bytes % 4 == 0 &&
+        ((ty == 22 && K % 512 == 0) || (ty == 20 && K % 128 == 0) || (ty == 40 && K % 64 == 0))) {
         const size_t rb = iq_row_bytes(ty, K);
         const int ch = (max_rows + W2_CB - 1) / W2_CB;
         if (rb % 4 == 0 && (long long) n_experts * ch <= 65535) {
@@ -8869,6 +8886,8 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, 
             cudaStream_t s2 = (cudaStream_t) stream;
             if (ty == 22)
                 gemm_iq_f16_w2_kernel<22><<<grid2, W2_NT, 0, s2>>>((const uint8_t*) W, expert_bytes, rb, K, (const __half*) X, ldx, bounds, ch, Y, ldy);
+            else if (ty == 40)
+                gemm_iq_f16_w2_kernel<40><<<grid2, W2_NT, 0, s2>>>((const uint8_t*) W, expert_bytes, rb, K, (const __half*) X, ldx, bounds, ch, Y, ldy);
             else
                 gemm_iq_f16_w2_kernel<20><<<grid2, W2_NT, 0, s2>>>((const uint8_t*) W, expert_bytes, rb, K, (const __half*) X, ldx, bounds, ch, Y, ldy);
             return cudaGetLastError() == cudaSuccess;

@@ -69,7 +69,7 @@ These switches are opt-in (either multi-GPU topology-specific or non-bitwise FP 
 | `STRATA_NUMA_ARENA=1` | On dual-socket Linux hosts using the resident expert arena (`4 KiB` pages), first-touches Slice 0 and Slice 1 of each expert's `[gate \| up \| down]` roles on NUMA nodes 0 and 1 before `cudaHostRegister`, overriding any process-wide `MPOL_INTERLEAVE` (`numactl --interleave=all`). |
 | `STRATA_FUSE_DECODE=1` | The decode GEMV / MoE fusions of #1097. Bitwise the unfused kernels. |
 | `STRATA_PF_WMMA=1` | The FP16 tensor-core prompt experts; also takes IQ4_NL down projections. |
-| `STRATA_PF_WMMA2=1` | A second prompt-expert kernel for IQ2_S gate/up and IQ4_NL down (#2356). |
+| `STRATA_PF_WMMA2=1` | A second prompt-expert kernel for IQ2_S gate/up, IQ4_NL down (#2356) and NVFP4 (Inkling 2's experts; see [models/inkling.md](models/inkling.md)). |
 | `STRATA_ARGMAX_ROWS_SM70=1` | The multi-block greedy pick on sm_7x (#2357), bitwise the one-block pick. |
 | `STRATA_GR_NORM_FAST=1` | The register-split hyper-connection norm (#2358). |
 | `STRATA_GR_V70=1` | The token-split hyper-connection read: one warp per row and token for the down and up projections. Bitwise the default read; each card checks it at start-up against the default read at 1-8 tokens and keeps the default read if any output differs. |
