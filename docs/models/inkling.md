@@ -310,6 +310,27 @@ are opt-in on an NVIDIA card (up to 16 slots), not with the draft file, not with
 On a Mac the engine takes one request at a time for this model, and the installer writes `"parallel": 1` there. Its
 license is Apache 2.0.
 
+## Reading a prompt faster on an NVIDIA card: the NVFP4 conversion
+
+Inkling 2 Mini's UD-Q4_K_XL stores the experts of layers 0 to 19 as NVFP4. A prompt's expert products turn each weight
+block into FP16 in shared memory before the tensor cores multiply it. That conversion took one value at a time (a byte
+load, a table lookup, the block's scale worked out again, a half stored); it now takes eight: one `__byte_perm` gives
+four codes' halves and one FP16 product applies the scale. The halves are the same ones, and `iq_dequant_f16_test`
+now checks NVFP4 against ggml's values exactly. There is no setting.
+
+Measured on an RTX 4060 8 GB (PCIe 4.0 x8), Core i9-12900H, UD-Q4_K_XL, a prompt of this repository's C++ source cut to
+the token counts below, default `--prompt-batch`, the baseline built from this branch's parent (runs alternated, tokens
+per second):
+
+| Prompt | Baseline | This branch |
+| --- | ---: | ---: |
+| 2,048 tokens, three runs | 468.8 to 472.1 | 508.3 to 510.8 |
+| 7,580 tokens | 591.2 | 670.8 |
+
+The decode speed of 512 tokens did not change (41.8 and 42.0 tokens/s before, 42.0 and 42.1 after). The expert products
+took 1.65 s of a 2,048-token prompt and 1.42 s after (Nsight Systems, one run each). Not run: other cards, other models,
+HIP.
+
 ## Install
 
 ```sh

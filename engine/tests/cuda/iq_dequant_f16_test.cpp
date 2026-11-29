@@ -53,7 +53,7 @@ int main() {
         std::puts("iq_dequant_f16_test: no card, skipped");
         return 77;
     }
-    const int types[] = {1, 30, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 42};
+    const int types[] = {1, 30, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 40, 42};
     constexpr int64_t kCols = 1024, kRows = 16;
     std::mt19937 rng(1234);
     std::normal_distribution<float> normal(0.f, 1.f);
@@ -90,7 +90,9 @@ int main() {
         double worst = 0;
         for (size_t i = 0; i < want.size(); ++i) {
             const float g = half_to_float(got[i]), e = want[i];
-            const double room = std::fabs(e) * 1.0 / 1024 + 6e-8;
+            // NVFP4's values (a code of at most 4 bits times a UE4M3 scale of 4) have 8 significant bits and sit in
+            // fp16's normal range, so they must be ggml's exactly
+            const double room = t == 40 ? 0.0 : std::fabs(e) * 1.0 / 1024 + 6e-8;
             const double d = std::fabs((double) g - e);
             if (!(d <= room)) {
                 if (first < 0) first = (int64_t) i;
