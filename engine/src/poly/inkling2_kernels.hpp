@@ -192,6 +192,7 @@ struct InkClips {
     int ring = 0;
     bool kv8 = false;   ///< the caches are FP8 (InkAttn::kv8)
     bool kvq8 = false;  ///< the caches are Q8_0 (InkAttn::kvq8)
+    bool kvq4 = false;  ///< the caches are Q4_0 (InkAttn::kvq4)
 };
 void ink_clips(const InkClips& c, void* stream);
 
@@ -253,6 +254,7 @@ struct InkQkv {
     int n_head = 0, n_kv = 0, dim = 0, n_rel = 0, taps = 0, ring = 0;
     bool kv8 = false;   ///< the caches are FP8 (InkAttn::kv8)
     bool kvq8 = false;  ///< the caches are Q8_0 (InkAttn::kvq8)
+    bool kvq4 = false;  ///< the caches are Q4_0 (InkAttn::kvq4)
 };
 void ink_qkv(const InkQkv& a, void* stream);
 /// Window (2..8 contiguous rows of one sequence) fused K/V conv + snapshots + Q/K/V/R clips + KV cache store.
@@ -301,6 +303,10 @@ struct InkAttn {
     /// the caches are Q8_0: a row the n_kv heads' dim int8 codes, then a half scale for each block of 32 values in
     /// the codes' order (a block's largest magnitude over 127), ink_kvq8_row() bytes
     bool kvq8 = false;
+    /// the caches are Q4_0: a row the n_kv heads' dim 4-bit codes (a block's byte j its values j and j + 16, low
+    /// then high nibble, both over 8), then a half scale for each block of 32 values in the codes' order (a block's
+    /// largest magnitude over 8), ink_kvq4_row() bytes
+    bool kvq4 = false;
     /// STRATA_KV_INT8, with kvq8: a full layer's (window 0) token that reads 32,768 keys or more takes its scores by
     /// __dp4a, its queries quantized to Q8_0 codes too (a 32-value block's delta its largest |value| / 127).  Other
     /// arithmetic, so other bits; window layers, the other tokens, the values and ink_attend_batch() ignore it.  The
@@ -342,6 +348,8 @@ int ink_flash_tokens(const InkAttn& a);
 inline size_t ink_kv8_row(int n_kv, int dim) { return (size_t) n_kv * dim + (size_t) n_kv * sizeof(float); }
 /// A Q8_0 cache row's bytes (InkAttn::kvq8): n_kv * dim codes, then n_kv * dim / 32 half scales.
 inline size_t ink_kvq8_row(int n_kv, int dim) { return (size_t) n_kv * dim + (size_t) n_kv * dim / 32 * sizeof(uint16_t); }
+/// A Q4_0 cache row's bytes (InkAttn::kvq4): n_kv * dim / 2 code bytes, then n_kv * dim / 32 half scales.
+inline size_t ink_kvq4_row(int n_kv, int dim) { return (size_t) n_kv * dim / 2 + (size_t) n_kv * dim / 32 * sizeof(uint16_t); }
 /// Whether ink_attend_batch() runs here (FP8 caches need it: attend_batch() reads fp16 only).
 bool ink_kv8_ok();
 
