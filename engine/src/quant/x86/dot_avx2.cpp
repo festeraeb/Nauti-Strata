@@ -235,6 +235,67 @@ void dot_iq3_s_q8_K_words(int n, float* STRATA_RESTRICT s, const void* STRATA_RE
     *s = hsum_float_8(accumf);
 }
 
+// Experimental shared IQ3_S weights for several activations; preserve the one-row arithmetic.
+template <int R>
+void rows_iq3_s_q8_K_words(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT vx, const void* const* vy) {
+    assert(n % QK_K == 0);
+    const block_iq3_s* STRATA_RESTRICT x = (const block_iq3_s*) vx;
+    const block_q8_K* y[R];
+    for (int r = 0; r < R; ++r) y[r] = (const block_q8_K*) vy[r];
+    const int nb = n / QK_K;
+    const __m256i mask1 = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                                           2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+    const __m256i mask2 = _mm256_set1_epi64x((long long) 0x8040201008040201ull);
+    __m256 accumf[R];
+    for (int r = 0; r < R; ++r) accumf[r] = _mm256_setzero_ps();
+    for (int i = 0; i < nb; ++i) {
+        const float dw = h2f(x[i].d);
+        const uint8_t* STRATA_RESTRICT qs = x[i].qs;
+        const uint8_t* STRATA_RESTRICT qh = x[i].qh;
+        const uint8_t* STRATA_RESTRICT sg = x[i].signs;
+        __m256i sumi1[R], sumi2[R];
+        for (int r = 0; r < R; ++r) sumi1[r] = sumi2[r] = _mm256_setzero_si256();
+        for (int ib32 = 0; ib32 < QK_K / 32; ib32 += 2) {
+            const __m256i lo = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*) qs));
+            qs += 16;
+            const __m256i hi = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_load_si128((const __m128i*) kIq3sHigh.v[qh[ib32]])),
+                                                       _mm_load_si128((const __m128i*) kIq3sHigh.v[qh[ib32 + 1]]), 1);
+            const __m256i idx = _mm256_or_si256(lo, hi);
+            const __m128i il = _mm256_castsi256_si128(idx), ih = _mm256_extracti128_si256(idx, 1);
+            const __m256i q2_1 = _mm256_inserti128_si256(_mm256_castsi128_si256(iq3s_words4(lo64(il))),
+                                                         iq3s_words4(hi64(il)), 1);
+            const __m256i q2_2 = _mm256_inserti128_si256(_mm256_castsi128_si256(iq3s_words4(lo64(ih))),
+                                                         iq3s_words4(hi64(ih)), 1);
+            uint32_t s1, s2;
+            memcpy(&s1, sg, 4);
+            memcpy(&s2, sg + 4, 4);
+            sg += 8;
+            const __m256i a1 = _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int) s1), mask1), mask2);
+            const __m256i sm1 = _mm256_cmpeq_epi8(a1, mask2);
+            const __m256i a2 = _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int) s2), mask1), mask2);
+            const __m256i sm2 = _mm256_cmpeq_epi8(a2, mask2);
+            const uint16_t ls1 = x[i].scales[ib32 / 2] & 0xf, ls2 = x[i].scales[ib32 / 2] >> 4;
+            const __m256i sc1 = _mm256_set1_epi16((short) (2 * ls1 + 1)), sc2 = _mm256_set1_epi16((short) (2 * ls2 + 1));
+            for (int r = 0; r < R; ++r) {
+                const int8_t* q8 = y[r][i].qs + ib32 * 32;
+                const __m256i q8_1 = _mm256_loadu_si256((const __m256i*) q8);
+                const __m256i q8_2 = _mm256_loadu_si256((const __m256i*) (q8 + 32));
+                const __m256i q8s_1 = _mm256_sub_epi8(_mm256_xor_si256(sm1, q8_1), sm1);
+                const __m256i q8s_2 = _mm256_sub_epi8(_mm256_xor_si256(sm2, q8_2), sm2);
+                const __m256i dot1 = _mm256_maddubs_epi16(q2_1, q8s_1);
+                const __m256i dot2 = _mm256_maddubs_epi16(q2_2, q8s_2);
+                sumi1[r] = _mm256_add_epi32(sumi1[r], _mm256_madd_epi16(dot1, sc1));
+                sumi2[r] = _mm256_add_epi32(sumi2[r], _mm256_madd_epi16(dot2, sc2));
+            }
+        }
+        for (int r = 0; r < R; ++r) {
+            const float d = dw * y[r][i].d;
+            accumf[r] = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(_mm256_add_epi32(sumi1[r], sumi2[r])), accumf[r]);
+        }
+    }
+    for (int r = 0; r < R; ++r) s[r] = hsum_float_8(accumf[r]);
+}
+
 // dot_iq3_xxs_q8_K for R activation rows at once.  A block's grid values, signs and scales are looked up once for
 // all of them, and each row's terms, integer sums and float sums are the one-row function's in the same order, so
 // s[r] is its bits.  The lookups were most of that function's time: 226 ns a row of 2,048 on lab-pro6000's cores.
@@ -1048,6 +1109,16 @@ void dot_q8_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w_ba
 DotRowsFn avx2_dot_rows(Type w) noexcept {
     using namespace avx2;
     switch (w) {
+    case Type::IQ3_S: {
+        static const bool enabled = [] {
+            const char* v = std::getenv("STRATA_EXPERIMENT_IQ3S_ROWS");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        if (!enabled) return nullptr;
+        const DotKernel* selected = dot_kernel(w, Arith::Avx2);
+        if (!selected || selected->fn != dot_iq3_s_q8_K_words) return nullptr;
+        return rows_by_four<rows_iq3_s_q8_K_words<2>, rows_iq3_s_q8_K_words<3>, rows_iq3_s_q8_K_words<4>, dot_iq3_s_q8_K_words>;
+    }
     case Type::IQ3_XXS:
         return rows_by_four<rows_iq3_xxs_q8_K<2>, rows_iq3_xxs_q8_K<3>, rows_iq3_xxs_q8_K<4>, dot_iq3_xxs_q8_K>;
     case Type::IQ2_XXS:
