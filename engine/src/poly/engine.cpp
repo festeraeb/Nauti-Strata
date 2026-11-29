@@ -6293,6 +6293,7 @@ void Engine::build_mirror() {
     std::vector<std::vector<Want>> want((size_t) n_trade_);
     std::vector<size_t> stride((size_t) n_trade_, 0), cached((size_t) n_trade_, 0), spares((size_t) n_trade_, 0);
     size_t cached_all = 0;
+    std::vector<size_t> added((size_t) n_trade_, 0);   // the cached experts given a pinned copy for the prompt (below)
     for (int il = 0; il < (int) layers_.size(); ++il) {
         const Layer& L = layers_[(size_t) il];
         if (L.trade < 0) continue;
@@ -6306,17 +6307,69 @@ void Engine::build_mirror() {
             }
         }
     }
-    size_t total = 0;
-    for (size_t c = 0; c < (size_t) n_trade_; ++c) {
-        if (!stride[c]) continue;
-        spares[c] = 1 + (size_t) ((double) kSwapTrades * (cached_all ? (double) cached[c] / (double) cached_all : 1.0));
-        total += (want[c].size() + spares[c]) * stride[c];
+    // A prompt takes VRAM from the cache's end for its buffers (lend_prompt()) and for a wider staging buffer
+    // (widen_stage()): shrink_cache() sends the cached experts of the least value out, and an expert that leaves with
+    // no spare slot to be copied into has no pinned copy.  Every batch of the prompt then stages it from the mapped
+    // file, through a host copy, where a mirrored one goes by the card's own copy.  Inkling 2 Mini UD-Q4_K_XL on an
+    // 8 GB card: 30 to 41 of the 64 experts of a staging round in each of its last three layers, and three calls of
+    // 160 to 300 ms with the card idle (513 MB in the longest).  So those experts get a pinned copy now, as the ones
+    // outside VRAM do, ranked as shrink_cache() ranks them; they keep it when they leave, with no copy from the card.
+    // The RAM it takes is about the VRAM the prompt takes.  STRATA_POLY_MIRROR_LENT=0 leaves it out.
+    {
+        const char* off = std::getenv("STRATA_POLY_MIRROR_LENT");
+        const size_t lent = !(off && off[0] == '0')
+                                ? (prompt_lends_ ? prompt_bytes_ + work_bytes_ : 0) + (stage_wide_ > stage_narrow_ ? stage_wide_ - stage_narrow_ : 0)
+                                : 0;
+        if (lent > 0) {
+            struct Low {
+                float recent;
+                int64_t prior;
+                int il, e;
+            };
+            std::vector<Low> low;
+            for (int il = 0; il < (int) layers_.size(); ++il) {
+                const Layer& L = layers_[(size_t) il];
+                if (L.trade < 0) continue;
+                for (int e = 0; e < n_expert_; ++e) {
+                    if (!L.slot[(size_t) e]) continue;
+                    const size_t i = (size_t) il * (size_t) n_expert_ + (size_t) e;
+                    low.push_back({recent_.empty() ? 0.f : recent_[i], (prior_.empty() ? 0 : prior_[i]) + use_[i], il, e});
+                }
+            }
+            std::sort(low.begin(), low.end(), [](const Low& a, const Low& b) {
+                return a.recent != b.recent ? a.recent < b.recent : a.prior < b.prior;
+            });
+            // the cut takes whole pieces of the arena, a little more than the bytes asked
+            const size_t need = lent + lent / 4;
+            size_t bytes = 0;
+            for (const Low& x : low) {
+                if (bytes >= need) break;
+                const Layer& L = layers_[(size_t) x.il];
+                want[(size_t) L.trade].push_back({x.il, x.e});
+                ++added[(size_t) L.trade];
+                bytes += L.slot_bytes;
+            }
+        }
     }
+    size_t total = 0;
+    const auto count_total = [&] {
+        total = 0;
+        for (size_t c = 0; c < (size_t) n_trade_; ++c) {
+            if (!stride[c]) continue;
+            spares[c] = 1 + (size_t) ((double) kSwapTrades * (cached_all ? (double) cached[c] / (double) cached_all : 1.0));
+            total += (want[c].size() + spares[c]) * stride[c];
+        }
+    };
+    count_total();
     constexpr size_t kHeadroom = size_t(4) << 30;   // as the RAM budget's (load())
     size_t avail = ram_available();
 #ifdef _WIN32
     if (avail) avail -= std::min(avail, cached_file_bytes());   // as the budget counts them (load())
 #endif
+    if (avail && total + kHeadroom > avail) {   // the copies of the experts that leave for the prompt do not fit: without them, as before
+        for (size_t c = 0; c < (size_t) n_trade_; ++c) want[c].resize(want[c].size() - added[c]);
+        count_total();
+    }
     if (!avail || total + kHeadroom > avail) {
         std::fprintf(stderr, "strata-poly: %.1f GiB of RAM available for a %.1f GiB pinned copy of the experts outside VRAM: "
                              "prompts are staged from the mapped files%s\n",
