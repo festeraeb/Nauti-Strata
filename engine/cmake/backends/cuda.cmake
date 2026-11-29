@@ -197,6 +197,11 @@ macro(strata_cuda_prompt_tests)
       target_link_libraries(iq_dequant_f16_test PRIVATE strata_kernels ggml-base ${_strata_gpu_runtime_target})
       add_test(NAME iq_dequant_f16_test COMMAND iq_dequant_f16_test)
       set_tests_properties(iq_dequant_f16_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+      # gemm_iq_f16_grouped on NVFP4 experts against a host product
+      add_executable(gemm_nvfp4_grouped_test tests/cuda/gemm_nvfp4_grouped_test.cpp)
+      target_link_libraries(gemm_nvfp4_grouped_test PRIVATE strata_kernels ggml-base ${_strata_gpu_runtime_target})
+      add_test(NAME gemm_nvfp4_grouped_test COMMAND gemm_nvfp4_grouped_test)
+      set_tests_properties(gemm_nvfp4_grouped_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
       # one prompt layer of experts timed on every path the engine can take (MMQ where it is built, the dequantize + FP16 GEMM path with and without
       # the few-row experts, the grouped kernels, the fused kernels where the card has them), hash and error of each against a CPU reference; runs on
       # any card (77 only without one).  The ctest entry is a small smoke run; the grid is `prefill_expert_paths_bench` itself (see its source's head)
