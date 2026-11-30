@@ -167,11 +167,6 @@ public:
                 best_k = k;
             }
         }
-        // Periodic exploration once warmed up so stale/unmeasured window lengths refresh when load or context changes
-        if (round_ >= 48) {
-            if (best_k < n && !knows(best_k + 2) && (round_ % 24 == 0)) ++best_k;
-            else if (best_k > 1 && !knows(best_k) && (round_ % 32 == 0)) --best_k;
-        }
         return best_k;
     }
 
@@ -223,7 +218,7 @@ private:
     static constexpr int kMaxD = spec::DraftPolicy::kMaxT;
     bool fresh(long long at) const { return at && round_ - at <= kFresh; }
     bool knows(int t) const { return t >= 1 && t <= spec::DraftPolicy::kMaxT && fresh(at_[t]); }
-    double cal(int i) const { return std::clamp((acc_sum_[i] + 2.0) / (pred_sum_[i] + 2.0), 0.55, 1.25); }
+    double cal(int i) const { return std::clamp((acc_sum_[i] + 8.0) / (pred_sum_[i] + 8.0), 0.75, 1.15); }
     double estimate_step_ms(int max_t) const {
         int hi = -1;
         for (int t = std::min(max_t, spec::DraftPolicy::kMaxT); t >= 2; --t)
@@ -233,9 +228,9 @@ private:
             }
         if (hi >= 2 && one_ > 0.0) {
             const double slope = (ms_[hi] - one_) / double(hi - 1);
-            return std::clamp(slope, 0.02 * one_, 0.95 * one_);
+            return std::clamp(slope, 0.16 * one_, 0.95 * one_);
         }
-        return 0.12 * one_;
+        return 0.25 * one_;
     }
     // what a round with a window of t tokens takes: as measured, or a token more than the next shorter one
     double round_ms(int t) const { return t <= 1 ? one_ : knows(t) ? ms_[t] : round_ms(t - 1) + kUnmeasured * one_; }

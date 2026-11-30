@@ -1046,6 +1046,7 @@ void Inkling2::ds_load2() {
 }
 
 void Inkling2::ds_load_single_sync() {
+    if (!ds2_) return;   // single-sync GPU accept+propose targets DFlash2's stateless selector
     const char* env = std::getenv("STRATA_SINGLE_SYNC");
 #if defined(STRATA_GPU_METAL)
     // On Apple Silicon unified memory, host sync is ~50 us and fusing an extra unrecorded accept encoder + separate
