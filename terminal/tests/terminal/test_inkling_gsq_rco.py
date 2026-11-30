@@ -52,17 +52,17 @@ class InklingGsqRcoConfigTests(unittest.TestCase):
             self.assertIn("unsloth/Inkling-2-Mini-GGUF/resolve/", url)
             self.assertTrue(url.endswith(f"/Mainline_Support/Inkling-2-Mini-{model}.gguf_file"), url)
 
-    def test_iq3_s_draft_model_uses_unsloth_compatible_dspark(self):
+    def test_iq3_s_draft_model_uses_dflash2_mix_safetensors(self):
         draft_base = self.iq3s.get("draft_hf") or (
             self.iq3s["hf"] if "hf" in self.iq3s else self.fam.get("draft_hf", self.fam["hf"])
         )
         draft_url = draft_base + self.iq3s["draft_model"]
         self.assertEqual(
             draft_url,
-            "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/"
-            "ea0c79b2ecd73669e774c8519b79bfabfddbc027/dspark-Inkling-2-Mini-Q8_0.gguf",
+            "https://huggingface.co/strata-engine/Inkling-2-Mini-DFlash2/resolve/"
+            "04ecd36faef74e696f0a7b6b3c119264442a6234/Inkling-2-Mini-DFlash2-mix.safetensors",
         )
-        self.assertNotIn("ISTA-DASLab", draft_url)
+        self.assertIn("dspark-Inkling-2-Mini-Q8_0.gguf", self.fam["sha256"])
 
     def test_dspark_auto_gate_skips_8gb_and_12gb_enables_16gb_and_24gb(self):
         # Mirror setup.py's inkling_part condition: poly_held_gb(d, vram - 0.6) < d["arena_gb"]

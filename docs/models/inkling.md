@@ -280,7 +280,7 @@ rows took 3.4 s.
 | --- | --- |
 | **Graphics card** | One **NVIDIA** card with **8 GB of VRAM or more**. It has run on an RTX 5090 (32 GB) and on an RTX 4070 Laptop (8 GB). About 3.7 GB are taken before any expert at a 32K context. Or an **Apple Silicon Mac** (beta): it has run on an M5 Ultra. |
 | **RAM** | About **21, 15, 17 or 13 GB** beside an 8 GB card for UD-Q4_K_XL, IQ3_S, UD-Q3_K_XL and UD-Q2_K_XL, the installer's estimate. A 32 GB card holds any of them whole (a 12 or 16 GB card holds IQ3_S whole). On a Mac, setup takes IQ3_S from 24 GB of unified memory and UD-Q2_K_XL below that. |
-| **Disk** | 9.5 to 18.0 GB (the model file and its 0.4 GB DSpark drafter). |
+| **Disk** | 9.7 to 18.2 GB (the model file and its 0.55 GB DFlash2 drafter). |
 | **System** | Linux or Windows 10 / 11, and a current NVIDIA driver; or macOS 15 or newer. |
 
 **AMD (HIP), experimental, not ready:** the engine builds for RDNA3 and RDNA4 (gfx1100, gfx1200, gfx1201). It has run
@@ -300,29 +300,23 @@ RX 9060 XT on Linux ([#309](https://github.com/simplexai-labs/PolyStrata/issues/
 
 Not run yet: `--expert-gpu` on two cards (built but not run), `--layer-split`
 on two unequal cards (below; it has run on two RTX 2070 Super), UD-Q4_K_XL on the 8 GB card and UD-Q4_K_XL on a Mac.
-Pictures go through Unsloth's mmproj-F16.gguf, read on the CPU (`--vision cpu`) or the card; on a Mac, on the CPU.
-Setup downloads the DSpark drafter (`dspark-Inkling-2-Mini-Q8_0.gguf`, 0.4 GB) and enables `--draft-model` by default on
+Pictures go through Unsloth's `mmproj-F16.gguf`, read on the GPU (CUDA or Apple Silicon Metal) or on the CPU (`--vision cpu`).
+Setup downloads the DFlash2 drafter (`Inkling-2-Mini-DFlash2-mix.safetensors`, 0.55 GB) and enables `--draft-model` by default on
 a Mac or an NVIDIA card that holds all of the model's experts (`--no-draft` or `--mtp off` at setup leaves it off; on a
 card that holds only part of the experts it stays off by default so it does not crowd out cached experts, and `--mtp on`
 opts in; it is also left off on AMD, with `--layer-split`, and when `"parallel"` is 2 or more). Several requests at once (`"parallel"`, see [BATCHING.md](../BATCHING.md))
-are opt-in on an NVIDIA card (up to 16 slots), not with the draft file, not with `--layer-split` and not on AMD. With
-`--tail-skip` (setup's small-card flags) a chat's answer can then depend on the other chats writing at the same time.
-On a Mac the engine takes one request at a time for this model, and the installer writes `"parallel": 1` there. Its
+are opt-in on NVIDIA cards and Apple Silicon Macs (up to 16 slots), not with the draft file, not with `--layer-split` and not on AMD. With
+`--tail-skip` (setup's small-card flags) a chat's answer can then depend on the other chats writing at the same time. Its
 license is Apache 2.0.
 
-**DFlash2 drafter (`--draft-model` with `incoai/Inkling-2-Mini-DFlash2`).** `strata-poly` also takes the DFlash2 drafter as
-the draft file: a GGUF with `selector_hidden.weight` runs as DFlash2, a DSpark file (`markov_w1.weight`) as before. Setup
-does not download it yet. Convert it on your PC with `engine/third_party/strata-gguf-py/converter/convert_hf_to_gguf.py`
-on the drafter's folder, `--target-model-dir` set to the Inkling 2 Mini folder (its `config.json` is enough) and
-`--outtype q8_0`: the two selector codebooks stay BF16, the other matrices are Q8_0 (0.6 GB; `--outtype bf16` is 1.0 GB
-and its products are several times slower). Like DSpark it guesses only where the card holds all of the model's experts.
-Its head is scored from 2-bit copies of the output matrix (about 150 MB more VRAM) when that matrix is Q8_0 and the card
-holds every expert, the best 96 rows then exactly; `STRATA_DS2_SCREEN=0` turns that off and `=1` turns it on for a card
-that does not hold every expert. Measured on an RTX 4060 (8 GB, sm_89, CUDA 13.4), UD-Q4_K_XL, `--window 4`, the
-drafter's GPU time a round is 14.8 ms with the BF16 file, 3.8 ms with Q8_0 and 2.5 ms with Q8_0 and the screened head
-(the experts were forced into drafting there: this card holds 790 of 3,072). Its top 16 from the screen has the exact
-top 16's first entry every time and 96 to 98% of the others (about 360 rows of two prompts). Not measured: tokens a
-second against DSpark on a card that holds all the experts.
+**DFlash2 and DSpark drafters (`--draft-model`).** `strata-poly` runs DFlash2 drafters on both CUDA and Metal from either
+SafeTensors (`Inkling-2-Mini-DFlash2-mix.safetensors` with mixed I8/NVFP4 weights, or raw BF16 `model.safetensors`) or GGUF
+(with `selector_hidden.weight`), and stays compatible with both Unsloth's original DSpark GGUF (`dspark-Inkling-2-Mini-Q8_0.gguf`)
+and newer `markov_w2` / `ctx_mix` DSpark files. For target models with Q8_0, Q4_K, or Q5_K output heads, the DFlash2 head is
+scored from 2-bit copies of the output matrix (about 150 MB of extra GPU memory; `STRATA_DS2_SCREEN=0` disables it) with an
+optional vocabulary shortlist (`STRATA_DS2_SHORTLIST=<file.u32>`). At decode time, AngelSpec D-cut adapts the verified block length
+online from drafter confidence (`STRATA_DCUT=0` disables it) and greedy decode fuses verification acceptance with the next block
+proposal in a single device sync (`STRATA_SINGLE_SYNC=0` disables it), keeping exact greedy token parity with drafting off.
 
 ## Install
 
@@ -336,14 +330,14 @@ Add `--model IQ3_S`, `--model UD-Q3_K_XL` or `--model UD-Q2_K_XL` for a smaller 
 
 | Size | What it is | Download | RAM beside an 8 GB card |
 | --- | --- | ---: | ---: |
-| **UD-Q4_K_XL** | 4-bit experts, 8-bit where they write ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 18.0 GB | about 21 GB |
-| **IQ3_S** | 3.5-bit GSQ-RCO mixed quantization ([ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)): fits 12 and 16 GB cards whole | 11.8 GB | about 15 GB |
-| **UD-Q3_K_XL** | 3- and 4-bit experts mixed ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 14.0 GB | about 17 GB |
-| **UD-Q2_K_XL** | 1- to 2-bit experts: the smallest ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 9.5 GB | about 13 GB |
+| **UD-Q4_K_XL** | 4-bit experts, 8-bit where they write ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 18.2 GB | about 21 GB |
+| **IQ3_S** | 3.5-bit GSQ-RCO mixed quantization ([ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)): fits 12 and 16 GB cards whole | 12.0 GB | about 15 GB |
+| **UD-Q3_K_XL** | 3- and 4-bit experts mixed ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 14.2 GB | about 17 GB |
+| **UD-Q2_K_XL** | 1- to 2-bit experts: the smallest ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 9.7 GB | about 13 GB |
 
-Each download includes the 0.4 GB DSpark draft model (`dspark-Inkling-2-Mini-Q8_0.gguf`), fetched from the top of the
-Unsloth repository (the draft files shipped in ISTA-DASLab's repository use a newer metadata format that this engine
-does not read yet). For the Unsloth sizes, the installer downloads the main files under the repository's `Mainline_Support`
+Each download includes the 0.55 GB DFlash2 draft model (`Inkling-2-Mini-DFlash2-mix.safetensors`). Existing DSpark GGUF
+files (`dspark-Inkling-2-Mini-Q8_0.gguf`, both Unsloth's original layout and ISTA-DASLab's `markov_w2` layout) remain
+supported via `--draft-model`. For the Unsloth sizes, the installer downloads the main files under the repository's `Mainline_Support`
 folder, the layout llama.cpp runs (`inkling2_loop`); `IQ3_S` is fetched directly from ISTA-DASLab's repository (already
 `inkling2_loop`, with a BF16 `token_embd` that stays memory-mapped on the host so only 9.52 GB of routed experts compete
 for VRAM). The files at the top of Unsloth's repository (architecture `inkling2`, for example UD-IQ3_XXS) are

@@ -138,6 +138,7 @@ HF_REVISIONS = {
     "unsloth/LFM2.5-24B-A2B-GGUF": "aacc77834f6aa568c93b4dbd6d295059736be98c",                        # 2026-10-20
     "unsloth/Inkling-2-Mini-GGUF": "ea0c79b2ecd73669e774c8519b79bfabfddbc027",                        # 2026-11-21
     "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF": "f0da1097633dd7c2f5733e4077cff861be122245",            # 2026-11-28 (GSQ-RCO IQ3_S)
+    "strata-engine/Inkling-2-Mini-DFlash2": "04ecd36faef74e696f0a7b6b3c119264442a6234",               # 2026-11-30 (DFlash2 mixed I8/SF4)
     "LiquidAI/LFM2.5-24B-A2B-GGUF": "0912d33141f77e10705345a6732bfd83f0252fdc",                       # 2026-10-15
     "unsloth/flint-GGUF": "20468edfc38ab43d6914cc88b08cbecb05d0fc62",                                 # 2026-10-21
     "openbmb/MiniCPM-V-4.7-35B-A3B-gguf": "77f6d8cb08b2b115ce27d2e2ac1359e126921689",                   # 2026-10-12
@@ -948,9 +949,9 @@ FAMILIES = {
                 # the engine's layer split is not built for Inkling 2 yet: it exits with "Inkling 2 runs on one
                 # card (--layer-split is not supported for it yet)", so setup never offers a pair to this family
                 "one_card": True,
-                # the drafter and the picture reader sit at the top of the repository (no Mainline_Support/,
-                # no _file suffix).  The inkling2v picture tower runs on Metal on Apple Silicon as well as CUDA.
-                "draft_hf": hf("unsloth/Inkling-2-Mini-GGUF"),
+                # the DFlash2 drafter comes from its own repository and the picture reader sits at the top of Unsloth's
+                # repository (no Mainline_Support/, no _file suffix).  The inkling2v picture tower runs on Metal on Apple Silicon as well as CUDA.
+                "draft_hf": hf("strata-engine/Inkling-2-Mini-DFlash2"),
                 "mmproj_hf": hf("unsloth/Inkling-2-Mini-GGUF"), "mmproj": "mmproj-F16.gguf",
                 # the sizes run on a Mac (an M5 Ultra, 256 GB): setup_mac.py takes the first that fits the Mac's memory
                 "mac_measured": ("IQ3_S", "UD-Q3_K_XL", "UD-Q2_K_XL"),
@@ -962,26 +963,26 @@ FAMILIES = {
                 # so the CPU computes more of a token's experts; 16-23% slower writing after a 302-token prompt on the
                 # 8 and 16 GB cards measured)
                 "small_card_args": ["--attn-requant", "q5_k", "--loop-bf16", "--tail-skip", "4"],
-                "models": {"UD-Q4_K_XL": {"about": "4-bit experts (NVFP4, Unsloth Dynamic), 8-bit where they write, and DSpark drafter",
-                                          "download_gb": 18.0, "ram_gb": 21, "arena_gb": 15.797846016,
+                "models": {"UD-Q4_K_XL": {"about": "4-bit experts (NVFP4, Unsloth Dynamic), 8-bit where they write, and DFlash2 drafter",
+                                          "download_gb": 18.2, "ram_gb": 21, "arena_gb": 15.797846016,
                                           "vram_beside_gb": 3.7,
-                                          "draft_model": "dspark-Inkling-2-Mini-Q8_0.gguf"},
-                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 12/16 GB cards whole, and DSpark drafter",
+                                          "draft_model": "Inkling-2-Mini-DFlash2-mix.safetensors"},
+                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 12/16 GB cards whole, and DFlash2 drafter",
                                      "hf": hf("ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"),
                                      "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
                                      "remote_suffix": "",
-                                     "draft_hf": hf("unsloth/Inkling-2-Mini-GGUF"),
-                                     "download_gb": 11.8, "ram_gb": 15, "arena_gb": 9.523298304,
+                                     "draft_hf": hf("strata-engine/Inkling-2-Mini-DFlash2"),
+                                     "download_gb": 12.0, "ram_gb": 15, "arena_gb": 9.523298304,
                                      "vram_beside_gb": 3.5,
-                                     "draft_model": "dspark-Inkling-2-Mini-Q8_0.gguf"},
-                           "UD-Q3_K_XL": {"about": "3-bit i-quant and 4-bit experts mixed, and DSpark drafter",
-                                          "download_gb": 14.0, "ram_gb": 17, "arena_gb": 12.198739968,
+                                     "draft_model": "Inkling-2-Mini-DFlash2-mix.safetensors"},
+                           "UD-Q3_K_XL": {"about": "3-bit i-quant and 4-bit experts mixed, and DFlash2 drafter",
+                                          "download_gb": 14.2, "ram_gb": 17, "arena_gb": 12.198739968,
                                           "vram_beside_gb": 3.6,
-                                          "draft_model": "dspark-Inkling-2-Mini-Q8_0.gguf"},
-                           "UD-Q2_K_XL": {"about": "1- to 2-bit experts: the smallest, and DSpark drafter",
-                                          "download_gb": 9.5, "ram_gb": 13, "arena_gb": 7.888306176,
+                                          "draft_model": "Inkling-2-Mini-DFlash2-mix.safetensors"},
+                           "UD-Q2_K_XL": {"about": "1- to 2-bit experts: the smallest, and DFlash2 drafter",
+                                          "download_gb": 9.7, "ram_gb": 13, "arena_gb": 7.888306176,
                                           "vram_beside_gb": 3.5,
-                                          "draft_model": "dspark-Inkling-2-Mini-Q8_0.gguf"}},
+                                          "draft_model": "Inkling-2-Mini-DFlash2-mix.safetensors"}},
                 "sha256": {"Inkling-2-Mini-UD-Q4_K_XL.gguf":
                            (17629760736, "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"),
                            "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf":
@@ -990,6 +991,8 @@ FAMILIES = {
                            (13631779296, "e2d03e8c92ac21cff0e3309b95f40dfd27d1825184f0d2bc09db249797273639"),
                            "Inkling-2-Mini-UD-Q2_K_XL.gguf":
                            (9138716608, "b42841608ea380ddde5a3f1125081357128a3c71b80d006246de4e31292fc6c1"),
+                           "Inkling-2-Mini-DFlash2-mix.safetensors":
+                           (551600700, "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"),
                            "dspark-Inkling-2-Mini-Q8_0.gguf":
                            (402278560, "2ec78510da837e8fc3be54a14757a0c5fbd2d8d9e85a0d92853fafdf674f3773"),
                            "mmproj-F16.gguf":
@@ -4146,6 +4149,18 @@ def download(url, dst: Path, what=None):
 
 def whole_shard(s: Path) -> bool:
     """A shard as long as its own tensor directory says (check_shards' test, without stopping setup)."""
+    if s.suffix.lower() == ".safetensors":
+        try:
+            with s.open("rb") as f:
+                n = struct.unpack("<Q", f.read(8))[0]
+                if n == 0 or n > (64 << 20):
+                    return False
+                hdr = json.loads(f.read(n).decode("utf-8"))
+            end = max((int(v["data_offsets"][1]) for k, v in hdr.items()
+                       if k != "__metadata__" and isinstance(v, dict) and "data_offsets" in v), default=0)
+            return s.stat().st_size >= 8 + n + end
+        except (OSError, ValueError, KeyError, TypeError, struct.error):
+            return False
     sys.path.insert(0, str(ROOT / "tools"))
     from gguf_reader import GGUFFile
     try:
@@ -12332,7 +12347,8 @@ def resolve_custom_gguf(path_str: str, check: bool = False) -> tuple[str, str, l
         stems: dict[str, list[Path]] = {}
         ggufs = [f for f in sorted(p.iterdir(), key=lambda x: (_shard_idx(x), x.name))
                  if f.suffix.lower() == ".gguf" and "mmproj" not in f.name.lower()]
-        non_draft = [f for f in ggufs if not f.name.lower().startswith(("dspark-", "mtp-"))]
+        non_draft = [f for f in ggufs
+                     if not f.name.lower().startswith(("dspark-", "mtp-")) and "dflash" not in f.name.lower()]
         for f in (non_draft or ggufs):
             base = SHARD_NAME.search(f.name)
             key = SHARD_NAME.sub("", f.name) if base else f.stem

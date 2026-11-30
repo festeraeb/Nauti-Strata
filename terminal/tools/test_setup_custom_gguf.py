@@ -414,7 +414,7 @@ class InklingCustomGgufTests(unittest.TestCase):
             family, model, shards = setup.resolve_custom_gguf(str(d))
             self.assertEqual((family, model, shards), ("inkling", "IQ4_NL", [main_gguf]))
             self.assertEqual(setup.FAMILIES["inkling"]["models"]["IQ4_NL"]["draft_model"],
-                             "dspark-Inkling-2-Mini-Q8_0.gguf")
+                             "Inkling-2-Mini-DFlash2-mix.safetensors")
 
 
 if __name__ == "__main__":

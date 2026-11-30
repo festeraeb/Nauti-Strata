@@ -586,7 +586,7 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
             cfg["vision"]["threads"] = info.get("perf_cores") or max(1, (os.cpu_count() or 8) // 2)
     S.poly_kv_whole(cfg)
     P.apply_options(cfg["args"], a, previous)
-    headers, why = P.read_headers([*files, *([draft] if draft else [])])
+    headers, why = P.read_headers([*files, *([draft] if draft and draft.suffix.lower() == ".gguf" else [])])
     if getattr(a, "poly_kv", None) == "q8_0" and (
             not headers or headers[0].metadata.get("general.architecture") != "qwen35moe"):
         S.fail("--poly-kv q8_0 requires a verified Qwen35MoE GGUF header")
