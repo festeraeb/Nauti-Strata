@@ -1748,8 +1748,8 @@ kernel void ds_rope(constant Args& a [[buffer(0)]], uint2 g [[threadgroup_positi
 // and the block, a full layer's every position), each query row of the head's (block row t's head g * grp + k as
 // row t * grp + k) a SIMD group's in turn, a key at a time with an online softmax; a cell whose tag is another
 // position is left out.  p: q, keys, vals, tags, part, at, out; n: rows, window, heads, kv heads, cap (low, high);
-// f[0] scale; pos the block's first position.  8 SIMD groups, rows r = sg, sg + 8, sg + 16.
-constant constexpr int kDsRows = 24, kDsSplits = 64, kDsPart = 130;
+// f[0] scale; pos the block's first position.  Up to 32 query rows per kv head (DFlash2: 8 rows x 4 heads).
+constant constexpr int kDsRows = 32, kDsSplits = 64, kDsPart = 130;
 inline void ds_span(constant Args& a, thread long& lo, thread long& nk, thread long& per) {
     const long p0 = ds_pos(P<long>(a, 5), a.pos, 0);
     lo = a.n[1] > 0 ? max(0L, p0 - a.n[1]) : 0L;
@@ -1771,37 +1771,38 @@ inline void ds_store_r(device float* out, int r, uint lane, float4 acc, float m,
     }
 }
 kernel void ds_part(constant Args& a [[buffer(0)]], uint2 grp [[threadgroup_position_in_grid]],
-                    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+                    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                    uint nsg [[simdgroups_per_threadgroup]]) {
     const int g = grp.x, s = grp.y, heads = a.n[2], kvh = a.n[3], gq = heads / kvh, R = a.n[0] * gq;
-    const int r = int(sg);
-    if (r >= R) return;
     const long cap = long(uint(a.n[4])) | (long(a.n[5]) << 32);
     long lo, nk, per;
     ds_span(a, lo, nk, per);
     const long k0 = long(s) * per;
     if (k0 >= nk) return;
     const long k1 = min(nk, k0 + per);
-    const float4 q0 = ds_load_q(P<float>(a, 0), r, g, gq, heads, lane, a.f[0]);
-    float4 acc0 = float4(0.0f);
-    float m0 = -INFINITY, l0 = 0.0f;
     device const half* keys = P<half>(a, 1);
     device const half* vals = P<half>(a, 2);
     device const long* tags = P<long>(a, 3);
-    long at = lo + k0, cell = at % cap;
-    for (long k = k0; k < k1; ++k, ++at, cell = (cell + 1 == cap ? 0L : cell + 1)) {
-        if (tags && tags[cell] != at) continue;
-        const ulong o = (ulong(cell) * kvh + g) * 128 + lane * 4;
-        const float4 kv = float4(*reinterpret_cast<device const half4*>(keys + o));
-        const float4 vv = float4(*reinterpret_cast<device const half4*>(vals + o));
-        float d = q0.x * kv.x + q0.y * kv.y + q0.z * kv.z + q0.w * kv.w;
-        d = simd_sum(d);
-        const float next = max(m0, d), keep = exp(m0 - next), w = exp(d - next);
-        l0 = l0 * keep + w;
-        m0 = next;
-        acc0 = acc0 * keep + w * vv;
-    }
     device float* out = P<float>(a, 4) + (ulong(g) * kDsSplits + s) * kDsRows * kDsPart;
-    ds_store_r(out, r, lane, acc0, m0, l0);
+    for (int r = int(sg); r < R; r += int(nsg)) {
+        const float4 q0 = ds_load_q(P<float>(a, 0), r, g, gq, heads, lane, a.f[0]);
+        float4 acc0 = float4(0.0f);
+        float m0 = -INFINITY, l0 = 0.0f;
+        long at = lo + k0, cell = at % cap;
+        for (long k = k0; k < k1; ++k, ++at, cell = (cell + 1 == cap ? 0L : cell + 1)) {
+            if (tags && tags[cell] != at) continue;
+            const ulong o = (ulong(cell) * kvh + g) * 128 + lane * 4;
+            const float4 kv = float4(*reinterpret_cast<device const half4*>(keys + o));
+            const float4 vv = float4(*reinterpret_cast<device const half4*>(vals + o));
+            float d = q0.x * kv.x + q0.y * kv.y + q0.z * kv.z + q0.w * kv.w;
+            d = simd_sum(d);
+            const float next = max(m0, d), keep = exp(m0 - next), w = exp(d - next);
+            l0 = l0 * keep + w;
+            m0 = next;
+            acc0 = acc0 * keep + w * vv;
+        }
+        ds_store_r(out, r, lane, acc0, m0, l0);
+    }
 }
 
 // ds_attend()'s join: query row t (x), head h (y), a thread a value
@@ -1822,7 +1823,7 @@ kernel void ds_join(constant Args& a [[buffer(0)]], uint2 grp [[threadgroup_posi
         l += w * in[s * step + 129];
         acc += w * in[s * step + d];
     }
-    const float y = acc / l;
+    const float y = l > 0.0f ? acc / l : 0.0f;
     const int idx = (t * heads + h) * 128 + int(d);
     P<float>(a, 6)[idx] = y;
     if (a.p[7]) q8_put(P<uchar>(a, 7), idx, y);
@@ -1831,9 +1832,10 @@ kernel void ds_join(constant Args& a [[buffer(0)]], uint2 grp [[threadgroup_posi
 // The drafter's elementwise steps, n[0] the kind; stride the count.
 // 0 ds_swiglu: g = silu(g) * u (p g, u).
 // 1 ds_block_in: x's rows 1 .. rows - 1 the mask, ctx the ring row before the block, state zeros, *prev = *token
-//   (p x, mask, at, token, state, prev, ring, ctx; n: kind, n, rows, rank, ring rows; pos).
+//   (p x, mask, at, token, state, prev, ring, ctx; n: kind, n, rows, rank, ring rows, multi_mask; pos).
 // 2 ds_markov_in: in = [state ; BF16 row *prev of w1] (p state, w1, prev, in; n[1] rank).
 // 3 ds_markov_step (p ctx_h, ctx_f, bias, sp, state, latent; n[1] rank).
+// 4 ds2_block_in: x's rows 1 .. rows - 1 = mask (p x, mask; n[1] n, n[2] rows).
 kernel void ds_elem(constant Args& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     if (i >= a.stride) return;
     switch (a.n[0]) {
@@ -1844,7 +1846,9 @@ kernel void ds_elem(constant Args& a [[buffer(0)]], uint i [[thread_position_in_
         }
         case 1: {
             const int n = a.n[1];
-            for (int r = 1; r < a.n[2]; ++r) P<float>(a, 0)[ulong(r) * n + i] = P<float>(a, 1)[i];
+            const bool multi = a.n[5] != 0;
+            for (int r = 1; r < a.n[2]; ++r)
+                P<float>(a, 0)[ulong(r) * n + i] = P<float>(a, 1)[(multi ? ulong(r - 1) * n : 0ul) + i];
             const long p0 = ds_pos(P<long>(a, 2), a.pos, 0);
             P<float>(a, 7)[i] = P<float>(a, 6)[ulong((p0 - 1) % a.n[4]) * n + i];
             if (int(i) < a.n[3]) P<float>(a, 4)[i] = 0.0f;
@@ -1868,6 +1872,12 @@ kernel void ds_elem(constant Args& a [[buffer(0)]], uint i [[thread_position_in_
             device float* state = P<float>(a, 4);
             state[i] = gate * state[i] + (1.0f - gate) * precise::tanh(ch[u] + cf[u] + b[u] + sp[u]);
             P<float>(a, 5)[i] = precise::tanh(ch[l] + cf[l] + b[l] + sp[l]);
+            break;
+        }
+        case 4: {
+            const int n = a.n[1];
+            const float mv = P<float>(a, 1)[i];
+            for (int r = 1; r < a.n[2]; ++r) P<float>(a, 0)[ulong(r) * n + i] = mv;
             break;
         }
     }
@@ -1993,7 +2003,8 @@ inline half scr_fit(thread const float* w, thread float& sh_out) {
     return hs;
 }
 
-// p[0] weights (Q8_0 or Q5_K), p[1] wq, p[2] sc; n[0] n_in, n[1] n_rows, n[2] tiles, n[3] type (8 or 13).
+// p[0] weights (Q8_0, Q4_K or Q5_K), p[1] wq, p[2] sc, p[3] optional shortlist;
+// n[0] n_in, n[1] n_rows, n[2] tiles, n[3] type (8, 12 or 13).
 kernel void ds_scr_pack(constant Args& a [[buffer(0)]], uint idx [[thread_position_in_grid]]) {
     const int n_in = a.n[0], n_rows = a.n[1], tiles = a.n[2], type = a.n[3];
     const int nb = n_in / 32, nw4 = n_in / 64;
@@ -2001,17 +2012,19 @@ kernel void ds_scr_pack(constant Args& a [[buffer(0)]], uint idx [[thread_positi
     if (ulong(idx) >= total) return;
     const ulong row = ulong(idx) / ulong(nb);
     const int g = int(ulong(idx) % ulong(nb));
-    const ulong tok = scr_token(row, ulong(tiles));
+    const ulong slot = scr_token(row, ulong(tiles));
     const ulong tile = row >> 5, lane = row & 31ul;
     const int w4 = g >> 1, h = g & 1;
     device uint* wd = P<uint>(a, 1) + (((tile * ulong(nw4) + ulong(w4)) * 32ul + lane) * 4ul + ulong(2 * h));
     device half* sd = P<half>(a, 2) + (((tile * ulong(nw4) + ulong(w4)) * 32ul + lane) * 2ul + ulong(h));
-    if (tok >= ulong(n_rows)) {
+    if (slot >= ulong(n_rows)) {
         wd[0] = 0u;
         wd[1] = 0u;
         sd[0] = half(0.0f);
         return;
     }
+    device const int* shortlist = P<int>(a, 3);
+    const ulong tok = shortlist ? ulong(shortlist[slot]) : slot;
     float w[32];
     if (type == 13) {
         const int blk_idx = g >> 3, sb = g & 7;
@@ -2025,6 +2038,18 @@ kernel void ds_scr_pack(constant Args& a [[buffer(0)]], uint idx [[thread_positi
         const uchar ul = uchar(1u << sb);
         for (int l = 0; l < 32; ++l) {
             const int qv = ((sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F)) + ((qh[l] & ul) ? 16 : 0);
+            w[l] = dl * float(qv) - ml;
+        }
+    } else if (type == 12) {
+        const int blk_idx = g >> 3, sb = g & 7;
+        device const uchar* blk = P<uchar>(a, 0) + (tok * ulong(n_in / 256) + ulong(blk_idx)) * 144ul;
+        const float d = float(*reinterpret_cast<device const half*>(blk));
+        const float dmin = float(*reinterpret_cast<device const half*>(blk + 2));
+        const uchar2 sc = scr_k4_sc((sb / 2) * 2, sb & 1, blk + 4);
+        const float dl = d * float(sc.x), ml = dmin * float(sc.y);
+        device const uchar* qs = blk + 16 + 32 * (sb / 2);
+        for (int l = 0; l < 32; ++l) {
+            const int qv = (sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F);
             w[l] = dl * float(qv) - ml;
         }
     } else {
@@ -2181,6 +2206,50 @@ kernel void ds_scr_base_3(constant Args& a [[buffer(0)]], uint blk [[threadgroup
     approx[2ul * ulong(n_pad) + row] = acc2;
 }
 
+// Compile-time rows == 7 specialization of ds_scr_base (DFlash2 full 8-row block = 7 mask rows).
+kernel void ds_scr_base_7(constant Args& a [[buffer(0)]], uint blk [[threadgroup_position_in_grid]],
+                          uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    constexpr int NB = 72, kNw4 = 36;
+    const int n_tiles = a.n[1], n_pad = a.n[2];
+    const int tile = int(blk) * kScrBaseTiles + int(sg);
+    if (tile >= n_tiles) return;
+    device const uint4* wq = P<uint4>(a, 0);
+    device const half2* sc = P<half2>(a, 1);
+    device const uchar* r0 = P<uchar>(a, 2);
+    const ulong rs = ulong(NB) * 36ul;
+    device float* approx = P<float>(a, 3);
+    float acc[7] = {0, 0, 0, 0, 0, 0, 0};
+    const ulong tile_base = ulong(tile) * ulong(kNw4) * 32ul + ulong(lane);
+    for (int w4 = 0; w4 < kNw4; ++w4) {
+        const uint4 wj = wq[tile_base + ulong(w4) * 32ul];
+        const half2 sj = sc[tile_base + ulong(w4) * 32ul];
+        const float s0 = float(sj.x), s1 = float(sj.y);
+        const ulong off0 = ulong(2 * w4) * 36ul, off1 = off0 + 36ul;
+        float4 w0, w1, w2, w3;
+        float p0[7];
+        scr_unpack16_f(wj.x, w0, w1, w2, w3);
+        for (int r = 0; r < 7; ++r)
+            p0[r] = scr_dot16_u(w0, w1, w2, w3, reinterpret_cast<device const char4*>(r0 + ulong(r) * rs + off0 + 4));
+        scr_unpack16_f(wj.y, w0, w1, w2, w3);
+        for (int r = 0; r < 7; ++r) {
+            device const uchar* b = r0 + ulong(r) * rs + off0;
+            device const half* d = reinterpret_cast<device const half*>(b);
+            acc[r] += s0 * (float(d[0]) * (p0[r] + scr_dot16_u(w0, w1, w2, w3, reinterpret_cast<device const char4*>(b + 20))) - 1.5f * float(d[1]));
+        }
+        scr_unpack16_f(wj.z, w0, w1, w2, w3);
+        for (int r = 0; r < 7; ++r)
+            p0[r] = scr_dot16_u(w0, w1, w2, w3, reinterpret_cast<device const char4*>(r0 + ulong(r) * rs + off1 + 4));
+        scr_unpack16_f(wj.w, w0, w1, w2, w3);
+        for (int r = 0; r < 7; ++r) {
+            device const uchar* b = r0 + ulong(r) * rs + off1;
+            device const half* d = reinterpret_cast<device const half*>(b);
+            acc[r] += s1 * (float(d[0]) * (p0[r] + scr_dot16_u(w0, w1, w2, w3, reinterpret_cast<device const char4*>(b + 20))) - 1.5f * float(d[1]));
+        }
+    }
+    const ulong row = ulong(tile) * 32ul + ulong(lane);
+    for (int r = 0; r < 7; ++r) approx[ulong(r) * ulong(n_pad) + row] = acc[r];
+}
+
 // p[0] wq, p[1] sc, p[2] lat_q8_1, p[3] approx_i, p[4] fold_bp, p[5] cand, p[6] part;
 // n[0] n_rows, n[1] n_tiles; f[0] cap.  rank = 256 (NB=8, nw4=4).  Zero threadgroup memory, L1 broadcast lat.
 kernel void ds_scr_step(constant Args& a [[buffer(0)]], uint blk [[threadgroup_position_in_grid]],
@@ -2276,8 +2345,30 @@ inline float scr_dot_q5k(device const uchar* w, threadgroup const uchar* x, int 
     return simd_sum(s);
 }
 
+inline float scr_dot_q4k(device const uchar* w, threadgroup const uchar* x, int nb, uint lane) {
+    float s = 0.0f;
+    for (int g = int(lane); g < nb; g += 32) {
+        const int blk_idx = g >> 3, sb = g & 7;
+        device const uchar* blk = w + ulong(blk_idx) * 144ul;
+        const float d = float(*reinterpret_cast<device const half*>(blk));
+        const float dmin = float(*reinterpret_cast<device const half*>(blk + 2));
+        const uchar2 sc = scr_k4_sc((sb / 2) * 2, sb & 1, blk + 4);
+        const float dl = d * float(sc.x), ml = dmin * float(sc.y);
+        device const uchar* qs = blk + 16 + 32 * (sb / 2);
+        const float dx = float(*reinterpret_cast<threadgroup const half*>(x + g * 36));
+        const float sx = float(*reinterpret_cast<threadgroup const half*>(x + g * 36 + 2));
+        int sumi = 0;
+        for (int l = 0; l < 32; ++l) {
+            const int qv = (sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F);
+            sumi += qv * int(as_type<char>(x[g * 36 + 4 + l]));
+        }
+        s += dl * dx * float(sumi) - ml * sx;
+    }
+    return simd_sum(s);
+}
+
 // p[0] head, p[1] fold, p[2] fold_b, p[3] xh_q8_1, p[4] xl_q8_1, p[5] cand, p[6] part, p[7] prev, p[8] out;
-// n[0] n_tiles, n[1] head_type (8 or 13); f[0] cap.  1 TG x 512 threads.
+// n[0] n_tiles, n[1] head_type (8, 12 or 13); f[0] cap.  1 TG x 512 threads.
 kernel void ds_scr_final(constant Args& a [[buffer(0)]], uint tid [[thread_index_in_threadgroup]],
                          uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
     constexpr int NE = 72, NR = 8;
@@ -2392,6 +2483,7 @@ kernel void ds_scr_final(constant Args& a [[buffer(0)]], uint tid [[thread_index
     for (int c = int(sg); c < n; c += 16) {
         const ulong tok = scr_token(ulong(list[c]), ulong(n_tiles));
         const float ha = head_type == 13 ? scr_dot_q5k(head_w + tok * ulong(NE / 8) * 176ul, xh, NE, lane)
+                       : head_type == 12 ? scr_dot_q4k(head_w + tok * ulong(NE / 8) * 144ul, xh, NE, lane)
                                          : scr_dot_q8(head_w + tok * ulong(NE) * 34ul, xh, NE, lane);
         const float fb_dot = scr_dot_q8(fold_w + tok * ulong(NR) * 34ul, xl, NR, lane);
         if (lane == 0) ex[c] = cap * precise::tanh((ha + fb_dot + fold_b[tok]) / cap), list[c] = int(tok);
@@ -2428,5 +2520,296 @@ kernel void ds_scr_final(constant Args& a [[buffer(0)]], uint tid [[thread_index
         P<int>(a, 8)[0] = bi;
         P<float>(a, 8)[1] = 1.0f / max(sum, 1.0f);
         P<int>(a, 7)[0] = bi;
+    }
+}
+
+// ---- the DFlash2 drafter (Inkling2::ds_commit2(), ds_block2()): inkling2.cu's ds2_* kernels ----
+constant constexpr int kD2TopK = 16;
+constant constexpr int kD2TopKSplits = 32;
+constant constexpr int kD2Cand = 96;
+constant constexpr int kD2HeadBlocks = 72;
+constant constexpr int kD2MaxRank = 512;
+
+// p[0] tap, p[1] out; stride = feature stride; n[0] n.  Grid: {rows, 4, 1}, threads 256.
+kernel void ds2_cat(constant Args& a [[buffer(0)]], uint2 g [[threadgroup_position_in_grid]],
+                    uint tid [[thread_index_in_threadgroup]]) {
+    const int t = int(g.x), k = int(g.y), n = a.n[0];
+    device const float* tap = P<float>(a, 0) + ulong(k) * a.stride + ulong(t) * ulong(n);
+    device float* out = P<float>(a, 1) + (ulong(t) * 4ul + ulong(k)) * ulong(n);
+    for (int i = int(tid); i < n; i += 256) out[i] = tap[i];
+}
+
+// p[0] hidden, p[1] dyn, p[2] base, p[3] acc (nullable), p[4] out;
+// n[0] dyn_row, n[1] side, n[2] taps, n[3] group, n[4] n.  Grid: {blocks(n, 256), rows, 1}, threads 256.
+kernel void ds2_conv(constant Args& a [[buffer(0)]], uint2 grp [[threadgroup_position_in_grid]],
+                     uint tid [[thread_index_in_threadgroup]]) {
+    const int n = a.n[4];
+    const int c = int(grp.x) * 256 + int(tid);
+    if (c >= n) return;
+    const int t = int(grp.y);
+    const int dyn_row = a.n[0], side = a.n[1], taps = a.n[2], group = a.n[3];
+    const int g = c / group, groups = n / group;
+    device const float* hidden = P<float>(a, 0);
+    device const float* dyn = P<float>(a, 1);
+    device const float* base = P<float>(a, 2);
+    device const float* acc = P<float>(a, 3);
+    float sum = acc ? acc[ulong(t) * ulong(n) + ulong(c)] : 0.0f;
+    for (int j = 0; j < taps && j <= t; ++j) {
+        const float w = base[(ulong(side) * ulong(taps) + ulong(j)) * ulong(n) + ulong(c)] +
+                        dyn[ulong(t) * ulong(dyn_row) + ulong((side * taps + j) * groups + g)];
+        sum = fma(w, hidden[ulong(t - j) * ulong(n) + ulong(c)], sum);
+    }
+    P<float>(a, 4)[ulong(t) * ulong(n) + ulong(c)] = sum;
+}
+
+// Split s of row r (grp.x, grp.y): 16 largest of its contiguous slice of logits[0..n_valid), descending (ties: lower id).
+// 128 threads (4 SIMD groups): sv[128][16] + si[128][16] = 16 KB threadgroup memory (< 32 KB limit).
+// p[0] logits, p[1] pidx, p[2] pval; stride = row stride; n[0] n_valid.  Grid: {rows, 32, 1}, threads 128.
+kernel void ds2_topk_part(constant Args& a [[buffer(0)]], uint2 grp [[threadgroup_position_in_grid]],
+                          uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float sv[128][kD2TopK];
+    threadgroup int si[128][kD2TopK];
+    threadgroup float wv[4];
+    threadgroup int wi[4], wt[4];
+    const int r = int(grp.x), s = int(grp.y), n_valid = a.n[0];
+    const int chunk = (n_valid + kD2TopKSplits - 1) / kD2TopKSplits;
+    const int lo = min(s * chunk, n_valid), hi = min(lo + chunk, n_valid);
+    device const float* row = P<float>(a, 0) + ulong(r) * a.stride;
+    float lv[kD2TopK];
+    int li[kD2TopK];
+    for (int j = 0; j < kD2TopK; ++j) lv[j] = -INFINITY, li[j] = 0x7fffffff;
+    for (int i = lo + int(tid); i < hi; i += 128) {
+        float v = row[i];
+        int id = i;
+        if (!(v > lv[kD2TopK - 1])) continue;
+        for (int j = 0; j < kD2TopK; ++j) {
+            if (v > lv[j]) {
+                const float tv = lv[j];
+                const int ti = li[j];
+                lv[j] = v, li[j] = id;
+                v = tv, id = ti;
+            }
+        }
+    }
+    for (int j = 0; j < kD2TopK; ++j) sv[tid][j] = lv[j], si[tid][j] = li[j];
+    const ulong slot = (ulong(r) * ulong(kD2TopKSplits) + ulong(s)) * ulong(kD2TopK);
+    device int* out_i = P<int>(a, 1) + slot;
+    device float* out_v = P<float>(a, 2) + slot;
+    int head = 0;
+    for (int round = 0; round < kD2TopK; ++round) {
+        float v = head < kD2TopK ? sv[tid][head] : -INFINITY;
+        int id = head < kD2TopK ? si[tid][head] : 0x7fffffff;
+        int who = int(tid);
+        for (ushort o = 16; o > 0; o >>= 1) {
+            const float ov = simd_shuffle_xor(v, o);
+            const int oi = simd_shuffle_xor(id, o);
+            const int ow = simd_shuffle_xor(who, o);
+            if (ov > v || (ov == v && oi < id)) v = ov, id = oi, who = ow;
+        }
+        if (lane == 0) wv[sg] = v, wi[sg] = id, wt[sg] = who;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float bv = wv[0];
+        int bi = wi[0], bw = wt[0];
+        for (int w = 1; w < 4; ++w)
+            if (wv[w] > bv || (wv[w] == bv && wi[w] < bi)) bv = wv[w], bi = wi[w], bw = wt[w];
+        if (tid == 0) out_i[round] = bi, out_v[round] = bv;
+        if (int(tid) == bw) ++head;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// p[0] pidx, p[1] pval, p[2] idx, p[3] val.  Grid: {rows, 1, 1}, threads 256.
+kernel void ds2_topk_merge(constant Args& a [[buffer(0)]], uint grp [[threadgroup_position_in_grid]],
+                           uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+    constexpr int N = kD2TopKSplits * kD2TopK;
+    threadgroup float cv[N];
+    threadgroup int ci[N];
+    threadgroup uchar used[N];
+    threadgroup float wv[8];
+    threadgroup int wi[8], wk[8];
+    const int r = int(grp);
+    device const int* pidx = P<int>(a, 0);
+    device const float* pval = P<float>(a, 1);
+    for (int k = int(tid); k < N; k += 256)
+        cv[k] = pval[ulong(r) * N + k], ci[k] = pidx[ulong(r) * N + k], used[k] = 0;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int round = 0; round < kD2TopK; ++round) {
+        float bv = -INFINITY;
+        int bi = 0x7fffffff, bk = -1;
+        for (int k = int(tid); k < N; k += 256) {
+            if (used[k]) continue;
+            if (bk < 0 || cv[k] > bv || (cv[k] == bv && ci[k] < bi)) bv = cv[k], bi = ci[k], bk = k;
+        }
+        for (ushort o = 16; o > 0; o >>= 1) {
+            const float ov = simd_shuffle_xor(bv, o);
+            const int oi = simd_shuffle_xor(bi, o);
+            const int ok = simd_shuffle_xor(bk, o);
+            if (ok >= 0 && (bk < 0 || ov > bv || (ov == bv && oi < bi))) bv = ov, bi = oi, bk = ok;
+        }
+        if (lane == 0) wv[sg] = bv, wi[sg] = bi, wk[sg] = bk;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            float xv = wv[0];
+            int xi = wi[0], xk = wk[0];
+            for (int w = 1; w < 8; ++w)
+                if (wk[w] >= 0 && (xk < 0 || wv[w] > xv || (wv[w] == xv && wi[w] < xi))) xv = wv[w], xi = wi[w], xk = wk[w];
+            P<int>(a, 2)[ulong(r) * kD2TopK + round] = xi;
+            P<float>(a, 3)[ulong(r) * kD2TopK + round] = xv;
+            if (xk >= 0) used[xk] = 1;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// p[0] pidx, p[1] pval, p[2] hq, p[3] head, p[4] idx, p[5] val, p[6] shortlist (nullable);
+// n[0] tiles, n[1] n_tok, n[2] head_type (8, 12 or 13).  Grid: {rows, 1, 1}, threads 256.
+kernel void ds2_screen_final(constant Args& a [[buffer(0)]], uint grp [[threadgroup_position_in_grid]],
+                             uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                             uint lane [[thread_index_in_simdgroup]]) {
+    constexpr int N = kD2TopKSplits * kD2TopK;
+    threadgroup float cv[N];
+    threadgroup int ct[N];
+    threadgroup uchar used[N];
+    threadgroup uint xq_u[kD2HeadBlocks * 9];
+    threadgroup int cand[kD2Cand];
+    threadgroup float ev[kD2Cand];
+    threadgroup uchar taken[kD2Cand];
+    threadgroup float wv[8];
+    threadgroup int wk[8];
+    const int r = int(grp), tiles = a.n[0], n_tok = a.n[1], head_type = a.n[2];
+    device const int* pidx = P<int>(a, 0);
+    device const float* pval = P<float>(a, 1);
+    device const int* shortlist = P<int>(a, 6);
+    for (int k = int(tid); k < N; k += 256) {
+        const int row = pidx[ulong(r) * N + k];
+        const float v = pval[ulong(r) * N + k];
+        const long slot = row == 0x7fffffff ? -1L : long(scr_token(ulong(row), ulong(tiles)));
+        const bool ok = slot >= 0 && slot < long(n_tok);
+        cv[k] = ok ? v : -INFINITY;
+        ct[k] = ok ? (shortlist ? shortlist[slot] : int(slot)) : -1;
+        used[k] = 0;
+    }
+    device const uint* hq_u = P<uint>(a, 2) + ulong(r) * ulong(kD2HeadBlocks) * 9ul;
+    for (int i = int(tid); i < kD2HeadBlocks * 9; i += 256) xq_u[i] = hq_u[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int round = 0; round < kD2Cand; ++round) {
+        float bv = -INFINITY;
+        int bk = -1;
+        for (int k = int(tid); k < N; k += 256)
+            if (!used[k] && ct[k] >= 0 && (bk < 0 || cv[k] > bv)) bv = cv[k], bk = k;
+        for (ushort o = 16; o > 0; o >>= 1) {
+            const float ov = simd_shuffle_xor(bv, o);
+            const int ok = simd_shuffle_xor(bk, o);
+            if (ok >= 0 && (bk < 0 || ov > bv || (ov == bv && ok < bk))) bv = ov, bk = ok;
+        }
+        if (lane == 0) wv[sg] = bv, wk[sg] = bk;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            float xv = wv[0];
+            int xk = wk[0];
+            for (int w = 1; w < 8; ++w)
+                if (wk[w] >= 0 && (xk < 0 || wv[w] > xv || (wv[w] == xv && wk[w] < xk))) xv = wv[w], xk = wk[w];
+            cand[round] = xk >= 0 ? ct[xk] : -1;
+            if (xk >= 0) used[xk] = 1;
+            taken[round] = 0;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    device const uchar* head = P<uchar>(a, 3);
+    threadgroup const uchar* xq = reinterpret_cast<threadgroup const uchar*>(xq_u);
+    for (int c = int(sg); c < kD2Cand; c += 8) {
+        const int tok = cand[c];
+        float acc = -INFINITY;
+        if (tok >= 0) {
+            acc = head_type == 13 ? scr_dot_q5k(head + ulong(tok) * ulong(kD2HeadBlocks / 8) * 176ul, xq, kD2HeadBlocks, lane)
+                : head_type == 12 ? scr_dot_q4k(head + ulong(tok) * ulong(kD2HeadBlocks / 8) * 144ul, xq, kD2HeadBlocks, lane)
+                                  : scr_dot_q8(head + ulong(tok) * ulong(kD2HeadBlocks) * 34ul, xq, kD2HeadBlocks, lane);
+        }
+        if (lane == 0) ev[c] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {
+        for (int round = 0; round < kD2TopK; ++round) {
+            float bv = -INFINITY;
+            int bt = 0x7fffffff, bc = -1;
+            for (int c = int(lane); c < kD2Cand; c += 32) {
+                if (taken[c] || cand[c] < 0) continue;
+                if (bc < 0 || ev[c] > bv || (ev[c] == bv && cand[c] < bt)) bv = ev[c], bt = cand[c], bc = c;
+            }
+            for (ushort o = 16; o > 0; o >>= 1) {
+                const float ov = simd_shuffle_xor(bv, o);
+                const int ot = simd_shuffle_xor(bt, o);
+                const int oc = simd_shuffle_xor(bc, o);
+                if (oc >= 0 && (bc < 0 || ov > bv || (ov == bv && ot < bt))) bv = ov, bt = ot, bc = oc;
+            }
+            if (lane == 0) {
+                P<int>(a, 4)[ulong(r) * kD2TopK + round] = bc >= 0 ? bt : 0x7fffffff;
+                P<float>(a, 5)[ulong(r) * kD2TopK + round] = bv;
+                if (bc >= 0) taken[bc] = 1;
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+}
+
+// p[0] idx, p[1] val, p[2] gate, p[3] prev_cb, p[4] succ_cb, p[5] anchor, p[6] out;
+// n[0] rank, n[1] steps, n[2] n_tok; f[0] cap.  Grid: {1, 1, 1}, threads 512 (16 SIMD groups = 16 candidates).
+kernel void ds2_select(constant Args& a [[buffer(0)]], uint tid [[thread_index_in_threadgroup]],
+                       uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float pred[kD2MaxRank];
+    threadgroup float score[kD2TopK];
+    threadgroup int prev;
+    const int rank = a.n[0], steps = a.n[1], n_tok = a.n[2];
+    const float cap = a.f[0];
+    device const int* idx = P<int>(a, 0);
+    device const float* val = P<float>(a, 1);
+    device const float* gate = P<float>(a, 2);
+    device const ushort* prev_cb = P<ushort>(a, 3);
+    device const ushort* succ_cb = P<ushort>(a, 4);
+    if (tid == 0) prev = int(P<long>(a, 5)[0]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int s = 0; s < steps; ++s) {
+        const int p = prev;
+        for (int r = int(tid); r < rank; r += 512) {
+            const float pb = as_type<float>(uint(prev_cb[ulong(p) * ulong(rank) + ulong(r)]) << 16);
+            pred[r] = pb * gate[ulong(s) * ulong(rank) + ulong(r)];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const int cand = idx[s * kD2TopK + int(sg)];
+        const bool real = cand >= 0 && cand < n_tok;
+        float dot = 0.0f;
+        if (real) {
+            for (int r = int(lane); r < rank; r += 32) {
+                const float sb = as_type<float>(uint(succ_cb[ulong(cand) * ulong(rank) + ulong(r)]) << 16);
+                dot = fma(pred[r], sb, dot);
+            }
+        }
+        dot = simd_sum(dot);
+        if (lane == 0) {
+            const float x = val[s * kD2TopK + int(sg)] + dot;
+            score[sg] = !real ? -INFINITY : (cap > 0.0f ? cap * precise::tanh(x / cap) : x);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            int best = 0;
+            for (int k = 1; k < kD2TopK; ++k)
+                if (score[k] > score[best] ||
+                    (score[k] == score[best] && idx[s * kD2TopK + k] < idx[s * kD2TopK + best]))
+                    best = k;
+            if (!(score[best] > -INFINITY)) {
+                P<int>(a, 6)[2 * s] = prev;
+                P<float>(a, 6)[2 * s + 1] = 0.0f;
+            } else {
+                float z = 0.0f;
+                for (int k = 0; k < kD2TopK; ++k) z += exp(score[k] - score[best]);
+                const int pick = idx[s * kD2TopK + best];
+                P<int>(a, 6)[2 * s] = pick;
+                P<float>(a, 6)[2 * s + 1] = 1.0f / z;
+                prev = pick;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }

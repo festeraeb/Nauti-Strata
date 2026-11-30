@@ -5,6 +5,7 @@
 #include "runtime.hpp"
 #include "strata/poly/kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
+#include "strata/quant/fp16.hpp"
 #if defined(STRATA_GPU_METAL)
 #include "strata/gpu/metal.hpp"
 #else
@@ -14,12 +15,16 @@
 #include <cuda.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace strata::poly {
@@ -353,23 +358,393 @@ void Inkling2::load_geometry() {
                      "attention.sliding_window_pattern differs between a layer's applications");
             }
     if (!opt_.draft_model.empty()) ds_open();
-    if (opt_.window == 0) opt_.window = ds_file_ ? ds_block_ : 1;
+    if (opt_.window == 0) opt_.window = has_draft() ? ds_block_ : 1;
 }
 
-// --draft-model's DSpark drafter: its shape, checked against what guess_block() runs.
+// Lightweight SafeTensors reader for DFlash2 drafters (both strata-dflash2-q1 mix.safetensors and raw BF16
+// model.safetensors): parses the 8-byte length-prefixed JSON header without external dependencies and reads tensors
+// directly by byte offset.
+struct Inkling2::DsSafeTensors {
+    struct Entry {
+        std::string dtype;
+        std::vector<uint64_t> shape;
+        uint64_t begin = 0, end = 0;
+        uint64_t elements() const {
+            uint64_t n = 1;
+            for (uint64_t d : shape) n *= d;
+            return n;
+        }
+    };
+    std::string path;
+    uint64_t data_base = 0, file_size = 0;
+    std::unordered_map<std::string, Entry> tensors;
+    std::unordered_map<std::string, std::string> meta;
+
+    explicit DsSafeTensors(const std::string& p) : path(p) {
+        std::ifstream f(p, std::ios::binary | std::ios::ate);
+        if (!f) throw std::runtime_error(p + ": cannot open");
+        file_size = (uint64_t) f.tellg();
+        if (file_size < 16) throw std::runtime_error(p + ": truncated safetensors file");
+        f.seekg(0);
+        uint64_t hdr_len = 0;
+        f.read(reinterpret_cast<char*>(&hdr_len), 8);
+        if (!f || hdr_len == 0 || hdr_len > (64ULL << 20) || 8 + hdr_len > file_size)
+            throw std::runtime_error(p + ": invalid safetensors header length");
+        data_base = 8 + hdr_len;
+        std::string hdr((size_t) hdr_len, '\0');
+        f.read(hdr.data(), (std::streamsize) hdr_len);
+        if (!f) throw std::runtime_error(p + ": truncated safetensors header");
+        parse_header(hdr);
+    }
+
+    const Entry* find(const std::string& name) const {
+        auto it = tensors.find(name);
+        return it == tensors.end() ? nullptr : &it->second;
+    }
+
+    std::vector<uint8_t> read(const Entry& e) const {
+        if (e.end < e.begin || data_base + e.end > file_size)
+            throw std::runtime_error(path + ": tensor offset out of bounds");
+        std::vector<uint8_t> buf((size_t) (e.end - e.begin));
+        std::ifstream f(path, std::ios::binary);
+        f.seekg((std::streamoff) (data_base + e.begin));
+        if (!buf.empty()) f.read(reinterpret_cast<char*>(buf.data()), (std::streamsize) buf.size());
+        if (!f) throw std::runtime_error(path + ": truncated tensor payload");
+        return buf;
+    }
+
+private:
+    void parse_header(const std::string& s) {
+        size_t i = 0, n = s.size();
+        const auto ws = [&] {
+            while (i < n && std::isspace((unsigned char) s[i])) ++i;
+        };
+        const auto fail = [&](const char* msg) -> void {
+            throw std::runtime_error(path + ": malformed safetensors JSON (" + msg + ")");
+        };
+        const auto expect = [&](char c) {
+            ws();
+            if (i >= n || s[i] != c) fail("unexpected token");
+            ++i;
+        };
+        const auto parse_str = [&]() -> std::string {
+            ws();
+            if (i >= n || s[i] != '"') fail("expected string");
+            ++i;
+            std::string out;
+            while (i < n && s[i] != '"') {
+                if (s[i] == '\\') {
+                    ++i;
+                    if (i >= n) fail("unterminated escape");
+                    out.push_back(s[i++]);
+                } else {
+                    out.push_back(s[i++]);
+                }
+            }
+            if (i >= n) fail("unterminated string");
+            ++i;
+            return out;
+        };
+        const auto parse_u64 = [&]() -> uint64_t {
+            ws();
+            if (i >= n || !std::isdigit((unsigned char) s[i])) fail("expected integer");
+            uint64_t v = 0;
+            while (i < n && std::isdigit((unsigned char) s[i])) v = v * 10 + (uint64_t) (s[i++] - '0');
+            return v;
+        };
+        std::function<void()> skip_val = [&] {
+            ws();
+            if (i >= n) fail("unexpected EOF");
+            if (s[i] == '"') {
+                (void) parse_str();
+            } else if (s[i] == '{') {
+                ++i;
+                ws();
+                if (i < n && s[i] == '}') {
+                    ++i;
+                    return;
+                }
+                while (true) {
+                    (void) parse_str();
+                    expect(':');
+                    skip_val();
+                    ws();
+                    if (i < n && s[i] == ',') {
+                        ++i;
+                        continue;
+                    }
+                    expect('}');
+                    break;
+                }
+            } else if (s[i] == '[') {
+                ++i;
+                ws();
+                if (i < n && s[i] == ']') {
+                    ++i;
+                    return;
+                }
+                while (true) {
+                    skip_val();
+                    ws();
+                    if (i < n && s[i] == ',') {
+                        ++i;
+                        continue;
+                    }
+                    expect(']');
+                    break;
+                }
+            } else {
+                while (i < n && !std::isspace((unsigned char) s[i]) && s[i] != ',' && s[i] != '}' && s[i] != ']') ++i;
+            }
+        };
+        expect('{');
+        ws();
+        if (i < n && s[i] == '}') return;
+        while (true) {
+            const std::string key = parse_str();
+            expect(':');
+            if (key == "__metadata__") {
+                expect('{');
+                ws();
+                if (i < n && s[i] == '}') {
+                    ++i;
+                } else {
+                    while (true) {
+                        const std::string mk = parse_str();
+                        expect(':');
+                        ws();
+                        if (i < n && s[i] == '"') meta[mk] = parse_str();
+                        else skip_val();
+                        ws();
+                        if (i < n && s[i] == ',') {
+                            ++i;
+                            continue;
+                        }
+                        expect('}');
+                        break;
+                    }
+                }
+            } else {
+                Entry e;
+                expect('{');
+                ws();
+                if (i < n && s[i] == '}') {
+                    ++i;
+                } else {
+                    while (true) {
+                        const std::string fk = parse_str();
+                        expect(':');
+                        if (fk == "dtype") {
+                            e.dtype = parse_str();
+                        } else if (fk == "shape") {
+                            expect('[');
+                            ws();
+                            if (i < n && s[i] == ']') {
+                                ++i;
+                            } else {
+                                while (true) {
+                                    e.shape.push_back(parse_u64());
+                                    ws();
+                                    if (i < n && s[i] == ',') {
+                                        ++i;
+                                        continue;
+                                    }
+                                    expect(']');
+                                    break;
+                                }
+                            }
+                        } else if (fk == "data_offsets") {
+                            expect('[');
+                            e.begin = parse_u64();
+                            expect(',');
+                            e.end = parse_u64();
+                            expect(']');
+                        } else {
+                            skip_val();
+                        }
+                        ws();
+                        if (i < n && s[i] == ',') {
+                            ++i;
+                            continue;
+                        }
+                        expect('}');
+                        break;
+                    }
+                }
+                tensors.emplace(key, std::move(e));
+            }
+            ws();
+            if (i < n && s[i] == ',') {
+                ++i;
+                continue;
+            }
+            expect('}');
+            break;
+        }
+    }
+};
+
+namespace {
+
+inline float ds_bf16_to_f32(uint16_t b) {
+    const uint32_t u = (uint32_t) b << 16;
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+// Quantize row-major float32 [n_out, n_in] (n_in multiple of 32) into ggml Q8_0 blocks (34 bytes / 32 vals).
+void quant_row_q8_0(const float* row, int n_in, uint8_t* dst) {
+    const int nb = n_in / 32;
+    for (int b = 0; b < nb; ++b) {
+        const float* x = row + b * 32;
+        float amax = 0.0f;
+        for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(x[j]));
+        const uint16_t dh = strata::quant::fp32_to_fp16(amax / 127.0f);
+        const float d = strata::quant::fp16_to_fp32(dh);
+        const float id = d != 0.0f ? 1.0f / d : 0.0f;
+        uint8_t* blk = dst + (size_t) b * 34;
+        std::memcpy(blk, &dh, 2);
+        for (int j = 0; j < 32; ++j) {
+            const int q = std::max(-127, std::min(127, (int) std::lrintf(x[j] * id)));
+            blk[2 + j] = (uint8_t) (int8_t) q;
+        }
+    }
+}
+
+std::vector<uint8_t> quant_bf16_to_q8_0(const uint16_t* src, uint64_t n_in, uint64_t n_out, uint64_t pad_out = 0) {
+    const uint64_t out_rows = std::max(n_out, pad_out);
+    const size_t row_bytes = (size_t) (n_in / 32) * 34;
+    std::vector<uint8_t> out((size_t) out_rows * row_bytes, 0);
+    std::vector<float> tmp((size_t) n_in);
+    for (uint64_t r = 0; r < n_out; ++r) {
+        const uint16_t* sr = src + r * n_in;
+        for (uint64_t c = 0; c < n_in; ++c) tmp[(size_t) c] = ds_bf16_to_f32(sr[c]);
+        quant_row_q8_0(tmp.data(), (int) n_in, out.data() + (size_t) r * row_bytes);
+    }
+    return out;
+}
+
+std::vector<uint8_t> quant_i8row_to_q8_0(const int8_t* q, const float* row_s, uint64_t n_in, uint64_t n_out) {
+    const size_t row_bytes = (size_t) (n_in / 32) * 34;
+    std::vector<uint8_t> out((size_t) n_out * row_bytes, 0);
+    std::vector<float> tmp((size_t) n_in);
+    for (uint64_t r = 0; r < n_out; ++r) {
+        const float sc = row_s[r];
+        const int8_t* qr = q + r * n_in;
+        for (uint64_t c = 0; c < n_in; ++c) tmp[(size_t) c] = (float) qr[c] * sc;
+        quant_row_q8_0(tmp.data(), (int) n_in, out.data() + (size_t) r * row_bytes);
+    }
+    return out;
+}
+
+// Repack strata-dflash2-q1 SF4 (adjacent E2M1 nibbles [N*K/2] + UE4M3 scale per 16 [N*K/16]) into ggml block_nvfp4
+// (type 40, 36 bytes / 64 vals: d[4] + split-half E2M1x2 qs[32]).
+std::vector<uint8_t> repack_sf4_to_nvfp4(const uint8_t* q, const uint8_t* s, uint64_t n_in, uint64_t n_out) {
+    const uint64_t n_blk = n_out * (n_in / 64);
+    std::vector<uint8_t> out((size_t) n_blk * 36);
+    for (uint64_t b = 0; b < n_blk; ++b) {
+        uint8_t* dst = out.data() + (size_t) b * 36;
+        const uint8_t* sb = s + b * 4;
+        dst[0] = sb[0], dst[1] = sb[1], dst[2] = sb[2], dst[3] = sb[3];
+        for (int sub = 0; sub < 4; ++sub) {
+            const uint8_t* in = q + (b * 4 + (uint64_t) sub) * 8;
+            uint8_t* o = dst + 4 + sub * 8;
+            for (int j = 0; j < 4; ++j) {
+                o[2 * j] = (uint8_t) ((in[j] & 0x0Fu) | ((in[4 + j] & 0x0Fu) << 4));
+                o[2 * j + 1] = (uint8_t) ((in[j] >> 4) | (in[4 + j] & 0xF0u));
+            }
+        }
+    }
+    return out;
+}
+
+bool ds2_quant_bf16_to_q8() {
+    const char* v = std::getenv("STRATA_DS2_QUANT");
+    if (!v || !*v) return true;
+    return std::strcmp(v, "bf16") != 0 && std::strcmp(v, "BF16") != 0 && std::strcmp(v, "0") != 0 &&
+           std::strcmp(v, "none") != 0;
+}
+
+}  // namespace
+
+// --draft-model's DSpark or DFlash2 drafter: its shape, checked against what guess_block() runs.
 void Inkling2::ds_open() {
-    ds_file_ = std::make_unique<Shards>(opt_.draft_model);
     const auto need = [&](bool ok, const std::string& what) {
         if (!ok) throw std::runtime_error(opt_.draft_model + ": not a DSpark or DFlash2 drafter of this model (" + what + ")");
     };
+    const int visits = n_layer_ + (n_pass_ - 1) * (core_end_ - core_start_);
+    // Inspect magic bytes: "GGUF" -> Shards GGUF; otherwise SafeTensors (strata-dflash2-q1 or BF16 DFlash2).
+    char magic[4] = {};
+    {
+        std::ifstream f(opt_.draft_model, std::ios::binary);
+        need(static_cast<bool>(f), "cannot open file");
+        f.read(magic, 4);
+    }
+    if (std::memcmp(magic, "GGUF", 4) != 0) {
+        ds_st_ = std::make_unique<DsSafeTensors>(opt_.draft_model);
+        const auto* fc = ds_st_->find("fc.weight");
+        const auto* sel_h = ds_st_->find("candidate_selector.hidden_projection.weight");
+        const auto* pcb = ds_st_->find("candidate_selector.predecessor_codebook");
+        const auto* scb = ds_st_->find("candidate_selector.successor_codebook");
+        need(fc && sel_h && pcb && scb, "DFlash2 safetensors tensors (fc, candidate_selector)");
+        ds2_ = true;
+        int layers = 0;
+        while (ds_st_->find("layers." + std::to_string(layers) + ".input_layernorm.weight")) ++layers;
+        need(layers > 0, "at least one DFlash2 layer");
+        const auto* q_s = ds_st_->find("layers.0.self_attn.q_proj.weight.s");
+        const auto* q_w = ds_st_->find("layers.0.self_attn.q_proj.weight");
+        const auto* k_w = ds_st_->find("layers.0.self_attn.k_proj.weight");
+        const auto* g_s = ds_st_->find("layers.0.mlp.gate_proj.weight.s");
+        const auto* g_w = ds_st_->find("layers.0.mlp.gate_proj.weight");
+        const auto* cb = ds_st_->find("layers.0.attention_conv.base_kernel");
+        const auto* cp = ds_st_->find("layers.0.attention_conv.kernel_projection.weight");
+        need((q_s || q_w) && k_w && (g_s || g_w) && cb && cp, "layer 0 attention/MLP/conv tensors");
+        const uint64_t E = fc->shape.size() == 2 ? fc->shape[0] : 0;
+        const uint64_t hq = q_s ? q_s->elements() : (q_w->shape.size() == 2 ? q_w->shape[0] : 0);
+        const uint64_t kv = k_w->shape.size() == 2 ? k_w->shape[0] : 0;
+        const uint64_t ff = g_s ? (g_s->elements() * 16 / std::max<uint64_t>(E, 1))
+                                : (g_w->shape.size() == 2 ? g_w->shape[0] : 0);
+        need(E == (uint64_t) n_embd_ && fc->shape.size() == 2 && fc->shape[1] == 4 * E &&
+                 kv == (uint64_t) n_kv_ * (uint64_t) head_dim_ && head_dim_ == 128 &&
+                 hq % (uint64_t) head_dim_ == 0,
+             "target width, kv heads, and head_dim 128");
+        ds_heads_ = (int) (hq / (uint64_t) head_dim_);
+        ds_ff_ = (int) ff;
+        ds_rank_ = (int) (sel_h->shape.size() == 2 ? sel_h->shape[0] : 0);
+        ds2_taps_ = (int) (cb->shape.size() == 3 ? cb->shape[1] : 2);
+        const uint64_t dyn_rows = cp->shape.size() == 2 ? cp->shape[0] : 0;
+        need(ds2_taps_ >= 1 && ds2_taps_ <= 4 && dyn_rows > 0 && dyn_rows % (uint64_t) (2 * ds2_taps_) == 0,
+             "conv kernel/group shape");
+        const uint64_t groups = dyn_rows / (uint64_t) (2 * ds2_taps_);
+        need(groups > 0 && E % groups == 0, "conv groups divide width");
+        ds2_group_ = (int) (E / groups);
+        ds_block_ = 8;
+        ds_window_ = 2048;
+        ds_theta_ = 10000.0f;
+        ds_eps_ = 1e-6f;
+        ds_cap_ = softcap_ > 0.f ? softcap_ : 30.0f;
+        ds2_topk_ = 16;
+        ds2_mask_id_ = 200056;
+        need(pcb->shape.size() == 2 && pcb->shape[0] >= (uint64_t) n_unpadded_ && pcb->shape[1] == (uint64_t) ds_rank_ &&
+                 scb->shape.size() == 2 && scb->shape[0] >= (uint64_t) n_unpadded_ && scb->shape[1] == (uint64_t) ds_rank_,
+             "selector codebook shape");
+        need(ds_heads_ > 0 && ds_heads_ % n_kv_ == 0 && ds_heads_ / n_kv_ * ds_block_ <= 32 &&
+                 ds_rank_ % 32 == 0 && ds_rank_ <= 512 && ds2_mask_id_ < n_vocab_ && visits == 48,
+             "Inkling 2 Mini DFlash2 geometry");
+        ds_visit_[0] = 5, ds_visit_[1] = 23, ds_visit_[2] = 41;
+        ds_.assign((size_t) layers, DsLayer{});
+        for (int l = 0; l < layers; ++l) ds_[(size_t) l].swa = true;
+        return;
+    }
+
+    ds_file_ = std::make_unique<Shards>(opt_.draft_model);
     const MetaValue* arch = ds_file_->get("general.architecture");
     // a DFlash2 file (a candidate selector) or a DSpark file (a Markov head)
     ds2_ = ds_file_->find("selector_hidden.weight") != nullptr;
+    ds_new_dspark_ = !ds2_ && ds_file_->find("markov_w2.weight") != nullptr;
     need(arch && arch->s == "dflash" && (ds2_ || ds_file_->find("markov_w1.weight")),
          "general.architecture dflash, markov_w1 or selector_hidden");
-#if defined(STRATA_GPU_METAL)
-    need(!ds2_, "DFlash2 is not on Metal yet");
-#endif
     const auto key = [&](const char* k) {
         const MetaValue* v = ds_file_->get(std::string("dflash.") + k);
         need(v != nullptr, std::string("dflash.") + k);
@@ -378,26 +753,38 @@ void Inkling2::ds_open() {
     ds_block_ = (int) key("block_size")->u;
     ds_window_ = (int) key("attention.sliding_window")->u;
     ds_ff_ = (int) key("feed_forward_length")->u;
-    ds_rank_ = ds2_ ? (int) key("selector_rank")->u : (int) key("dspark.markov_rank")->u;
+    if (ds2_) {
+        ds_rank_ = (int) key("selector_rank")->u;
+    } else if (const MetaValue* mr = ds_file_->get("dflash.dspark.markov_rank")) {
+        ds_rank_ = (int) mr->u;
+    } else {
+        const TensorInfo* w1 = ds_file_->find("markov_w1.weight");
+        need(w1 && w1->shape.size() == 2, "markov_w1.weight shape");
+        ds_rank_ = (int) w1->shape[0];
+    }
     ds_theta_ = (float) key("rope.freq_base")->num();
     ds_eps_ = (float) key("attention.layer_norm_rms_epsilon")->num();
     ds_cap_ = (float) key("final_logit_softcapping")->num();
     const int layers = (int) key("block_count")->u;
     const MetaValue* swa = key("attention.sliding_window_pattern");
     const MetaValue* targets = key("target_layers");
-    const int visits = n_layer_ + (n_pass_ - 1) * (core_end_ - core_start_);
     ds_heads_ = (int) key("attention.head_count")->u;   // the drafter's own attention, not the target's
+    const MetaValue* kv_vocab = ds_file_->get("dflash.vocab_size");
+    const int64_t draft_vocab = kv_vocab ? (int64_t) kv_vocab->u
+        : (!ds2_ && ds_file_->find("markov_w1.weight") && ds_file_->find("markov_w1.weight")->shape.size() == 2
+               ? (int64_t) ds_file_->find("markov_w1.weight")->shape[1]
+               : (int64_t) n_unpadded_);
     need((int) key("embedding_length")->u == n_embd_ && ds_heads_ > 0 && ds_heads_ % n_kv_ == 0 &&
              (int) key("attention.head_count_kv")->u == n_kv_ && (int) key("attention.key_length")->u == head_dim_ &&
-             head_dim_ == 128 && (int) key("vocab_size")->u == n_vocab_,
+             head_dim_ == 128 && (draft_vocab == n_vocab_ || draft_vocab == n_unpadded_),
          "the target's width and vocabulary, the drafter's heads a multiple of the kv heads");
     need(ds_block_ >= 2 && ds_block_ <= kDsRows && ds_rank_ % 32 == 0 && ds_rank_ <= 1024 && ds_ff_ > 0 &&
              ds_window_ > 0 && ds_heads_ / n_kv_ * ds_block_ <= 32,
          "a block of 2 to 8, a Markov rank of a multiple of 32, 32 query rows a key head at most");
-    // a DFlash2 file has no sample_from_anchor (it is DSpark's key): absent means drafting from the mask rows
+    // a DFlash2 or new DSpark file may omit sample_from_anchor or attention.causal (default false)
     const MetaValue* sfa = ds_file_->get("dflash.sample_from_anchor");
-    need((!sfa || !sfa->u) && !key("attention.causal")->u, "drafts from the mask rows, a block's rows "
-                                                                       "seeing each other");
+    const MetaValue* causal = ds_file_->get("dflash.attention.causal");
+    need((!sfa || !sfa->u) && (!causal || !causal->u), "drafts from the mask rows, a block's rows seeing each other");
     need(swa->type == MetaType::ARRAY && (int) swa->items.size() == layers && targets->type == MetaType::ARRAY &&
              targets->items.size() == 4 && (int) targets->items[3].u == visits,
          "a window pattern a layer, three layer runs and the final state as its features");
@@ -405,11 +792,15 @@ void Inkling2::ds_open() {
     // the three run inputs are visits of the loop, in order, before the final state (a tap that no visit matches would
     // leave its rows as they were)
     need(ds_visit_[0] >= 0 && ds_visit_[0] < ds_visit_[1] && ds_visit_[1] < ds_visit_[2] && ds_visit_[2] < visits,
-         "three increasing layer runs before the final state");    if (ds2_) {
+         "three increasing layer runs before the final state");
+    if (ds2_) {
         // The trained selector softcaps its scores after adding the correction (selector_softcap_mode after_correction);
-        // the engine has no other mode.  A file written before this key existed is the same mode.
+        // the engine has no other mode.  Accept both string selector_softcap_mode and bool/u32
+        // selector_softcap_after_correction; absent means the same mode.
         const MetaValue* after = ds_file_->get("dflash.selector_softcap_after_correction");
-        need(!after || after->u != 0, "selector_softcap_mode after_correction");
+        const MetaValue* mode = ds_file_->get("dflash.selector_softcap_mode");
+        need((!after || after->u != 0) && (!mode || mode->s == "after_correction"),
+             "selector_softcap_mode after_correction");
         ds2_taps_ = (int) key("conv_kernel_size")->u;
         ds2_group_ = (int) key("conv_group_size")->u;
         ds2_topk_ = (int) key("selector_top_k")->u;
@@ -425,114 +816,234 @@ void Inkling2::ds_open() {
     for (int l = 0; l < layers; ++l) ds_[(size_t) l].swa = swa->items[(size_t) l].u != 0;
 }
 
-// DFlash2's weights and caches to VRAM, once (ds_load()'s counterpart for a file with a candidate selector).  The
-// layers' attention and MLP are DSpark's (the context keys and values come from the same wk and wv); each also has the
-// two convolutions' base and projection, and the file has the fusion matrix over the four features, its norm, and the
-// selector (a hidden projection and two BF16 codebooks).  The mask token's row is made on the first block.
+// DFlash2's weights and caches to VRAM, once (ds_load()'s counterpart for a file with a candidate selector).  Supports
+// both GGUF (BF16 or quantized) and SafeTensors (strata-dflash2-q1 mix.safetensors with I8+SF4, or raw BF16).
 void Inkling2::ds_load2() {
-#if !defined(STRATA_GPU_METAL)
-    const Shards& f = *ds_file_;
-    const auto bad = [&](const std::string& name, const TensorInfo* t) {
-        return std::runtime_error(opt_.draft_model + ": " + name + (t ? " is " + shape_of(*t) : " is missing"));
-    };
-    const auto find = [&](const std::string& name, uint32_t type, uint64_t n_in, uint64_t n_out) {
-        const TensorInfo* t = f.find(name);
-        if (!t || t->type != type || t->shape.empty() || t->shape[0] != n_in || t->elements() != n_in * n_out)
-            throw bad(name, t);
-        return t;
-    };
-    const auto to_dev = [&](const TensorInfo* t) {
-        const size_t bytes = f.payload(*t);
-        void* d = dmalloc(bytes, "the drafter");
-        ck(cudaMemcpy(d, f.data(*t), bytes, cudaMemcpyHostToDevice), "the drafter");
-        return d;
-    };
-    const auto f32 = [&](const std::string& name, uint64_t n) { return (float*) to_dev(find(name, kTypeF32, n, 1)); };
-    const auto mat = [&](const std::string& name, uint64_t n_in, uint64_t n_out) {
-        const TensorInfo* t = f.find(name);
-        const uint32_t type = t ? t->type : 0;
-        // BF16, or a type the card's products take (lin(): Q8_0 as published, or a smaller quantization of it)
-        find(name, type == kTypeBF16 || kernels::native_mmvq_supported((int) type) ? type : 8u, n_in, n_out);
-        return Dev{to_dev(t), type, (int) n_in, (int) n_out};
-    };
-    // a convolution's base [2][taps][n_embd] (the file names it without a suffix), F32 or BF16, to F32 on the card
-    const auto base = [&](const std::string& name, uint64_t n_in, uint64_t n_out) {
-        const TensorInfo* t = f.find(name);
-        if (!t) t = f.find(name + ".weight");
-        if (!t || (t->type != kTypeF32 && t->type != kTypeBF16) || t->shape.empty() || t->shape[0] != n_in ||
-            t->elements() != n_in * n_out)
-            throw bad(name, t);
-        f.payload(*t);
-        std::vector<float> v((size_t) t->elements());
-        if (t->type == kTypeF32) {
-            std::memcpy(v.data(), f.data(*t), v.size() * sizeof(float));
-        } else {
-            const uint16_t* w = (const uint16_t*) f.data(*t);
-            for (size_t i = 0; i < v.size(); ++i) {
-                const uint32_t bits = uint32_t(w[i]) << 16;
-                std::memcpy(&v[i], &bits, 4);
-            }
-        }
-        float* d = (float*) dmalloc(v.size() * sizeof(float), "the drafter");
-        ck(cudaMemcpy(d, v.data(), v.size() * sizeof(float), cudaMemcpyHostToDevice), "the drafter");
-        return (const float*) d;
-    };
     const uint64_t E = (uint64_t) n_embd_, hq = (uint64_t) ds_heads_ * head_dim_, kv = (uint64_t) n_kv_ * head_dim_,
-                   ff = (uint64_t) ds_ff_, R = (uint64_t) ds_rank_, V = (uint64_t) n_vocab_,
+                   ff = (uint64_t) ds_ff_, R = (uint64_t) ds_rank_, V_unpad = (uint64_t) n_unpadded_,
                    K = (uint64_t) ds2_taps_, proj = 2 * K * (E / (uint64_t) ds2_group_);
     const size_t cell = kv * sizeof(uint16_t);
-    for (size_t l = 0; l < ds_.size(); ++l) {
-        DsLayer& L = ds_[l];
-        const std::string b = "blk." + std::to_string(l) + ".";
-        L.wq = mat(b + "attn_q.weight", E, hq);
-        L.wk = mat(b + "attn_k.weight", E, kv);
-        L.wv = mat(b + "attn_v.weight", E, kv);
-        L.wo = mat(b + "attn_output.weight", hq, E);
-        L.gate = mat(b + "ffn_gate.weight", E, ff);
-        L.up = mat(b + "ffn_up.weight", E, ff);
-        L.down = mat(b + "ffn_down.weight", ff, E);
-        L.attn_norm = f32(b + "attn_norm.weight", E);
-        L.ffn_norm = f32(b + "ffn_norm.weight", E);
-        L.q_norm = f32(b + "attn_q_norm.weight", (uint64_t) head_dim_);
-        L.k_norm = f32(b + "attn_k_norm.weight", (uint64_t) head_dim_);
-        L.k_ctx_norm = L.k_norm;   // the context keys are normed by the block's norm
-        L.a_proj = mat(b + "attn_conv_proj.weight", E, proj);
-        L.f_proj = mat(b + "ffn_conv_proj.weight", E, proj);
-        L.a_base = base(b + "attn_conv_base", E, 2 * K);
-        L.f_base = base(b + "ffn_conv_base", E, 2 * K);
-        L.cap = L.swa ? (int64_t) ds_window_ + 64 : (int64_t) opt_.max_context + 64;
-        L.keys = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
-        L.vals = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
-        if (L.swa) {
-            L.tags = (long long*) dmalloc((size_t) L.cap * sizeof(long long), "the drafter's caches");
-            ck(cudaMemset(L.tags, 0xff, (size_t) L.cap * sizeof(long long)), "the drafter's caches");
+    const bool q8_bf16 = ds2_quant_bf16_to_q8();
+    const auto up_bytes = [&](const void* src, size_t bytes) {
+        void* d = dmalloc(bytes, "the drafter");
+        ck(cudaMemcpy(d, src, bytes, cudaMemcpyHostToDevice), "the drafter");
+        return d;
+    };
+
+    if (ds_st_) {
+        const DsSafeTensors& st = *ds_st_;
+        const auto req = [&](const std::string& name) -> const DsSafeTensors::Entry& {
+            const auto* e = st.find(name);
+            if (!e) throw std::runtime_error(opt_.draft_model + ": " + name + " is missing");
+            return *e;
+        };
+        const auto f32 = [&](const std::string& name, uint64_t count) -> const float* {
+            const auto& e = req(name);
+            if (e.elements() != count || (e.dtype != "F32" && e.dtype != "BF16"))
+                throw std::runtime_error(opt_.draft_model + ": bad F32/BF16 tensor " + name);
+            const auto raw = st.read(e);
+            if (e.dtype == "F32") return (const float*) up_bytes(raw.data(), raw.size());
+            std::vector<float> v((size_t) count);
+            const uint16_t* w = reinterpret_cast<const uint16_t*>(raw.data());
+            for (size_t i = 0; i < (size_t) count; ++i) v[i] = ds_bf16_to_f32(w[i]);
+            return (const float*) up_bytes(v.data(), v.size() * 4);
+        };
+        const auto mat_bf16_or_q = [&](const std::string& name, uint64_t n_in, uint64_t n_out) -> Dev {
+            if (const auto* q = st.find(name + ".q")) {
+                const auto& s = req(name + ".s");
+                if (const auto* o = st.find(name + ".o")) {
+                    // SF4 (U8 nibbles + U8 UE4M3 scales + F32 w_outer) -> ggml block_nvfp4 (type 40) + Dev.scale
+                    if (q->dtype != "U8" || s->dtype != "U8" || o->dtype != "F32" ||
+                        q->elements() != n_out * n_in / 2 || s->elements() != n_out * n_in / 16 || o->elements() != 1 ||
+                        n_in % 64 != 0)
+                        throw std::runtime_error(opt_.draft_model + ": bad SF4 tensor " + name);
+                    const auto qraw = st.read(*q), sraw = st.read(s), oraw = st.read(*o);
+                    float w_outer = 1.0f;
+                    std::memcpy(&w_outer, oraw.data(), 4);
+                    const auto nv = repack_sf4_to_nvfp4(qraw.data(), sraw.data(), n_in, n_out);
+                    return Dev{up_bytes(nv.data(), nv.size()), 40u, (int) n_in, (int) n_out, w_outer};
+                }
+                // I8 + per-row F32 scale -> ggml Q8_0 (type 8)
+                if (q->dtype != "I8" || s->dtype != "F32" || q->elements() != n_out * n_in || s->elements() != n_out ||
+                    n_in % 32 != 0)
+                    throw std::runtime_error(opt_.draft_model + ": bad I8 tensor " + name);
+                const auto qraw = st.read(*q), sraw = st.read(s);
+                const auto q8 = quant_i8row_to_q8_0(reinterpret_cast<const int8_t*>(qraw.data()),
+                                                    reinterpret_cast<const float*>(sraw.data()), n_in, n_out);
+                return Dev{up_bytes(q8.data(), q8.size()), 8u, (int) n_in, (int) n_out};
+            }
+            const auto& e = req(name);
+            if (e.dtype != "BF16" || e.elements() != n_in * n_out)
+                throw std::runtime_error(opt_.draft_model + ": bad BF16 tensor " + name);
+            const auto raw = st.read(e);
+            if (q8_bf16 && n_in % 32 == 0) {
+                const auto q8 = quant_bf16_to_q8_0(reinterpret_cast<const uint16_t*>(raw.data()), n_in, n_out);
+                return Dev{up_bytes(q8.data(), q8.size()), 8u, (int) n_in, (int) n_out};
+            }
+            return Dev{up_bytes(raw.data(), raw.size()), kTypeBF16, (int) n_in, (int) n_out};
+        };
+        for (size_t l = 0; l < ds_.size(); ++l) {
+            DsLayer& L = ds_[l];
+            const std::string p = "layers." + std::to_string(l) + ".";
+            L.wq = mat_bf16_or_q(p + "self_attn.q_proj.weight", E, hq);
+            L.wk = mat_bf16_or_q(p + "self_attn.k_proj.weight", E, kv);
+            L.wv = mat_bf16_or_q(p + "self_attn.v_proj.weight", E, kv);
+            L.wo = mat_bf16_or_q(p + "self_attn.o_proj.weight", hq, E);
+            L.gate = mat_bf16_or_q(p + "mlp.gate_proj.weight", E, ff);
+            L.up = mat_bf16_or_q(p + "mlp.up_proj.weight", E, ff);
+            L.down = mat_bf16_or_q(p + "mlp.down_proj.weight", ff, E);
+            L.attn_norm = f32(p + "input_layernorm.weight", E);
+            L.ffn_norm = f32(p + "post_attention_layernorm.weight", E);
+            L.q_norm = f32(p + "self_attn.q_norm.weight", (uint64_t) head_dim_);
+            L.k_norm = f32(p + "self_attn.k_norm.weight", (uint64_t) head_dim_);
+            L.k_ctx_norm = L.k_norm;
+            L.a_proj = mat_bf16_or_q(p + "attention_conv.kernel_projection.weight", E, proj);
+            L.f_proj = mat_bf16_or_q(p + "mlp_conv.kernel_projection.weight", E, proj);
+            L.a_base = f32(p + "attention_conv.base_kernel", 2 * K * E);
+            L.f_base = f32(p + "mlp_conv.base_kernel", 2 * K * E);
+            L.cap = L.swa ? (int64_t) ds_window_ + 64 : (int64_t) opt_.max_context + 64;
+            L.keys = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            L.vals = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            if (L.swa) {
+                L.tags = (long long*) dmalloc((size_t) L.cap * sizeof(long long), "the drafter's caches");
+                ck(cudaMemset(L.tags, 0xff, (size_t) L.cap * sizeof(long long)), "the drafter's caches");
+            }
         }
+        ds2_fc_ = mat_bf16_or_q("fc.weight", 4 * E, E);
+        ds2_enc_norm_ = f32("hidden_norm.weight", E);
+        ds_norm_ = f32("norm.weight", E);
+        ds2_sel_h_ = mat_bf16_or_q("candidate_selector.hidden_projection.weight", E, R);
+        const auto cb_up = [&](const std::string& name) -> uint16_t* {
+            const auto& e = req(name);
+            if (e.dtype != "BF16" || e.shape.size() != 2 || e.shape[1] != R || e.shape[0] < V_unpad)
+                throw std::runtime_error(opt_.draft_model + ": bad codebook " + name);
+            const auto raw = st.read(e);
+            return (uint16_t*) up_bytes(raw.data(), (size_t) V_unpad * (size_t) R * 2);
+        };
+        ds2_prev_cb_ = cb_up("candidate_selector.predecessor_codebook");
+        ds2_succ_cb_ = cb_up("candidate_selector.successor_codebook");
+    } else {
+        const Shards& f = *ds_file_;
+        const auto bad = [&](const std::string& name, const TensorInfo* t) {
+            return std::runtime_error(opt_.draft_model + ": " + name + (t ? " is " + shape_of(*t) : " is missing"));
+        };
+        const auto find = [&](const std::string& name, uint32_t type, uint64_t n_in, uint64_t n_out) {
+            const TensorInfo* t = f.find(name);
+            if (!t || t->type != type || t->shape.empty() || t->shape[0] != n_in || t->elements() != n_in * n_out)
+                throw bad(name, t);
+            return t;
+        };
+        const auto to_dev = [&](const TensorInfo* t) {
+            const size_t bytes = f.payload(*t);
+            return up_bytes(f.data(*t), bytes);
+        };
+        // Accept F32 or BF16 for 1D/ND float buffers (norms and conv base kernels), widening BF16 to F32 on load.
+        const auto f32_or_bf16 = [&](const std::string& name, uint64_t n_in, uint64_t n_out, bool try_weight = false) {
+            const TensorInfo* t = f.find(name);
+            if (!t && try_weight) t = f.find(name + ".weight");
+            if (!t || (t->type != kTypeF32 && t->type != kTypeBF16) || t->shape.empty() || t->shape[0] != n_in ||
+                t->elements() != n_in * n_out)
+                throw bad(name, t);
+            f.payload(*t);
+            if (t->type == kTypeF32) return (const float*) up_bytes(f.data(*t), (size_t) (n_in * n_out) * 4);
+            std::vector<float> v((size_t) (n_in * n_out));
+            const uint16_t* w = (const uint16_t*) f.data(*t);
+            for (size_t i = 0; i < v.size(); ++i) v[i] = ds_bf16_to_f32(w[i]);
+            return (const float*) up_bytes(v.data(), v.size() * 4);
+        };
+        const auto f32 = [&](const std::string& name, uint64_t n) { return f32_or_bf16(name, n, 1); };
+        const auto mat = [&](const std::string& name, uint64_t n_in, uint64_t n_out) {
+            const TensorInfo* t = f.find(name);
+            const uint32_t type = t ? t->type : 0;
+            find(name, type == kTypeBF16 || kernels::native_mmvq_supported((int) type) ? type : 8u, n_in, n_out);
+            if (type == kTypeBF16 && q8_bf16 && n_in % 32 == 0) {
+                f.payload(*t);
+                const auto q8 = quant_bf16_to_q8_0((const uint16_t*) f.data(*t), n_in, n_out);
+                return Dev{up_bytes(q8.data(), q8.size()), 8u, (int) n_in, (int) n_out};
+            }
+            return Dev{to_dev(t), type, (int) n_in, (int) n_out};
+        };
+        for (size_t l = 0; l < ds_.size(); ++l) {
+            DsLayer& L = ds_[l];
+            const std::string b = "blk." + std::to_string(l) + ".";
+            L.wq = mat(b + "attn_q.weight", E, hq);
+            L.wk = mat(b + "attn_k.weight", E, kv);
+            L.wv = mat(b + "attn_v.weight", E, kv);
+            L.wo = mat(b + "attn_output.weight", hq, E);
+            L.gate = mat(b + "ffn_gate.weight", E, ff);
+            L.up = mat(b + "ffn_up.weight", E, ff);
+            L.down = mat(b + "ffn_down.weight", ff, E);
+            L.attn_norm = f32(b + "attn_norm.weight", E);
+            L.ffn_norm = f32(b + "ffn_norm.weight", E);
+            L.q_norm = f32(b + "attn_q_norm.weight", (uint64_t) head_dim_);
+            L.k_norm = f32(b + "attn_k_norm.weight", (uint64_t) head_dim_);
+            L.k_ctx_norm = L.k_norm;   // the context keys are normed by the block's norm
+            L.a_proj = mat(b + "attn_conv_proj.weight", E, proj);
+            L.f_proj = mat(b + "ffn_conv_proj.weight", E, proj);
+            L.a_base = f32_or_bf16(b + "attn_conv_base", E, 2 * K, true);
+            L.f_base = f32_or_bf16(b + "ffn_conv_base", E, 2 * K, true);
+            L.cap = L.swa ? (int64_t) ds_window_ + 64 : (int64_t) opt_.max_context + 64;
+            L.keys = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            L.vals = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            if (L.swa) {
+                L.tags = (long long*) dmalloc((size_t) L.cap * sizeof(long long), "the drafter's caches");
+                ck(cudaMemset(L.tags, 0xff, (size_t) L.cap * sizeof(long long)), "the drafter's caches");
+            }
+        }
+        ds2_fc_ = mat("fc.weight", 4 * E, E);
+        ds2_enc_norm_ = f32("enc.output_norm.weight", E);
+        ds_norm_ = f32("output_norm.weight", E);
+        ds2_sel_h_ = mat("selector_hidden.weight", E, R);
+        const auto cb_up = [&](const std::string& name) -> uint16_t* {
+            const TensorInfo* t = f.find(name);
+            if (!t || t->type != kTypeBF16 || t->shape.size() != 2 || t->shape[0] != R || t->shape[1] < V_unpad)
+                throw bad(name, t);
+            f.payload(*t);
+            return (uint16_t*) up_bytes(f.data(*t), (size_t) V_unpad * (size_t) R * 2);
+        };
+        ds2_prev_cb_ = cb_up("selector_predecessor.weight");
+        ds2_succ_cb_ = cb_up("selector_successor.weight");
     }
-    ds2_fc_ = mat("fc.weight", 4 * E, E);
-    ds2_enc_norm_ = f32("enc.output_norm.weight", E);
-    ds_norm_ = f32("output_norm.weight", E);
-    ds2_sel_h_ = mat("selector_hidden.weight", E, R);
-    ds2_prev_cb_ = (uint16_t*) to_dev(find("selector_predecessor.weight", kTypeBF16, R, V));
-    ds2_succ_cb_ = (uint16_t*) to_dev(find("selector_successor.weight", kTypeBF16, R, V));
     ds_mask_ = (float*) dmalloc(E * 4, "the drafter");
     ds_ring_ = (float*) dmalloc(E * 4, "the drafter");   // (set: ds_load() has run)
     ds_pick_ = (Likeliest*) dmalloc((size_t) ds_block_ * sizeof(Likeliest), "the drafter");
     ds_at_ = (long long*) dmalloc((2 * kDsRows + 1) * sizeof(long long), "the drafter");
     h_ds_row_ = (float*) hmalloc(E * 4, "pinned memory");
     h_ds_at_ = (long long*) hmalloc((2 * kDsRows + 1) * sizeof(long long), "pinned memory");
-    {   // The screened head: 2-bit copies of the output matrix (Q8_0 [vocabulary][2304]) score every token once for all
-        // the block's rows, the best rows are then scored exactly (ds2_screen_topk()).  On, as DSpark's, where the
-        // card holds every expert; STRATA_DS2_SCREEN=0 turns it off, =1 on where it does not.
+    // Optional 32K (or custom) vocabulary shortlist (binary array of uint32_t token IDs) for fast screened top-k.
+    if (const char* sl_path = std::getenv("STRATA_DS2_SHORTLIST"); sl_path && *sl_path) {
+        std::ifstream sf(sl_path, std::ios::binary | std::ios::ate);
+        if (!sf) throw std::runtime_error(std::string(sl_path) + ": cannot open DFlash2 shortlist");
+        const size_t sz = (size_t) sf.tellg();
+        if (sz < 64 || sz % 4 != 0) throw std::runtime_error(std::string(sl_path) + ": invalid shortlist size");
+        sf.seekg(0);
+        std::vector<int32_t> ids(sz / 4);
+        sf.read(reinterpret_cast<char*>(ids.data()), (std::streamsize) sz);
+        for (int32_t id : ids)
+            if (id < 0 || id >= n_unpadded_)
+                throw std::runtime_error(std::string(sl_path) + ": shortlist token id out of range");
+        ds2_short_n_ = (int64_t) ids.size();
+        ds2_shortlist_ = (int32_t*) up_bytes(ids.data(), sz);
+    }
+    {   // The screened head: 2-bit copies of the output matrix (Q8_0, Q4_K, or Q5_K [vocabulary][2304]) score every
+        // token (or shortlist) once for all the block's rows, then the best rows are scored exactly
+        // (ds2_screen_topk()).  STRATA_DS2_SCREEN=0 turns it off, =1 forces it on.
         const char* env = std::getenv("STRATA_DS2_SCREEN");
-        const bool want = env ? env[0] != '0' : every_expert_fits();
-        ds2_screen_ = want && output_.type == 8u && n_embd_ == 2304;
+#if defined(STRATA_GPU_METAL)
+        const bool def_on = true;
+#else
+        const bool def_on = every_expert_fits() || ds2_short_n_ > 0;
+#endif
+        const bool want = env ? env[0] != '0' : def_on;
+        const bool head_ok = output_.type == 8u || output_.type == 12u || output_.type == 13u;
+        ds2_screen_ = want && head_ok && n_embd_ == 2304;
         if (ds2_screen_) {
-            ds_head_sc_ = dmalloc(ds_screen_bytes(n_embd_, n_unpadded_), "the drafter");
-            ds_screen_pack(output_.p, n_embd_, n_unpadded_, ds_head_sc_, st_, output_.type);
+            const int64_t n_scr = ds2_short_n_ ? ds2_short_n_ : (int64_t) n_unpadded_;
+            ds_head_sc_ = dmalloc(ds_screen_bytes(n_embd_, n_scr), "the drafter");
+            ds_screen_pack(output_.p, n_embd_, n_scr, ds_head_sc_, st_, output_.type, ds2_shortlist_);
             ck(cudaStreamSynchronize(cs(st_)), "the drafter's screen");
         }
     }
-#endif
 }
 
 // The drafter's weights and caches to VRAM, once (before the expert cache takes the rest).
@@ -579,7 +1090,7 @@ void Inkling2::ds_load() {
         L.down = mat(b + "ffn_down.weight", ff, E);
         L.attn_norm = f32(b + "attn_norm.weight", E);
         L.ffn_norm = f32(b + "ffn_norm.weight", E);
-        L.dflare = f32(b + "dflare_norm.weight", E);
+        L.dflare = f32(f.find(b + "ctx_norm.weight") ? b + "ctx_norm.weight" : b + "dflare_norm.weight", E);
         L.q_norm = f32(b + "attn_q_norm.weight", (uint64_t) head_dim_);
         L.k_norm = f32(b + "attn_k_norm.weight", (uint64_t) head_dim_);
         L.k_ctx_norm = f32(b + "attn_k_ctx_norm.weight", (uint64_t) head_dim_);
@@ -593,26 +1104,55 @@ void Inkling2::ds_load() {
             ck(cudaMemset(L.tags, 0xff, (size_t) L.cap * sizeof(long long)), "the drafter's caches");
         }
     }
-    {   // each mix's weights over the four features, a softmax (in double) of the file's
-        const TensorInfo* t = find("dspark_fuse.weight", kTypeF32, 4, 4);
-        f.payload(*t);
-        const float* raw = (const float*) f.data(*t);
-        float al[16];
-        for (int j = 0; j < 4; ++j) {
-            double m = raw[j * 4], z = 0;
-            for (int k = 1; k < 4; ++k) m = std::max(m, (double) raw[j * 4 + k]);
-            for (int k = 0; k < 4; ++k) z += std::exp((double) raw[j * 4 + k] - m);
-            for (int k = 0; k < 4; ++k) al[j * 4 + k] = (float) (std::exp((double) raw[j * 4 + k] - m) / z);
+    {   // each mix's weights over the four features: old DSpark stores pre-softmax dspark_fuse.weight [4, 4]; new
+        // ISTA-DASLab DSpark stores already-normalized blk.0..2.ctx_mix.weight [4] and markov_ctx_mix.weight [4].
+        float al[16] = {};
+        if (const TensorInfo* t = f.find("dspark_fuse.weight")) {
+            find("dspark_fuse.weight", kTypeF32, 4, 4);
+            f.payload(*t);
+            const float* raw = (const float*) f.data(*t);
+            for (int j = 0; j < 4; ++j) {
+                double m = raw[j * 4], z = 0;
+                for (int k = 1; k < 4; ++k) m = std::max(m, (double) raw[j * 4 + k]);
+                for (int k = 0; k < 4; ++k) z += std::exp((double) raw[j * 4 + k] - m);
+                for (int k = 0; k < 4; ++k) al[j * 4 + k] = (float) (std::exp((double) raw[j * 4 + k] - m) / z);
+            }
+        } else {
+            for (int j = 0; j < 4; ++j) {
+                const std::string nm = j < 3 ? "blk." + std::to_string(j) + ".ctx_mix.weight" : "markov_ctx_mix.weight";
+                const TensorInfo* t = find(nm, kTypeF32, 4, 1);
+                f.payload(*t);
+                std::memcpy(al + j * 4, f.data(*t), 4 * sizeof(float));
+            }
         }
         ds_alpha_ = (float*) dmalloc(sizeof(al), "the drafter");
         ck(cudaMemcpy(ds_alpha_, al, sizeof(al), cudaMemcpyHostToDevice), "the drafter");
     }
-    ds_mask_ = f32("mask_embd.weight", E);
+    {   // mask_embd.weight: [E] (shared across draft slots) or [E, ds_block_ - 1] (one row per draft slot)
+        const TensorInfo* mt = f.find("mask_embd.weight");
+        if (mt && mt->type == kTypeF32 && !mt->shape.empty() && mt->shape[0] == E &&
+            mt->elements() == E * (uint64_t) (ds_block_ - 1)) {
+            ds_mask_multi_ = true;
+            ds_mask_ = (float*) to_dev(mt);
+        } else {
+            ds_mask_multi_ = false;
+            ds_mask_ = f32("mask_embd.weight", E);
+        }
+    }
     ds_norm_ = f32("output_norm.weight", E);
-    ds_mnorm_ = f32("dspark_norm.weight", E);
+    ds_mnorm_ = f32(f.find("markov_ctx_norm.weight") ? "markov_ctx_norm.weight" : "dspark_norm.weight", E);
     ds_jb_ = f32("joint_proj.bias", 3 * R);
-    ds_ob_ = f32("dspark_hidden_out.bias", E);
-    ds_w1_ = (uint16_t*) to_dev(find("markov_w1.weight", kTypeBF16, R, V));
+    {   // markov_w1.weight: [R, V] or [R, n_unpadded_] (zero-padded to V on device)
+        const TensorInfo* w1 = f.find("markov_w1.weight");
+        if (!w1 || w1->type != kTypeBF16 || w1->shape.size() != 2 || w1->shape[0] != R ||
+            (w1->shape[1] != V && w1->shape[1] != (uint64_t) n_unpadded_))
+            throw std::runtime_error(opt_.draft_model + ": markov_w1.weight is " + (w1 ? shape_of(*w1) : "missing"));
+        const size_t src_bytes = f.payload(*w1);
+        const size_t dst_bytes = (size_t) V * (size_t) R * 2;
+        ds_w1_ = (uint16_t*) dmalloc(dst_bytes, "the drafter");
+        if (src_bytes < dst_bytes) ck(cudaMemset(ds_w1_, 0, dst_bytes), "the drafter");
+        ck(cudaMemcpy(ds_w1_, f.data(*w1), src_bytes, cudaMemcpyHostToDevice), "the drafter");
+    }
     {   // the recurrence's projection by its inputs: [state ; previous token's row] | hidden | context
         const uint64_t in = 2 * R + 2 * E;
         const TensorInfo* t = find("joint_proj.weight", kTypeBF16, in, 3 * R);
@@ -633,19 +1173,6 @@ void Inkling2::ds_load() {
         ds_wh_ = up(h, E);
         ds_wf_ = up(c, E);
     }
-    {   // hidden_out's columns as rows (fp32), for its fold into the output matrix (ds_fold())
-        const TensorInfo* t = find("dspark_hidden_out.weight", kTypeBF16, R, E);
-        f.payload(*t);
-        const uint16_t* w = (const uint16_t*) f.data(*t);
-        std::vector<float> wt(R * E);
-        for (uint64_t i = 0; i < E; ++i)
-            for (uint64_t r = 0; r < R; ++r) {
-                const uint32_t bits = uint32_t(w[i * R + r]) << 16;
-                std::memcpy(&wt[r * E + i], &bits, 4);
-            }
-        ds_wt_ = (float*) dmalloc(wt.size() * 4, "the drafter");
-        ck(cudaMemcpy(ds_wt_, wt.data(), wt.size() * 4, cudaMemcpyHostToDevice), "the drafter");
-    }
     ds_fold_ = Dev{dmalloc(V * (R / 32) * 34, "the drafter"), 8u, (int) R, (int) V};
     ds_fold_b_ = (float*) dmalloc(V * 4, "the drafter");
     ds_ring_ = (float*) dmalloc((size_t) kDsRing * E * 4, "the drafter");
@@ -654,9 +1181,37 @@ void Inkling2::ds_load() {
     ds_at_ = (long long*) dmalloc((2 * kDsRows + 1) * sizeof(long long), "the drafter");
     h_ds_row_ = (float*) hmalloc(E * 4, "pinned memory");
     h_ds_at_ = (long long*) hmalloc((2 * kDsRows + 1) * sizeof(long long), "pinned memory");
-    ds_fold();
+    if (ds_new_dspark_) {
+        // Pre-folded markov_w2.weight (BF16 [R, V_src]) + markov_w2.bias (F32 [V_src]): quantize directly to Q8_0.
+        const TensorInfo* w2 = f.find("markov_w2.weight");
+        if (!w2 || w2->type != kTypeBF16 || w2->shape.size() != 2 || w2->shape[0] != R ||
+            (w2->shape[1] != V && w2->shape[1] != (uint64_t) n_unpadded_))
+            throw std::runtime_error(opt_.draft_model + ": markov_w2.weight is " + (w2 ? shape_of(*w2) : "missing"));
+        const uint64_t v_src = w2->shape[1];
+        f.payload(*w2);
+        const auto q8 = quant_bf16_to_q8_0((const uint16_t*) f.data(*w2), R, v_src, V);
+        ck(cudaMemcpy(ds_fold_.p, q8.data(), q8.size(), cudaMemcpyHostToDevice), "the drafter");
+        const TensorInfo* b2 = find("markov_w2.bias", kTypeF32, v_src, 1);
+        f.payload(*b2);
+        if (v_src < V) ck(cudaMemset(ds_fold_b_, 0, (size_t) V * 4), "the drafter");
+        ck(cudaMemcpy(ds_fold_b_, f.data(*b2), (size_t) v_src * 4, cudaMemcpyHostToDevice), "the drafter");
+    } else {
+        ds_ob_ = f32("dspark_hidden_out.bias", E);
+        {   // hidden_out's columns as rows (fp32), for its fold into the output matrix (ds_fold())
+            const TensorInfo* t = find("dspark_hidden_out.weight", kTypeBF16, R, E);
+            f.payload(*t);
+            const uint16_t* w = (const uint16_t*) f.data(*t);
+            std::vector<float> wt(R * E);
+            for (uint64_t i = 0; i < E; ++i)
+                for (uint64_t r = 0; r < R; ++r) wt[r * E + i] = ds_bf16_to_f32(w[i * R + r]);
+            ds_wt_ = (float*) dmalloc(wt.size() * 4, "the drafter");
+            ck(cudaMemcpy(ds_wt_, wt.data(), wt.size() * 4, cudaMemcpyHostToDevice), "the drafter");
+        }
+        ds_fold();
+    }
 #if defined(STRATA_GPU_METAL)
-    const bool screen_ok = (output_.type == 8u || output_.type == 13u) && ds_screens(n_embd_, ds_rank_);
+    const bool screen_ok = (output_.type == 8u || output_.type == 12u || output_.type == 13u) &&
+                           ds_screens(n_embd_, ds_rank_);
 #else
     const bool screen_ok = (output_.type == 8u || output_.type == 12u || output_.type == 13u) &&
                            ds_screens(n_embd_, ds_rank_) && every_expert_fits();
@@ -710,7 +1265,7 @@ DsScreen Inkling2::ds_screen() const {
     h.fold_bp = ds_fold_bp_;
     h.head_sc = ds_head_sc_;
     h.fold_sc = ds_fold_sc_;
-    h.n_rows = n_unpadded_;
+    h.n_rows = ds2_ && ds2_short_n_ ? ds2_short_n_ : (int64_t) n_unpadded_;
     h.cap = ds_cap_;
     h.head_type = output_.type;
     return h;
@@ -755,17 +1310,26 @@ void Inkling2::ds_commit(int n) {
 // ds_commit() for DFlash2: the four features of a row side by side through the fusion matrix and its norm, and the
 // result through each layer's wk and wv into the caches at the rows' positions (the keys normed and rotated).
 void Inkling2::ds_commit2(int n) {
-#if !defined(STRATA_GPU_METAL)
     const size_t E = (size_t) n_embd_;
     output_rows(0, n, ds_tap_ + 3 * (size_t) buf_rows_ * E);
     const DsPos p{recording_ ? at_ : nullptr, (long long) pos_};
     ds2_cat(ds_tap_, (size_t) buf_rows_ * E, n_embd_, n, ds2_cat_, st_);
     lin(ds2_fc_, ds2_cat_, ds_mix_, n);
     rms_norm(ds_mix_, ds2_enc_norm_, ds2_enc_, n_embd_, n, ds_eps_, st_);
+    const bool reuse_q8 = n <= ds_block_ && !ds_.empty() && ds_[0].wk.type != kTypeBF16 && ds_[0].wk.type != kTypeF32;
+    if (reuse_q8) kernels::native_quantize_q8_1(ds2_enc_, ds_yq_, n_embd_ * n, 1, st_);
     for (size_t l = 0; l < ds_.size(); ++l) {
         DsLayer& L = ds_[l];
-        lin(L.wk, ds2_enc_, ds_k_, n);
-        lin(L.wv, ds2_enc_, ds_v_, n);
+        const void* xq = reuse_q8 ? ds_yq_ : nullptr;
+#if defined(STRATA_GPU_METAL)
+        {
+            gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_),
+                                          reuse_q8 && L.wk.scale == 1.0f && L.wv.scale == 1.0f);
+            lin_pair(L.wk, L.wv, ds2_enc_, ds_k_, ds_v_, n, xq);
+        }
+#else
+        lin_pair(L.wk, L.wv, ds2_enc_, ds_k_, ds_v_, n, xq);
+#endif
         const int skip = !p.at && (int64_t) n > L.cap ? (int) ((int64_t) n - L.cap) : 0;   // as in ds_commit()
         DsPos ps = p;
         ps.pos0 += skip;
@@ -773,14 +1337,12 @@ void Inkling2::ds_commit2(int n) {
         ds_rope(ds_k_ + (size_t) skip * kv, n_kv_, n - skip, L.k_ctx_norm, ds_eps_, ds_theta_, ps, L.keys, L.cap,
                 ds_v_ + (size_t) skip * kv, L.vals, st_, L.tags);
     }
-#endif
 }
 
 // ds_block() for DFlash2: the anchor's normed embedding and nb - 1 mask rows through the layers, each side of the
 // attention and of the MLP with its convolution (the dynamic part from the layer's normed input, once for both sides),
 // then the target's output matrix on the mask rows, their 16 best candidates and the selector's walk over them.
 void Inkling2::ds_block2(int nb) {
-#if !defined(STRATA_GPU_METAL)
     const size_t E = (size_t) n_embd_, V = (size_t) n_vocab_;
     const int nd = nb - 1;
     const int dyn_row = 2 * ds2_taps_ * (n_embd_ / ds2_group_);
@@ -794,36 +1356,114 @@ void Inkling2::ds_block2(int nb) {
     const auto conv = [&](const float* hidden, const float* base, int side, const float* acc, float* out) {
         ds2_conv(hidden, ds2_dyn_, dyn_row, base, side, ds2_taps_, ds2_group_, n_embd_, nb, acc, out, st_);
     };
+    const auto is_q = [](const Dev& w) {
+        return w.type != kTypeF32 && w.type != kTypeBF16 && kernels::native_mmvq_supported((int) w.type);
+    };
     for (DsLayer& L : ds_) {
         rms_norm(ds_x_, L.attn_norm, ds_y_, n_embd_, nb, ds_eps_, st_);
         lin(L.a_proj, ds_y_, ds2_dyn_, nb);
         conv(ds_y_, L.a_base, 0, nullptr, ds2_cv_);
-        kernels::native_quantize_q8_1(ds2_cv_, ds_yq_, n_embd_ * nb, 1, st_);
-        lin(L.wq, ds2_cv_, ds_q_, nb, ds_yq_);
-        lin_pair(L.wk, L.wv, ds2_cv_, ds_k_, ds_v_, nb, ds_yq_);
-        ds_rope(ds_q_, ds_heads_, nb, L.q_norm, ds_eps_, ds_theta_, p, nullptr, 0, nullptr, nullptr, st_);
-        ds_rope(ds_k_, n_kv_, nb, L.k_norm, ds_eps_, ds_theta_, p, L.keys, L.cap, ds_v_, L.vals, st_, L.tags);
+        const bool qkv_q = is_q(L.wq) || is_q(L.wk) || is_q(L.wv);
+        if (qkv_q) kernels::native_quantize_q8_1(ds2_cv_, ds_yq_, n_embd_ * nb, 1, st_);
+        const void* qkv_xq = qkv_q ? ds_yq_ : nullptr;
+#if defined(STRATA_GPU_METAL)
+        bool qkv_done = false;
+        if (qkv_q && nb >= 2 && L.wq.type == L.wk.type && L.wq.type == L.wv.type && L.wq.scale == 1.0f &&
+            L.wk.scale == 1.0f && L.wv.scale == 1.0f) {
+            kernels::NativeMmvqMany m{};
+            m.w[0] = L.wq.p, m.x_q8_1[0] = ds_yq_, m.y[0] = ds_q_, m.n_out[0] = L.wq.n_out;
+            m.w[1] = L.wk.p, m.x_q8_1[1] = ds_yq_, m.y[1] = ds_k_, m.n_out[1] = L.wk.n_out;
+            m.w[2] = L.wv.p, m.x_q8_1[2] = ds_yq_, m.y[2] = ds_v_, m.n_out[2] = L.wv.n_out;
+            m.count = 3;
+            if (kernels::native_mmvq_many_rows_fits((int) L.wq.type, m, n_embd_, nb)) {
+                kernels::native_mmvq_many_rows((int) L.wq.type, m, n_embd_, nb, st_);
+                qkv_done = true;
+            }
+        }
+        if (!qkv_done) {
+            gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_),
+                                          qkv_q && L.wq.scale == 1.0f && L.wk.scale == 1.0f && L.wv.scale == 1.0f);
+            lin(L.wq, ds2_cv_, ds_q_, nb, qkv_xq);
+            lin_pair(L.wk, L.wv, ds2_cv_, ds_k_, ds_v_, nb, qkv_xq);
+        }
+        {
+            gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_));
+            ds_rope(ds_q_, ds_heads_, nb, L.q_norm, ds_eps_, ds_theta_, p, nullptr, 0, nullptr, nullptr, st_);
+            ds_rope(ds_k_, n_kv_, nb, L.k_norm, ds_eps_, ds_theta_, p, L.keys, L.cap, ds_v_, L.vals, st_, L.tags);
+        }
+        const bool wo_q = is_q(L.wo);
+        // a context key is seen by a row if its distance is under the window: the first row's span is one key shorter
+        ds_attend_q8(ds_q_, L.keys, L.vals, L.tags, L.cap, p, L.swa ? ds_window_ - 1 : 0, nb, ds_heads_, n_kv_, scale,
+                     ds_part_, ds_att_, st_, wo_q ? ds_gq_ : nullptr);
+        lin(L.wo, ds_att_, ds_y_, nb, wo_q ? ds_gq_ : nullptr);
+#else
+        bool qkv_done = false;
+        if (qkv_q && nb >= 2 && nb <= 8 && is_q(L.wq) && is_q(L.wk) && is_q(L.wv) && L.wq.scale == 1.0f &&
+            L.wk.scale == 1.0f && L.wv.scale == 1.0f) {
+            kernels::NativeMmvqMany m{};
+            int types[8] = {(int) L.wq.type, (int) L.wk.type, (int) L.wv.type};
+            m.w[0] = L.wq.p, m.x_q8_1[0] = ds_yq_, m.y[0] = ds_q_, m.n_out[0] = L.wq.n_out;
+            m.w[1] = L.wk.p, m.x_q8_1[1] = ds_yq_, m.y[1] = ds_k_, m.n_out[1] = L.wk.n_out;
+            m.w[2] = L.wv.p, m.x_q8_1[2] = ds_yq_, m.y[2] = ds_v_, m.n_out[2] = L.wv.n_out;
+            m.count = 3;
+            if (kernels::native_mmvq_mixed_rows_fits(types, m, n_embd_, nb)) {
+                kernels::native_mmvq_mixed_rows(types, m, n_embd_, nb, st_);
+                qkv_done = true;
+            }
+        }
+        if (!qkv_done) {
+            lin(L.wq, ds2_cv_, ds_q_, nb, qkv_xq);
+            lin_pair(L.wk, L.wv, ds2_cv_, ds_k_, ds_v_, nb, qkv_xq);
+        }
+        ds_rope_qkv(ds_q_, ds_k_, ds_v_, ds_heads_, n_kv_, nb, L.q_norm, L.k_norm, ds_eps_, ds_theta_, p, L.keys,
+                    L.vals, L.cap, L.tags, st_);
+        const bool wo_q = is_q(L.wo);
         // a context key is seen by a row if its distance is under the window: the first row's span is one key shorter
         ds_attend(ds_q_, L.keys, L.vals, L.tags, L.cap, p, L.swa ? ds_window_ - 1 : 0, nb, ds_heads_, n_kv_, scale,
-                  ds_part_, ds_att_, st_);
-        lin(L.wo, ds_att_, ds_y_, nb);
+                  ds_part_, ds_att_, st_, wo_q ? ds_gq_ : nullptr);
+        lin(L.wo, ds_att_, ds_y_, nb, wo_q ? ds_gq_ : nullptr);
+#endif
         conv(ds_y_, L.a_base, 1, ds_x_, ds_x_);   // x += the attention's output through the second side
         rms_norm(ds_x_, L.ffn_norm, ds_y_, n_embd_, nb, ds_eps_, st_);
         lin(L.f_proj, ds_y_, ds2_dyn_, nb);
         conv(ds_y_, L.f_base, 0, nullptr, ds2_cv_);
-        kernels::native_quantize_q8_1(ds2_cv_, ds_yq_, n_embd_ * nb, 1, st_);
-        lin_pair(L.gate, L.up, ds2_cv_, ds_g_, ds_u_, nb, ds_yq_);
-        ds_swiglu(ds_g_, ds_u_, (size_t) nb * ds_ff_, st_);
-        lin(L.down, ds_g_, ds_y_, nb);
+        const bool mlp_q = is_q(L.gate) || is_q(L.up);
+        if (mlp_q) kernels::native_quantize_q8_1(ds2_cv_, ds_yq_, n_embd_ * nb, 1, st_);
+#if defined(STRATA_GPU_METAL)
+        {
+            gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_),
+                                          mlp_q && L.gate.scale == 1.0f && L.up.scale == 1.0f);
+            lin_pair(L.gate, L.up, ds2_cv_, ds_g_, ds_u_, nb, mlp_q ? ds_yq_ : nullptr);
+        }
+#else
+        lin_pair(L.gate, L.up, ds2_cv_, ds_g_, ds_u_, nb, mlp_q ? ds_yq_ : nullptr);
+#endif
+        const bool down_q = is_q(L.down) && ds_ff_ % 32 == 0;
+        if (down_q) {
+            kernels::native_swiglu_quantize_q8_1(ds_g_, ds_u_, ds_gq_, ds_ff_, nb, st_);
+            lin(L.down, ds_g_, ds_y_, nb, ds_gq_);
+        } else {
+            ds_swiglu(ds_g_, ds_u_, (size_t) nb * ds_ff_, st_);
+            lin(L.down, ds_g_, ds_y_, nb);
+        }
         conv(ds_y_, L.f_base, 1, ds_x_, ds_x_);   // x += the MLP's output through the second side
     }
     rms_norm(ds_x_ + E, ds_norm_, ds_h_, n_embd_, nd, ds_eps_, st_);
-    if (ds2_screen_) {   // the copies score every token, the best rows are scored exactly
+    if (ds2_screen_) {   // the copies score every token (or shortlist), the best rows are scored exactly
+        const int64_t n_scr = ds2_short_n_ ? ds2_short_n_ : (int64_t) n_unpadded_;
         kernels::native_quantize_q8_1(ds_h_, ds_hq_, n_embd_ * nd, 1, st_);
+#if defined(STRATA_GPU_METAL)
+        {
+            gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_), ds2_sel_h_.scale == 1.0f);
+            ds_head_base(ds_screen(), ds_hq_, nd, ds_approx_, st_);
+            lin(ds2_sel_h_, ds_h_, ds2_gate_, nd, is_q(ds2_sel_h_) ? ds_hq_ : nullptr);
+        }
+#else
         ds_head_base(ds_screen(), ds_hq_, nd, ds_approx_, st_);
-        lin(ds2_sel_h_, ds_h_, ds2_gate_, nd);
-        ds2_screen_topk(ds_approx_, ds_screen_rows(n_unpadded_), n_unpadded_, nd, ds_hq_, output_.p, ds2_tki_, ds2_tkv_,
-                        ds2_ptki_, ds2_ptkv_, st_);
+        lin(ds2_sel_h_, ds_h_, ds2_gate_, nd, is_q(ds2_sel_h_) ? ds_hq_ : nullptr);
+#endif
+        ds2_screen_topk(ds_approx_, ds_screen_rows(n_scr), n_scr, nd, ds_hq_, output_.p, ds2_tki_, ds2_tkv_,
+                        ds2_ptki_, ds2_ptkv_, st_, output_.type, ds2_shortlist_);
     } else {
         lin(output_, ds_h_, ds_base_, nd);
         lin(ds2_sel_h_, ds_h_, ds2_gate_, nd);
@@ -833,7 +1473,6 @@ void Inkling2::ds_block2(int nb) {
                (int) n_unpadded_, ds_pick_, st_);
     ck(cudaMemcpyAsync(h_block_, ds_pick_, (size_t) nd * sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)),
        "the drafter");
-#endif
 }
 
 // The drafter's block after `token` (the token at pos(), not yet run): its guesses of the tokens after it, with their
@@ -843,12 +1482,16 @@ void Inkling2::ds_block2(int nb) {
 void Inkling2::guess_block(int32_t token) {
     block_n_ = 0;
 #if defined(STRATA_GPU_METAL)
-    const int cap = std::min(ds_block_, 4);
+    int cap = ds2_ ? ds_block_ : std::min(ds_block_, 4);
 #else
-    const int cap = ds_block_;
+    int cap = ds_block_;
 #endif
+    if (const char* ev = std::getenv("STRATA_DS_CAP"); ev && *ev) {
+        const int v = std::atoi(ev);
+        if (v >= 2 && v <= ds_block_) cap = v;
+    }
     const int nb = (int) std::min<int64_t>({(int64_t) cap, (int64_t) opt_.window, opt_.max_context - pos_});
-    if (!ds_file_ || nb < 2 || pos_ < 1) return;
+    if (!has_draft() || nb < 2 || pos_ < 1) return;
     if (ds2_ && !ds2_mask_ready_) {   // DFlash2's mask row: the mask token's embedding, normed as an input's is
         input(ds2_mask_id_, -1, h_ds_row_);
         ck(cudaMemcpyAsync(ds_y_, h_ds_row_, (size_t) n_embd_ * 4, cudaMemcpyHostToDevice, cs(st_)), "the drafter");
@@ -905,7 +1548,7 @@ void Inkling2::ds_block(int nb) {
     rms_norm(ds_y_, fp(tok_norm_), ds_x_, n_embd_, 1, rms_eps_, st_);
     const DsPos p{ds_at_, 0};
     ds_block_in(ds_x_, ds_mask_, n_embd_, nb, p, ds_at_ + 2 * kDsRows, ds_state_, ds_rank_, ds_prev_, ds_ring_,
-                kDsRing, ds_frc_, st_);
+                kDsRing, ds_frc_, st_, ds_mask_multi_);
     const float scale = 1.f / std::sqrt((float) head_dim_);
     const bool screen = ds_head_sc_ != nullptr;
 #if defined(STRATA_GPU_METAL)
@@ -1105,7 +1748,7 @@ void Inkling2::load_layer(int il) {
     const int64_t e = n_embd_, hq = (int64_t) n_head_ * head_dim_, kv = (int64_t) n_kv_ * head_dim_;
 
     if (il == lo_) {   // beside the card's first layer: the input's norm on the first card, the output's mix on the last
-        if (lo_ == 0 || (ds_file_ && hi_ == n_layer_))
+        if (lo_ == 0 || (has_draft() && hi_ == n_layer_))
             tok_norm_ = upload(gg_->find("token_embd_norm.weight"), "token_embd_norm.weight", e, 1, kF32);
         if (hi_ == n_layer_)
             out_query_ = upload(gg_->find("output_res_query.weight"), "output_res_query.weight", e, 1, kF32);
@@ -1312,7 +1955,7 @@ void Inkling2::assign_scratch() {
         kvw_halves_ = (size_t) std::min<int64_t>(opt_.max_context, kKvq8WorkRows) * n_kv_ * head_dim_;
         kvw_ = fbuf(kvw_halves_);   // 2 * kvw_halves_ halves
     }
-    if (ds_file_) {   // the drafter's: a call's features (every split card), and mixes/block scratch (last card only)
+    if (has_draft()) {   // the drafter's: a call's features (every split card), and mixes/block scratch (last card only)
         const size_t E = (size_t) n_embd_, hq = (size_t) ds_heads_ * head_dim_, kv = (size_t) n_kv_ * head_dim_,
                      B = (size_t) ds_block_, V = (size_t) n_vocab_, R = (size_t) ds_rank_;
         ds_tap_ = ds_home_ = fbuf(kDsTaps * n * E);
@@ -1920,7 +2563,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
 #endif
     }
     Block& B = blocks_[(size_t) il];
-    if (ds_file_) {   // the drafter's features: the inputs of three layer runs
+    if (has_draft()) {   // the drafter's features: the inputs of three layer runs
         const int visit = visit_of(il, pass_of(il));
         for (int k = 0; k < 3; ++k)
             if (visit == ds_visit_[k]) copy_rows(r_, ds_tap_ + (size_t) k * buf_rows_ * n_embd_, n);
@@ -2485,7 +3128,7 @@ void Inkling2::layer_tail(Layer&, int il, int n) {
             if (n_bank > 0) ink_loopcd_extrap(bl_[core_block + 1], cd_bl2_, loopcd_hidden_, ne, st_);
         }
     }
-    if (ds_file_ && il == n_layer_ - 1) ds_commit(n);
+    if (has_draft() && il == n_layer_ - 1) ds_commit(n);
 }
 
 void Inkling2::tail_rows(int il, int n) {
@@ -2835,7 +3478,7 @@ float* Inkling2::carried(int i) {
     if (i == kBlocks) return bank_;
     if (i == kBlocks + 1) return bank_out_;
     int k = i - (kBlocks + 2);
-    if (ds_file_) {
+    if (has_draft()) {
         if (k < kDsTaps) return ds_tap_ ? ds_tap_ + (size_t) k * buf_rows_ * n_embd_ : nullptr;
         k -= kDsTaps;
     }
@@ -2852,7 +3495,7 @@ void Inkling2::carry_at(float* at) {
     bank_ = place(kBlocks);
     bank_out_ = place(kBlocks + 1);
     int off = kBlocks + 2;
-    if (ds_file_) {
+    if (has_draft()) {
         ds_tap_ = at ? at + (size_t) off * rows_ * n_embd_ : ds_home_;
         off += kDsTaps;
     }

@@ -80,7 +80,7 @@ protected:
     // A call's residual streams and the core's bank from one layer run to the next: read() takes the calls through
     // the runs a group at a time.  With the drafter, its taps of three runs and the final normed state too, which
     // ds_commit() reads at the call's last layer run (ds_tap_'s four blocks).
-    int carry_rows() const override { return kBlocks + 2 + (ds_file_ ? kDsTaps : 0) + (loopcd_hidden_ != 0.f ? 2 : 0); }
+    int carry_rows() const override { return kBlocks + 2 + (has_draft() ? kDsTaps : 0) + (loopcd_hidden_ != 0.f ? 2 : 0); }
     void carry_at(float* at) override;
     float* carried(int i) override;
     void save_run(int il, int64_t pos, uint8_t* dst) override;
@@ -157,7 +157,7 @@ private:
     bool control_ffn(const float* msg, const Ctrl& c, const Block& B, int rows);
     bool control_ffn_row(const float* msg, const Ctrl& c, const Block& B, int row);
     void guess_block(int32_t token) override;
-    bool own_blocks() const override { return ds_file_ != nullptr; }
+    bool own_blocks() const override { return has_draft(); }
     // only where moe_card() and layer_tail() are recorded together (whole_rec_), and not with the doorbell, whose
     // experts' sum comes in after the card's
     bool moe_sum_later(int n) const override { return n >= 1 && n <= kConvFew && whole_rec_ && !bell_; }
@@ -258,16 +258,22 @@ private:
         Dev a_proj, f_proj;
         const float *a_base = nullptr, *f_base = nullptr;
     };
-    // DFlash2 (--draft-model of an incoai/Inkling-2-Mini-DFlash2 GGUF: a `dflash` file with a candidate selector instead
-    // of the Markov head): the same layers and caches and the same four features, fused by one matrix, with
-    // convolutions around each layer's work and a selector that walks the top 16 candidates of each mask row.
-    // Set by ds_open() from the file's tensors; DSpark files never touch the ds2_ members.
+    // DFlash2 (--draft-model of an incoai/Inkling-2-Mini-DFlash2 GGUF or strata-dflash2-q1 safetensors: a `dflash`
+    // drafter with a candidate selector instead of the Markov head): the same layers and caches and the same four
+    // features, fused by one matrix, with convolutions around each layer's work and a selector that walks the top 16
+    // candidates of each mask row.  Set by ds_open() from the file's tensors; DSpark files never touch the ds2_ members.
+    struct DsSafeTensors;
+    bool has_draft() const { return ds_file_ != nullptr || ds_st_ != nullptr; }
     bool ds2_ = false;
+    bool ds_new_dspark_ = false;   ///< new ISTA-DASLab DSpark GGUF (pre-folded markov_w2, per-layer ctx_mix/ctx_norm)
+    bool ds_mask_multi_ = false;   ///< mask_embd.weight holds ds_block_ - 1 distinct rows (one per draft slot)
     int ds2_taps_ = 0, ds2_group_ = 0, ds2_topk_ = 0, ds2_mask_id_ = -1;
     bool ds2_mask_ready_ = false;
     Dev ds2_fc_, ds2_sel_h_;
     const float* ds2_enc_norm_ = nullptr;
     uint16_t *ds2_prev_cb_ = nullptr, *ds2_succ_cb_ = nullptr;   ///< the selector's BF16 codebooks [vocabulary][rank]
+    int32_t* ds2_shortlist_ = nullptr;   ///< optional vocabulary shortlist IDs on device (STRATA_DS2_SHORTLIST)
+    int64_t ds2_short_n_ = 0;
     float *ds2_cat_ = nullptr, *ds2_enc_ = nullptr, *ds2_dyn_ = nullptr, *ds2_cv_ = nullptr, *ds2_gate_ = nullptr,
           *ds2_tkv_ = nullptr;
     int32_t* ds2_tki_ = nullptr;
@@ -276,6 +282,7 @@ private:
     static constexpr int kDsRing = 16;  ///< positions whose Markov-head context ds_ring_ keeps
     static constexpr int kDsRows = 8;    ///< a block's rows at most
     std::unique_ptr<Shards> ds_file_;
+    std::unique_ptr<DsSafeTensors> ds_st_;
     std::vector<DsLayer> ds_;
     int ds_block_ = 0, ds_window_ = 0, ds_ff_ = 0, ds_rank_ = 0, ds_visit_[3] = {};
     bool ds2_screen_ = false;   ///< the DFlash2 head scored from the 2-bit copies, the best rows exactly (ds2_screen_topk())

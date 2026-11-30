@@ -631,6 +631,164 @@ int defer_add() {
     return bad;
 }
 
+int dflash2_metal() {
+    int bad = 0;
+    const int E = 2304, nb = 8, nd = 7, taps = 2, group = 16, groups = E / group, dyn_row = 2 * taps * groups;
+    // 1. ds2_cat
+    const size_t stride = (size_t) nb * E + 64;
+    const auto tap = values(4 * stride, 1.0f);
+    Buffer Tap(tap), Cat((size_t) nb * 4 * E * 4);
+    ds2_cat(Tap.as(), stride, E, nb, Cat.as(), nullptr);
+    std::vector<float> cat_ref((size_t) nb * 4 * E);
+    for (int t = 0; t < nb; ++t)
+        for (int k = 0; k < 4; ++k)
+            for (int i = 0; i < E; ++i)
+                cat_ref[((size_t) t * 4 + k) * E + i] = tap[(size_t) k * stride + (size_t) t * E + i];
+    bad += compare(Cat.read(cat_ref.size()), cat_ref, "ds2_cat", 0.0f);
+
+    // 2. ds2_block_in & ds2_conv (side 0 without acc, side 1 in-place with acc)
+    const auto x0 = values((size_t) nb * E, 1.0f), mask = values(E, 0.8f);
+    Buffer X(x0), M(mask);
+    ds2_block_in(X.as(), M.as(), E, nb, nullptr);
+    std::vector<float> x_ref = x0;
+    for (int t = 1; t < nb; ++t)
+        for (int i = 0; i < E; ++i) x_ref[(size_t) t * E + i] = mask[i];
+    bad += compare(X.read(x_ref.size()), x_ref, "ds2_block_in", 0.0f);
+
+    const auto dyn = values((size_t) nb * dyn_row, 0.3f), base = values((size_t) 2 * taps * E, 0.4f);
+    const auto acc0 = values((size_t) nb * E, 0.9f);
+    Buffer Dyn(dyn), Base(base), Acc(acc0), Out((size_t) nb * E * 4);
+    ds2_conv(X.as(), Dyn.as(), dyn_row, Base.as(), 0, taps, group, E, nb, nullptr, Out.as(), nullptr);
+    std::vector<float> conv_ref((size_t) nb * E, 0.0f);
+    for (int t = 0; t < nb; ++t)
+        for (int c = 0; c < E; ++c) {
+            float s = 0.0f;
+            for (int j = 0; j < taps && j <= t; ++j)
+                s += (base[(size_t) j * E + c] + dyn[(size_t) t * dyn_row + j * groups + c / group]) *
+                     x_ref[(size_t) (t - j) * E + c];
+            conv_ref[(size_t) t * E + c] = s;
+        }
+    bad += compare(Out.read(conv_ref.size()), conv_ref, "ds2_conv side 0", 1e-4f);
+    ds2_conv(Out.as(), Dyn.as(), dyn_row, Base.as(), 1, taps, group, E, nb, Acc.as(), Acc.as(), nullptr);
+    std::vector<float> acc_ref = acc0;
+    for (int t = 0; t < nb; ++t)
+        for (int c = 0; c < E; ++c) {
+            float s = acc0[(size_t) t * E + c];
+            for (int j = 0; j < taps && j <= t; ++j)
+                s += (base[(size_t) (taps + j) * E + c] + dyn[(size_t) t * dyn_row + (taps + j) * groups + c / group]) *
+                     conv_ref[(size_t) (t - j) * E + c];
+            acc_ref[(size_t) t * E + c] = s;
+        }
+    bad += compare(Acc.read(acc_ref.size()), acc_ref, "ds2_conv side 1 acc", 1e-4f);
+
+    // 3. ds_attend with R = 32 (8 block rows x 4 query heads per kv head)
+    const int heads = 32, kvh = 8, hd = 128, cap = 64, pos0 = 20;
+    const auto q = values((size_t) nb * heads * hd, 0.5f);
+    const auto k_f = values((size_t) cap * kvh * hd, 0.5f), v_f = values((size_t) cap * kvh * hd, 0.5f);
+    std::vector<uint16_t> kh(k_f.size()), vh(v_f.size());
+    for (size_t i = 0; i < k_f.size(); ++i) kh[i] = to_half(k_f[i]), vh[i] = to_half(v_f[i]);
+    std::vector<long long> tags(cap, -1);
+    for (int p = 0; p < pos0 + nb; ++p) tags[p % cap] = p;
+    Buffer Q(q), KH(kh.size() * 2), VH(vh.size() * 2), TG(tags.size() * 8),
+        Part(ds_attend_floats(kvh) * 4), Att((size_t) nb * heads * hd * 4);
+    KH.put(kh.data(), kh.size() * 2);
+    VH.put(vh.data(), vh.size() * 2);
+    TG.put(tags.data(), tags.size() * 8);
+    const float scale = 1.0f / std::sqrt(float(hd));
+    ds_attend(Q.as(), KH.as<uint16_t>(), VH.as<uint16_t>(), TG.as<long long>(), cap, DsPos{nullptr, pos0}, 16, nb,
+              heads, kvh, scale, Part.as(), Att.as(), nullptr);
+    std::vector<float> att_ref((size_t) nb * heads * hd, 0.0f);
+    const int lo = pos0 - 16;
+    for (int t = 0; t < nb; ++t)
+        for (int h = 0; h < heads; ++h) {
+            const int g = h / (heads / kvh);
+            std::vector<double> sc(pos0 + nb - lo);
+            double mx = -1e30;
+            for (int p = lo; p < pos0 + nb; ++p) {
+                double d = 0;
+                for (int i = 0; i < hd; ++i)
+                    d += (double) q[((size_t) t * heads + h) * hd + i] *
+                         from_half(kh[((size_t) (p % cap) * kvh + g) * hd + i]);
+                d *= scale;
+                sc[(size_t) (p - lo)] = d;
+                mx = std::max(mx, d);
+            }
+            double z = 0;
+            for (double& x : sc) z += (x = std::exp(x - mx));
+            for (int i = 0; i < hd; ++i) {
+                double acc = 0;
+                for (int p = lo; p < pos0 + nb; ++p)
+                    acc += sc[(size_t) (p - lo)] / z * from_half(vh[((size_t) (p % cap) * kvh + g) * hd + i]);
+                att_ref[((size_t) t * heads + h) * hd + i] = float(acc);
+            }
+        }
+    bad += compare(Att.read(att_ref.size()), att_ref, "ds_attend R=32 (8x4)", 2e-4f);
+
+    // 4. ds2_topk + ds2_select
+    const int n_tok = 4096, rank = 256;
+    const auto logits = values((size_t) nd * n_tok, 8.0f);
+    Buffer Log(logits), Tki(nd * 16 * 4), Tkv(nd * 16 * 4), Ptki(nd * kDs2TopKSplits * 16 * 4),
+        Ptkv(nd * kDs2TopKSplits * 16 * 4);
+    ds2_topk(Log.as(), n_tok, n_tok, nd, Tki.as<int32_t>(), Tkv.as(), Ptki.as<int32_t>(), Ptkv.as(), nullptr);
+    const auto got_i = Tki.read<int32_t>(nd * 16);
+    const auto got_v = Tkv.read(nd * 16);
+    int top_bad = 0;
+    for (int r = 0; r < nd; ++r) {
+        std::vector<std::pair<float, int>> row(n_tok);
+        for (int v = 0; v < n_tok; ++v) row[v] = {logits[(size_t) r * n_tok + v], v};
+        std::partial_sort(row.begin(), row.begin() + 16, row.end(),
+                          [](const auto& a, const auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+        for (int k = 0; k < 16; ++k)
+            if (got_i[r * 16 + k] != row[k].second || got_v[r * 16 + k] != row[k].first) ++top_bad;
+    }
+    std::printf("ds2_topk 7x4096: %s (%d mismatches)\n", top_bad ? "FAIL" : "ok", top_bad);
+    bad += top_bad > 0;
+
+    const auto gate = values((size_t) nd * rank, 0.5f);
+    const auto pcb_f = values((size_t) n_tok * rank, 0.3f), scb_f = values((size_t) n_tok * rank, 0.3f);
+    std::vector<uint16_t> pcb(pcb_f.size()), scb(scb_f.size());
+    auto to_bf16 = [](float f) {
+        uint32_t u;
+        std::memcpy(&u, &f, 4);
+        return uint16_t(u >> 16);
+    };
+    auto from_bf16 = [](uint16_t b) {
+        uint32_t u = uint32_t(b) << 16;
+        float f;
+        std::memcpy(&f, &u, 4);
+        return f;
+    };
+    for (size_t i = 0; i < pcb.size(); ++i) pcb[i] = to_bf16(pcb_f[i]), scb[i] = to_bf16(scb_f[i]);
+    const long long anchor_v = 42;
+    Buffer Gate(gate), Pcb(pcb.size() * 2), Scb(scb.size() * 2), Anc(8), Pick(nd * sizeof(Likeliest));
+    Pcb.put(pcb.data(), pcb.size() * 2);
+    Scb.put(scb.data(), scb.size() * 2);
+    Anc.put(&anchor_v, 8);
+    ds2_select(Tki.as<int32_t>(), Tkv.as(), Gate.as(), rank, Pcb.as<uint16_t>(), Scb.as<uint16_t>(), nd,
+               Anc.as<long long>(), 30.0f, n_tok, Pick.as<Likeliest>(), nullptr);
+    const auto picks = Pick.read<Likeliest>(nd);
+    int prev = (int) anchor_v, sel_bad = 0;
+    for (int s = 0; s < nd; ++s) {
+        float sc[16];
+        int best = 0;
+        for (int k = 0; k < 16; ++k) {
+            const int cand = got_i[s * 16 + k];
+            float dot = 0.0f;
+            for (int r = 0; r < rank; ++r)
+                dot += from_bf16(pcb[(size_t) prev * rank + r]) * gate[(size_t) s * rank + r] *
+                       from_bf16(scb[(size_t) cand * rank + r]);
+            sc[k] = 30.0f * std::tanh((got_v[s * 16 + k] + dot) / 30.0f);
+            if (k > 0 && (sc[k] > sc[best] || (sc[k] == sc[best] && cand < got_i[s * 16 + best]))) best = k;
+        }
+        const int want_tok = got_i[s * 16 + best];
+        if (picks[s].token != want_tok) ++sel_bad;
+        prev = want_tok;
+    }
+    std::printf("ds2_select 7 steps: %s (%d mismatches)\n", sel_bad ? "FAIL" : "ok", sel_bad);
+    bad += sel_bad > 0;
+    return bad;
+}
+
 }  // namespace
 
 int main() {
@@ -650,6 +808,7 @@ int main() {
     bad += situ_gates();
     bad += loopcd_extrap();
     bad += defer_add();
+    bad += dflash2_metal();
     std::printf("%s\n", bad ? "FAILED" : "all passed");
     return bad != 0;
 }

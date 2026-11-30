@@ -5011,7 +5011,7 @@ __global__ void ds_join_kernel(const float* part, DsPos p, int nb, int window, i
         l += w * in[s * step + kDsHead + 1];
         a += w * in[s * step + d];
     }
-    const float y = a / l;
+    const float y = l > 0.0f ? a / l : 0.0f;
     const int idx = ((t * heads + h) * kDsHead + d);
     out[idx] = y;
     if (q8) q8_put(q8, idx, y);
@@ -5027,10 +5027,10 @@ __global__ void ds_swiglu_kernel(float* g, const float* __restrict__ u, size_t n
 // block's
 __global__ void ds_block_in_kernel(float* x, const float* __restrict__ mask, int n, int nb, DsPos p,
                                    const long long* token, float* state, int rank, int32_t* prev,
-                                   const float* ring, int ring_rows, float* ctx) {
+                                   const float* ring, int ring_rows, float* ctx, bool multi_mask) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    for (int r = 1; r < nb; ++r) x[(size_t) r * n + i] = mask[i];
+    for (int r = 1; r < nb; ++r) x[(size_t) r * n + i] = mask[(multi_mask ? (size_t) (r - 1) * n : 0) + i];
     ctx[i] = ring[(size_t) ((ds_pos(p, 0) - 1) % ring_rows) * n + i];
     if (i < rank) state[i] = 0.0f;
     if (i == 0) *prev = (int32_t) *token;
@@ -5251,14 +5251,15 @@ __device__ __forceinline__ void scr_k4_sc(int sb, const uint8_t* q, uint8_t& sc,
 // a thread a 32-weight group g of copy row `row`: its token's Q8_0 / Q4_K / Q5_K group into the copy
 template <int N_IN>
 __global__ void scr_pack_kernel(const uint8_t* __restrict__ w_raw, int64_t n_rows, uint4* __restrict__ wq,
-                                uint16_t* __restrict__ sc, uint32_t type) {
+                                uint16_t* __restrict__ sc, uint32_t type, const int32_t* __restrict__ shortlist) {
     constexpr int NB = N_IN / 32, kNw4 = scr_nw4(N_IN);
     const int64_t tiles = scr_tiles(n_rows);
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= tiles * 32 * NB) return;
-    const int64_t row = i / NB, tok = scr_token(row, tiles);
+    const int64_t row = i / NB, slot = scr_token(row, tiles);
     const int g = (int) (i % NB);
-    if (tok >= n_rows) return;   // past the vocabulary: zeros, masked when scored
+    if (slot >= n_rows) return;   // past the vocabulary (or shortlist): zeros, masked when scored
+    const int64_t tok = shortlist ? (int64_t) shortlist[slot] : slot;
     float w[32];
     if (type == 13u) {   // Q5_K (256 values = 8 groups of 32, 176 bytes)
         const int blk_idx = g >> 3, sb = g & 7;
@@ -5839,17 +5840,19 @@ __global__ void __launch_bounds__(256) ds2_topk_merge_kernel(const int32_t* __re
 }
 
 // The screened head's top 16 (DFlash2): from the head copy's approximate scores, whose per-split 16 best are in the
-// partials (copy rows and scores), the kD2Cand best approximate rows are scored exactly (Q8_0 row . q8_1 row, as the
-// head's product does) and the exact 16 largest are the row's candidates, in descending order (a tie: the lower id
-// first), as ds2_topk_merge_kernel writes them.  A row past the vocabulary (the copy is padded to whole tiles) is
-// never a candidate.  Block r (blockIdx.x), 256 threads.
+// partials (copy rows and scores), the kD2Cand best approximate rows are scored exactly (Q8_0/Q4_K/Q5_K row . q8_1
+// row, as the head's product does) and the exact 16 largest are the row's candidates, in descending order (a tie: the
+// lower id first), as ds2_topk_merge_kernel writes them.  A row past the vocabulary (or shortlist) is never a
+// candidate.  Block r (blockIdx.x), 256 threads.
 constexpr int kD2Cand = 96;   // rows scored exactly
 constexpr int kD2HeadBlocks = 72;   // Q8_0 blocks of a 2,304-value row
 __global__ void __launch_bounds__(256) ds2_screen_final_kernel(const int32_t* __restrict__ pidx,
                                                                const float* __restrict__ pval,
                                                                const QB* __restrict__ hq,
                                                                const uint8_t* __restrict__ head, int64_t tiles,
-                                                               int n_tok, int32_t* __restrict__ idx,
+                                                               int n_tok, uint32_t head_type,
+                                                               const int32_t* __restrict__ shortlist,
+                                                               int32_t* __restrict__ idx,
                                                                float* __restrict__ val) {
     constexpr int N = kDs2TopKSplits * kD2TopK;
     __shared__ float cv[N];
@@ -5865,10 +5868,10 @@ __global__ void __launch_bounds__(256) ds2_screen_final_kernel(const int32_t* __
     for (int k = tid; k < N; k += 256) {
         const int row = pidx[(size_t) r * N + k];
         const float v = pval[(size_t) r * N + k];
-        const int64_t tok = row == 0x7fffffff ? -1 : scr_token(row, tiles);
-        const bool ok = tok >= 0 && tok < n_tok;
+        const int64_t slot = row == 0x7fffffff ? -1 : scr_token(row, tiles);
+        const bool ok = slot >= 0 && slot < n_tok;
         cv[k] = ok ? v : -INFINITY;
-        ct[k] = ok ? (int) tok : -1;
+        ct[k] = ok ? (shortlist ? shortlist[slot] : (int) slot) : -1;
         used[k] = false;
     }
     for (int i = tid; i < kD2HeadBlocks * (int) sizeof(QB) / 4; i += 256)
@@ -5898,28 +5901,16 @@ __global__ void __launch_bounds__(256) ds2_screen_final_kernel(const int32_t* __
         }
         __syncthreads();
     }
-    // exact scores: a warp a candidate, its lanes the row's Q8_0 blocks (34 bytes: a half scale, 32 codes)
+    // exact scores: a warp a candidate, Q8_0 / Q4_K / Q5_K head row . q8_1 row
     for (int c = warp; c < kD2Cand; c += 8) {
         const int tok = cand[c];
-        float acc = 0.0f;
+        float acc = -INFINITY;
         if (tok >= 0) {
-            const uint8_t* row = head + (size_t) tok * kD2HeadBlocks * 34;
-            for (int b = lane; b < kD2HeadBlocks; b += 32) {
-                const uint8_t* blk = row + (size_t) b * 34;
-                const float dw = __half2float(*reinterpret_cast<const __half*>(blk));
-                const uint16_t* wq = reinterpret_cast<const uint16_t*>(blk + 2);
-                const int* xi = reinterpret_cast<const int*>(xq[b].qs);
-                int sum = 0;
-#pragma unroll
-                for (int i = 0; i < 8; ++i) {
-                    const int w4 = (int) ((uint32_t) wq[2 * i] | ((uint32_t) wq[2 * i + 1] << 16));
-                    sum = __dp4a(w4, xi[i], sum);
-                }
-                acc += dw * __low2float(xq[b].ds) * (float) sum;
-            }
+            acc = head_type == 13u ? scr_dot_q5k(head + (size_t) tok * (kD2HeadBlocks / 8) * 176, xq, kD2HeadBlocks, lane)
+                : head_type == 12u ? scr_dot_q4k(head + (size_t) tok * (kD2HeadBlocks / 8) * 144, xq, kD2HeadBlocks, lane)
+                                   : scr_dot(head + (size_t) tok * kD2HeadBlocks * 34, xq, kD2HeadBlocks, lane);
         }
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffff, acc, o, 32);
-        if (lane == 0) ev[c] = tok >= 0 ? acc : -INFINITY;
+        if (lane == 0) ev[c] = acc;
     }
     __syncthreads();
     // the 16 largest exact scores, a tie to the lower token id
@@ -6031,13 +6022,16 @@ void ds2_topk(const float* logits, size_t stride, int n_valid, int rows, int32_t
 }
 
 void ds2_screen_topk(const float* approx, int64_t n_pad, int64_t n_tok, int rows, const void* hq, const void* head,
-                     int32_t* idx, float* val, int32_t* pidx, float* pval, void* stream) {
+                     int32_t* idx, float* val, int32_t* pidx, float* pval, void* stream, uint32_t head_type,
+                     const int32_t* shortlist) {
     if (rows < 1 || rows > kDsDraftsMax) throw std::logic_error("ds2_screen_topk: 1 to 7 rows");
+    if (head_type != 8u && head_type != 12u && head_type != 13u)
+        throw std::logic_error("ds2_screen_topk: Q8_0, Q4_K or Q5_K");
     ds2_topk_part_kernel<<<dim3(rows, kDs2TopKSplits), 256, 0, cs(stream)>>>(approx, (size_t) n_pad, (int) n_pad, pidx,
                                                                               pval);
     launched("ds2_screen_part");
     ds2_screen_final_kernel<<<rows, 256, 0, cs(stream)>>>(pidx, pval, (const QB*) hq, (const uint8_t*) head,
-                                                          scr_tiles(n_tok), (int) n_tok, idx, val);
+                                                          scr_tiles(n_tok), (int) n_tok, head_type, shortlist, idx, val);
     launched("ds2_screen_final");
 }
 
@@ -6101,9 +6095,9 @@ void ds_swiglu(float* g, const float* u, size_t n, void* stream) {
 }
 
 void ds_block_in(float* x, const float* mask, int n, int rows, const DsPos& p, const long long* token, float* state,
-                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream) {
+                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream, bool multi_mask) {
     ds_block_in_kernel<<<grid((size_t) n, 256), 256, 0, cs(stream)>>>(x, mask, n, rows, p, token, state, rank, prev,
-                                                                       ring, ring_rows, ctx);
+                                                                       ring, ring_rows, ctx, multi_mask);
     launched("ds_block_in");
 }
 
@@ -6152,7 +6146,8 @@ int64_t ds_screen_rows(int64_t n_rows) { return scr_tiles(n_rows) * 32; }
 
 size_t ds_screen_scratch_bytes(int64_t n_rows) { return (size_t) scr_tiles(n_rows) * (kScrPer + 1) * sizeof(float2); }
 
-void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type) {
+void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type,
+                    const int32_t* shortlist) {
     if (n_in != 2304 && n_in != 256) throw std::logic_error("ds_screen_pack: rows of 2,304 or 256");
     if (type != 8u && type != 12u && type != 13u) throw std::logic_error("ds_screen_pack: Q8_0, Q4_K or Q5_K");
     // the last tile's rows past n_rows score as zeros
@@ -6161,8 +6156,10 @@ void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* s
     const unsigned blocks = (unsigned) ((total + 127) / 128);
     uint16_t* sc = scr_scales(copy, n_rows, n_in);
     const uint8_t* q = (const uint8_t*) w;
-    if (n_in == 2304) scr_pack_kernel<2304><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type);
-    else scr_pack_kernel<256><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type);
+    if (n_in == 2304)
+        scr_pack_kernel<2304><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type, shortlist);
+    else
+        scr_pack_kernel<256><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type, shortlist);
     launched("ds_screen_pack");
 }
 
