@@ -335,9 +335,35 @@ the token counts below, default `--prompt-batch`, `strata-poly` built from this 
 The decode speed of 512 tokens did not change (41.8 and 42.0 tokens/s on the baseline, 42.0 to 42.2 with the conversion
 change, three runs, and 42.2 with `STRATA_PF_WMMA2=1`, three runs). The expert products took 1.65 s of a 2,048-token prompt, 1.42 s after the conversion change
 and 0.74 s with the second tile (Nsight Systems, one run each). What is left is mostly the 22.8 GB of copies the card's
-missing experts need and 0.5 s of the window where neither a kernel nor a copy runs. With a separate, unmerged change
-that overlaps those copies with the multiplications (`--stage-ring 1`) the same prompt read at 627 to 630 tokens/s and
+missing experts need and 0.5 s of the window where neither a kernel nor a copy runs. With `--stage-ring 1`
+(which overlaps those copies with the multiplications) the same prompt read at 627 to 630 tokens/s and
 the 7,580-token one at 882. Not run: other cards, other models, HIP.
+
+## Reading a prompt faster on an NVIDIA card: pinned copies for the experts the prompt sends out
+
+On a card that holds only part of the experts, the engine keeps a pinned copy of the ones outside VRAM (the mirror) and
+the card copies a prompt's missing experts from it. A prompt also takes VRAM from the expert cache, for its buffers and a
+wider staging buffer, and the cached experts of the least value go out to make room. An expert that left with no spare
+slot in the mirror to be copied into had no pinned copy, and every batch of the prompt then staged it from the mapped
+file through a host copy, with the card idle: on an RTX 4060 8 GB with UD-Q4_K_XL, 30 to 41 of the 64 experts of a
+staging round in each of the last three layers, and three calls of 160 to 300 ms (513 MB in the longest) in a
+2,048-token prompt.
+
+The experts that will go out are now given their pinned copy when the mirror is made, ranked as the cache ranks them, so
+they are staged by the card's own copy and leave with no copy from the card. It takes about the RAM the prompt takes VRAM
+(2.0 GiB more, 12.2 GiB of pinned memory in all for this model on that card, and 0.8 s more at load) and is left out when
+the mirror and 4 GiB more do not fit in the free RAM. `STRATA_POLY_MIRROR_LENT=0` turns it off.
+
+Measured on an RTX 4060 8 GB (PCIe 4.0 x8), Core i9-12900H, UD-Q4_K_XL, a prompt of this repository's C++ source cut to
+the token counts below, default settings, three runs of the 2,048-token prompt (tokens per second):
+
+| Prompt | `STRATA_POLY_MIRROR_LENT=0` | Default |
+| --- | ---: | ---: |
+| 2,048 tokens | 467.8 to 469.5 | 500.9 to 501.1 |
+| 7,580 tokens, one run | 589.7 | 605.1 |
+
+Decode of 512 tokens did not slow (42.1 tokens/s on the unmodified build, 42.5 to 42.6 with this change, three runs
+each). Not run: other cards, other models, a card that holds every expert (nothing leaves it), HIP (no mirror there).
 
 ## Install
 

@@ -34637,6 +34637,42 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_POLY_MIRROR_LENT",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/engine.cpp",
+     "line": 6319,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/models/inkling.md:326",
+    "docs/models/inkling.md:331"
+   ],
+   "first_commit": "",
+   "first_date": "2026-11-29",
+   "since": null,
+   "last_commit": "",
+   "last_date": "2026-11-29",
+   "status": "rollback",
+   "owner": "poly",
+   "note": "0 leaves the cached experts that a prompt's buffers send out of the cache without a pinned copy, as before build_mirror() gave them one (Engine::build_mirror()); on, a prompt stages them by the card's copy, not a host copy from the mapped file, for about the RAM the prompt takes VRAM",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_POLY_NV4_TILE",
    "backends": [
     "cuda-hip"
