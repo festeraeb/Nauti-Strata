@@ -310,26 +310,34 @@ are opt-in on an NVIDIA card (up to 16 slots), not with the draft file, not with
 On a Mac the engine takes one request at a time for this model, and the installer writes `"parallel": 1` there. Its
 license is Apache 2.0.
 
-## Reading a prompt faster on an NVIDIA card: the NVFP4 conversion
+## Reading a prompt faster on an NVIDIA card: the NVFP4 expert tile
 
 Inkling 2 Mini's UD-Q4_K_XL stores the experts of layers 0 to 19 as NVFP4. A prompt's expert products turn each weight
-block into FP16 in shared memory before the tensor cores multiply it. That conversion took one value at a time (a byte
-load, a table lookup, the block's scale worked out again, a half stored); it now takes eight: one `__byte_perm` gives
-four codes' halves and one FP16 product applies the scale. The halves are the same ones, and `iq_dequant_f16_test`
-now checks NVFP4 against ggml's values exactly. There is no setting.
+block into FP16 in shared memory before the tensor cores multiply it, and two changes make that cheaper:
+
+- The conversion handles eight values at a time (one table lookup for four codes, one FP16 product with the scale)
+  where it took one value at a time, and no longer recomputes the scale for every value. It gives the same FP16 values
+  (`iq_dequant_f16_test` now checks NVFP4 against ggml's values exactly), so nothing else changes.
+- `STRATA_PF_WMMA2=1` (off by default) takes NVFP4 experts through the 128 weight rows x 64 prompt rows tile that
+  IQ2_S and IQ4_NL already had: 32 KB of shared memory and 122 registers a thread, two blocks a multiprocessor, where
+  the default tile takes 85 KB (gate and up) or 52 KB (down) and 241 registers and runs one. On the cases of
+  `gemm_nvfp4_grouped_test` its output is bit for bit the default tile's.
 
 Measured on an RTX 4060 8 GB (PCIe 4.0 x8), Core i9-12900H, UD-Q4_K_XL, a prompt of this repository's C++ source cut to
-the token counts below, default `--prompt-batch`, the baseline built from this branch's parent (runs alternated, tokens
-per second):
+the token counts below, default `--prompt-batch`, `strata-poly` built from this branch's parent for the baseline
+(runs alternated, tokens per second):
 
-| Prompt | Baseline | This branch |
-| --- | ---: | ---: |
-| 2,048 tokens, three runs | 468.8 to 472.1 | 508.3 to 510.8 |
-| 7,580 tokens | 591.2 | 670.8 |
+| Prompt | Baseline | Conversion change | + `STRATA_PF_WMMA2=1` |
+| --- | ---: | ---: | ---: |
+| 2,048 tokens, three runs | 468.8 to 472.1 | 508.6 to 509.7 | 583.9 to 591.9 |
+| 7,580 tokens | 591.2 | 671.7 | 867.2 |
 
-The decode speed of 512 tokens did not change (41.8 and 42.0 tokens/s before, 42.0 and 42.1 after). The expert products
-took 1.65 s of a 2,048-token prompt and 1.42 s after (Nsight Systems, one run each). Not run: other cards, other models,
-HIP.
+The decode speed of 512 tokens did not change (41.8 and 42.0 tokens/s on the baseline, 42.0 to 42.2 with the conversion
+change, three runs, and 42.2 with `STRATA_PF_WMMA2=1`, three runs). The expert products took 1.65 s of a 2,048-token prompt, 1.42 s after the conversion change
+and 0.74 s with the second tile (Nsight Systems, one run each). What is left is mostly the 22.8 GB of copies the card's
+missing experts need and 0.5 s of the window where neither a kernel nor a copy runs. With a separate, unmerged change
+that overlaps those copies with the multiplications (`--stage-ring 1`) the same prompt read at 627 to 630 tokens/s and
+the 7,580-token one at 882. Not run: other cards, other models, HIP.
 
 ## Install
 

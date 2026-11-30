@@ -1,7 +1,7 @@
 // gemm_iq_f16_grouped on NVFP4 experts (prompt products of Inkling 2: gate|up K = 2,304, down K = 1,152) against a host
-// product of ggml's own to_float values and the same fp16 activations: the WMMA tile of 128 weight rows x up to 256
-// sorted rows, in its two NVFP4 forms (K a multiple of 256, and Inkling 2's down K = 1,152).  The experts have 0, 1, 63, 64,
-// 65, 200 and 257 rows: the empty one, the partial tiles, the chunk edge.
+// product of ggml's own to_float values and the same fp16 activations.  Both kernels take this call: the WMMA tile of
+// 128 weight rows x up to 256 sorted rows (the default) and, with STRATA_PF_WMMA2=1, the 128 x 64 tile; the CTest entries
+// run it once each.  The experts have 0, 1, 63, 64, 65, 200 and 257 rows: the empty one, the partial tiles, the chunk edge.
 // The weights are exact in fp16 and the sums are FP32, so only the order of the sums differs from the host's double: the
 // allowed difference is a few FP32 roundings of the largest partial sum.  Exit 77 without a card.
 #include "strata/kernels/iq_kernels.hpp"
@@ -122,6 +122,8 @@ int main() {
         std::puts("gemm_nvfp4_grouped_test: no card, skipped");
         return 77;
     }
+    const char* w2 = std::getenv("STRATA_PF_WMMA2");
+    std::printf("STRATA_PF_WMMA2=%s\n", w2 ? w2 : "(unset)");
     std::mt19937 rng(4321);
     int bad = 0;
     bad += run(2304, {0, 1, 63, 64, 65, 200, 257}, rng);
