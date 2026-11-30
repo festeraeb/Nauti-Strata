@@ -7497,8 +7497,8 @@ __global__ void __launch_bounds__(256) native_gu_fused_kernel(const unsigned lon
 #pragma unroll
                             for (int j = 0; j < NTC; ++j) {
                                 const block_q8_1* xk = sx + (size_t) j * xb + kbx * (F::qk / 32);
-                                const float a = DotG<TG, 1>::f(w0, xk, kbx, iqs, sgrid);
-                                const float b = DotG<TG, 1>::f(w1, xk, kbx, iqs, sgrid);
+                                const float a = F::dot(w0, xk, kbx, iqs);
+                                const float b = F::dot(w1, xk, kbx, iqs);
                                 s0[j] += a;
                                 s1[j] += b;
                             }
