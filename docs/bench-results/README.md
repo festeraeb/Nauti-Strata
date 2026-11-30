@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the PolyStrata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 199 folders and 3 loose files, 2803 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 204 folders and 3 loose files, 2818 files in all.
 
 
 ## 2026-09
@@ -220,6 +220,11 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-11-22-community-rtx-a5000-laptop-gpu-qwen3-6-35b-a3b-ud-q4-k-m](2026-11-22-community-rtx-a5000-laptop-gpu-qwen3-6-35b-a3b-ud-q4-k-m/) | Community benchmark on NVIDIA RTX A5000 Laptop GPU | 2 |
 | [2026-11-22-community-rtx-a5000-laptop-gpu-qwen3-8-flash-next-iq2-xs](2026-11-22-community-rtx-a5000-laptop-gpu-qwen3-8-flash-next-iq2-xs/) | Community benchmark on NVIDIA RTX A5000 Laptop GPU | 2 |
 | [2026-11-22-community-rtx-a5000-laptop-gpu-tiel-coder-35b-a3b-ud-q3-k-xl](2026-11-22-community-rtx-a5000-laptop-gpu-tiel-coder-35b-a3b-ud-q3-k-xl/) | Community benchmark on NVIDIA RTX A5000 Laptop GPU | 2 |
+| [2026-11-28-community-rtx-2060-super-inkling-2-mini-ud-q4-k-xl](2026-11-28-community-rtx-2060-super-inkling-2-mini-ud-q4-k-xl/) | Community benchmark on NVIDIA GeForce RTX 2060 SUPER | 3 |
+| [2026-11-28-community-rtx-2060-super-ornith-1-5-35b-a3b-apex-i-quality](2026-11-28-community-rtx-2060-super-ornith-1-5-35b-a3b-apex-i-quality/) | Community benchmark on NVIDIA GeForce RTX 2060 SUPER | 3 |
+| [2026-11-28-community-unknown-flint-40b-a2-5b-ud-q4-k-xl](2026-11-28-community-unknown-flint-40b-a2-5b-ud-q4-k-xl/) | Community benchmark on AMD Radeon 6600XT | 3 |
+| [2026-11-28-community-unknown-inkling-2-mini-ud-q4-k-xl](2026-11-28-community-unknown-inkling-2-mini-ud-q4-k-xl/) | Community benchmark on AMD Radeon 6600XT | 3 |
+| [2026-11-28-community-unknown-qwen3-6-35b-a3b-ud-q4-k-m](2026-11-28-community-unknown-qwen3-6-35b-a3b-ud-q4-k-m/) | Community benchmark on AMD Radeon 6600XT | 3 |
 
 ## Loose files
 
