@@ -50,7 +50,8 @@ def reader():
 threading.Thread(target=reader, daemon=True).start()
 print("INFO engine=0.1.39" + (f" batch_slots={fit}" if fit >= 2 else "") +
       (" slot_cache=1" if "--slotcache" in args else "") + (f" batch_groups={groups}" if groups > 1 else "") +
-      (" slot_read=1" if SR else ""), flush=True)
+      (" slot_read=1" if SR else "") +
+      (" pinned_tokens=0 pinned_slots=0" if "--pins" in args else ""), flush=True)
 if "--fake-stage-plan" in args:
     print("strata serve: layer split: layers 0-11 (CUDA0), 12-23 (CUDA1), 24-35 (CUDA2), "
           "36-47 (CUDA3), one hand-off per window", file=sys.stderr, flush=True)
@@ -109,7 +110,16 @@ rawlog = open(args[args.index("--rawlog") + 1], "a") if "--rawlog" in args else 
 PPK = int(args[args.index("--pp-every") + 1]) if "--pp-every" in args else 1
 READF = "--readfield" in args   # DONE's 15th field: the prompt tokens the engine read (a continued prompt: the 1 it copies)
 REUSE = "--reuse" in args     # DONE's reused field as the engine gives it: a continued prompt is all held but its last
+PINS_ON = "--pins" in args
+SLOW_PREFILL = "--slow-prefill" in args
+pins = {}            # name -> list[int]
+pin_last = []        # sequence 0 prompt tokens from the last solo/prefill read
 def reused(ids):              # token (the request's own output included), a fresh one the first 3 tokens
+    if PINS_ON:
+        iids = [int(x) for x in ids]
+        pin_hit = max((len(p) for p in pins.values() if len(iids) > len(p) and iids[:len(p)] == p), default=0)
+        if pin_hit:
+            return pin_hit
     return 0 if not REUSE else len(ids) - 1 if continued(ids)[1] else 3
 while True:
     try:
@@ -128,13 +138,48 @@ while True:
             active[b][1] = 0
             stopped.add(b)
         continue
+    if line.startswith("PIN_CUR "):
+        if active:
+            print("SERR invalid 0 PIN_CUR requires all --batch slots to be idle", flush=True)
+            continue
+        rest = line[8:].strip()
+        name = rest.split()[0]
+        save_path = rest.split("path=", 1)[1] if "path=" in rest else None
+        pins[name] = list(pin_last)
+        if save_path:
+            import json as _json, pathlib as _pl
+            _p = _pl.Path(save_path)
+            _p.parent.mkdir(parents=True, exist_ok=True)
+            _p.write_text(_json.dumps(pins[name]), encoding="utf-8")
+        print(f"PINNED {len(pins[name])} {len(pins[name]) * 64} 1.0", flush=True)
+        continue
+    if line.startswith("PIN_LOAD "):
+        if active:
+            print("SERR invalid 0 PIN_LOAD requires all --batch slots to be idle", flush=True)
+            continue
+        import json as _json, pathlib as _pl
+        _, name, path = line.split(" ", 2)
+        pins[name] = _json.loads(_pl.Path(path.strip()).read_text(encoding="utf-8"))
+        print(f"PINNED {len(pins[name])} {len(pins[name]) * 64} 1.0", flush=True)
+        continue
+    if line == "UNPIN" or line.startswith("UNPIN "):
+        if line == "UNPIN":
+            pins.clear()
+        else:
+            pins.pop(line[6:].split()[0], None)
+        print("UNPINNED 0 0", flush=True)
+        continue
     if line.startswith(("GEN ", "BGEN ")):
         if rawlog:
             rawlog.write(line + "\n"); rawlog.flush()
         f = line.split()
         slot = int(f[1]) if f[0] == "BGEN" else None
         max_new = int(f[2] if f[0] == "BGEN" else f[1])
+        prefill_only = f[0] == "GEN" and "prefill=1" in f[2:-1]
         ids = f[-1].split(",")
+        if prefill_only and active:
+            print("ERR prefill=1 requires all --batch slots to be idle", flush=True)
+            continue
         if bytes(int(x) & 255 for x in ids).find(b"REFUSEME") >= 0:   # #1059: refused up front, then idle (no DONE)
             print("ERR refused: images are not enabled", flush=True)
             continue
@@ -174,6 +219,8 @@ while True:
         given = None
         for q in range(CH, len(ids) - 1, CH):
             time.sleep(STEP / 2)
+            if prefill_only and SLOW_PREFILL:
+                time.sleep(STEP * 2)
             if (q // CH) % PPK:   # --pp-every K: a PP line and a boundary every K chunks (the pipelined groups' pieces)
                 continue
             print(f"PP {q} {len(ids)} 1 1", flush=True)
@@ -185,7 +232,7 @@ while True:
                     break
                 if l2 and l2.startswith("BYIELD "):
                     ys = int(l2.split()[1])
-                    if len(ids) - 1 - q > CH and (slot is None or ys == slot) and given is None:
+                    if len(ids) - 1 - q > CH and (slot is None or ys == slot) and given is None and not prefill_only:
                         given = (ys, q)
                 elif l2 == "STOP":
                     stop.set()
@@ -206,6 +253,12 @@ while True:
             print(f"DONE 0 {len(ids)} 5.0 0.0 cancel 0 0 {reused(ids)}", flush=True)
             if slot is not None:
                 print(f"BADM {slot} 0", flush=True)
+            continue
+        if prefill_only:
+            fin = "cancel" if stop.is_set() else "stop"
+            if fin == "stop":
+                pin_last = list(iids)
+            print(f"DONE 0 {len(ids)} 5.0 0.0 {fin} 0 0 {reused(ids)}", flush=True)
             continue
         n = 1 if slot is not None else max_new
         out = 0
@@ -1327,6 +1380,131 @@ class SlotTurnAt(FakeEngineCase):
         self.assertGreaterEqual(len(bgen), 2, self.raw())
         for f in bgen:
             self.assertIn(self.expected(f), f)
+
+
+class StrataPinWithBatch(FakeEngineCase):
+    """Named Host-RAM prefix pinning (`strata_pin`, `PIN_CUR`, `PIN_LOAD`, `GEN 0 prefill=1`) under `--batch`."""
+
+    def post(self, body):
+        req = urllib.request.Request(
+            self.base + "/v1/chat/completions",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, json.loads(r.read().decode())
+
+    def test_strata_pin_works_with_batch_and_both_parallel_slots_reuse_pin(self):
+        self.start(2, more=("--pins",))
+        meta_sys = "Meta static instructions carefully followed across rooms. " * 3
+        alter_sys = "Alter ego static system persona instructions. " * 3
+        anchor = "<!-- PIN_END -->"
+        tail = " Dynamic timestamp: 2026-11-30."
+
+        st1, r1 = self.post({
+            "model": "x", "max_tokens": 0, "reasoning_effort": "none",
+            "messages": [{"role": "system", "content": meta_sys + anchor + tail},
+                         {"role": "user", "content": "warmup"}],
+            "strata_pin": {"name": "meta", "prefill_only": True, "resident": "ram", "anchor": anchor},
+        })
+        self.assertEqual(st1, 200, r1)
+        self.assertEqual(r1["strata_pin"]["name"], "meta")
+        self.assertEqual(r1["strata_pin"]["status"], "pinned")
+        pinned_tokens = r1["strata_pin"]["tokens"]
+        self.assertGreater(pinned_tokens, 32)
+
+        st2, r2 = self.post({
+            "model": "x", "max_tokens": 16, "reasoning_effort": "none",
+            "messages": [{"role": "system", "content": alter_sys},
+                         {"role": "user", "content": "hello"}],
+            "strata_pin": {"name": "alter_ego", "prefill_only": False, "resident": "ram"},
+        })
+        self.assertEqual(st2, 200, r2)
+        self.assertEqual(r2["strata_pin"]["name"], "alter_ego")
+        self.assertEqual(r2["strata_pin"]["status"], "pinned")
+
+        results = {}
+        def run_req(tag):
+            results[tag] = self.post({
+                "model": "x", "max_tokens": 64, "reasoning_effort": "none",
+                "messages": [{"role": "system", "content": meta_sys + f"persona={tag} " + tail},
+                             {"role": "user", "content": f"LONGREPLY {tag}"}],
+            })
+
+        t1 = threading.Thread(target=run_req, args=("a",))
+        t2 = threading.Thread(target=run_req, args=("b",))
+        t1.start()
+        time.sleep(0.15)
+        t2.start()
+        t1.join(30)
+        t2.join(30)
+        for tag in ("a", "b"):
+            st, body = results[tag]
+            self.assertEqual(st, 200, (tag, body))
+            self.assertEqual(body["usage"]["prompt_tokens_details"]["cached_tokens"], pinned_tokens, (tag, body))
+        lines = self.log.read_text().splitlines()
+        self.assertEqual([l.split()[0] for l in lines[:3]], ["GEN", "GEN", "GEN"])
+        self.assertTrue(any(l.startswith("BGEN ") for l in lines), lines)
+
+    def test_strata_pin_preempted_and_retried_under_batch(self):
+        self.start(2, more=("--pins", "--slow-prefill"))
+        long_sys = "Static instructions prefix repeated to trigger multiple chunks. " * 6
+        out = {}
+
+        def run_warm():
+            out["warm"] = self.post({
+                "model": "x", "max_tokens": 1,
+                "messages": [{"role": "system", "content": long_sys},
+                             {"role": "user", "content": "warmup"}],
+                "strata_pin": {"name": "preempt_batch", "prefill_only": True},
+            })
+
+        t = threading.Thread(target=run_warm, daemon=True)
+        t.start()
+        deadline = time.monotonic() + 10.0
+        while self.engine.progress is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIsNotNone(self.engine.progress, "prefill warmup did not start emitting PP progress")
+        real = self.chat("urgent interactive query", max_tokens=16)
+        self.assertEqual(real["choices"][0]["message"]["content"], "ok, done.")
+        t.join(30)
+        self.assertIn("warm", out)
+        st, body = out["warm"]
+        self.assertEqual(st, 200, body)
+        self.assertGreaterEqual(body["strata_pin"]["preempted"], 1)
+        self.assertEqual(body["strata_pin"]["status"], "pinned")
+
+    def test_load_saved_pins_reloads_and_busy_slot_refuses_direct_pin(self):
+        self.start(2, more=("--pins",))
+        pins_dir = Path(self.tmp.name) / "cfg.pins"
+        pins_dir.mkdir(parents=True, exist_ok=True)
+        (pins_dir / "saved.bin").write_text(json.dumps([101, 102, 103, 104]), encoding="utf-8")
+        self.svc.config_path = str(Path(self.tmp.name) / "cfg.json")
+        self.svc.load_saved_pins()
+
+        # Next request starting with those 4 tokens reuses them in batch mode.
+        r_hit = self.engine.generate_batched([101, 102, 103, 104, 105, 106], 8, {}, threading.Event())
+        toks = [t for t in r_hit if t is not None]
+        self.assertTrue(toks)
+        self.assertEqual(self.engine.last["reused"], 4)
+
+        # While two batch slots are active, direct PIN_CUR refuses cleanly without breaking active decodes.
+        out = {}
+        t1 = threading.Thread(target=lambda: out.__setitem__("a", self.chat("LONGREPLY one", max_tokens=64)))
+        t2 = threading.Thread(target=lambda: out.__setitem__("b", self.chat("LONGREPLY two", max_tokens=64)))
+        t1.start()
+        time.sleep(0.1)
+        t2.start()
+        deadline = time.monotonic() + 10.0
+        while sum(1 for v in self.engine.slot_busy if v) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertGreaterEqual(sum(1 for v in self.engine.slot_busy if v), 1)
+        with self.assertRaisesRegex(ValueError, "idle"):
+            self.engine.pin_cur("during_decode")
+        t1.join(30)
+        t2.join(30)
+        self.assertIn("done.", out["a"]["choices"][0]["message"]["content"])
+        self.assertIn("done.", out["b"]["choices"][0]["message"]["content"])
 
 
 if __name__ == "__main__":
