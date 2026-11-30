@@ -271,8 +271,10 @@ and without it (`--no-draft` at setup):
 
 Given the 128 tokens the CUDA engine wrote after a 4,526-token prompt (UD-Q3_K_XL), it picks the same most likely token
 at 126 of the 128 steps. UD-Q2_K_XL has run there too (73 tokens/s in the short chat). UD-Q4_K_XL has not been measured
-on a Mac. Pictures are read on the Mac's CPU, because the picture tower has no Metal kernels: a screenshot read as 984
-rows took 3.4 s.
+on a Mac. Pictures run on Apple Silicon Metal by default through `strata-vision` (about 29x faster than CPU on an M5
+Ultra: a 1,012-row screenshot dropped from 3.55 s on CPU to 122 ms on Metal, and a 676-row invoice from 1.93 s to 66 ms,
+cosine similarity 0.999998; pass `--vision cpu` to keep vision on CPU). Multi-batch serving (`--batch 2` and `--batch 4`)
+runs on Metal as well, reaching 106.9 and 142.9 aggregate tokens/s on IQ3_S (+34% and +79% over a single stream).
 
 ## What you need
 
@@ -316,7 +318,7 @@ and newer `markov_w2` / `ctx_mix` DSpark files. For target models with Q8_0, Q4_
 scored from 2-bit copies of the output matrix (about 150 MB of extra GPU memory; `STRATA_DS2_SCREEN=0` disables it) with an
 optional vocabulary shortlist (`STRATA_DS2_SHORTLIST=<file.u32>`). At decode time, AngelSpec D-cut adapts the verified block length
 online from drafter confidence (`STRATA_DCUT=0` disables it) and greedy decode fuses verification acceptance with the next block
-proposal in a single device sync (`STRATA_SINGLE_SYNC=0` disables it), keeping exact greedy token parity with drafting off.
+proposal in a single device sync on CUDA (`STRATA_SINGLE_SYNC=0` disables it; opt-in on Metal with `STRATA_SINGLE_SYNC=1`), keeping exact greedy token parity with drafting off.
 
 ## Install
 
