@@ -19,6 +19,8 @@
 #include "strata/spec/draft_policy.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 namespace strata::poly {
 
@@ -102,6 +104,90 @@ public:
         return true;
     }
 
+    /// AngelSpec D-cut: given an at-once block drafter's n draft probabilities p[0..n-1] (computed in `ask_ms` ms, or
+    /// 0 when fused into the prior verify pass), choose the verification depth k in [0, n] maximizing expected
+    /// tokens / ms using online per-position confidence calibration and measured verify latencies.
+    int choose_block(const float* p, int n, double ask_ms) {
+        n = std::clamp(n, 0, kMaxD);
+        round_ask_ms_ += ask_ms;
+        if (ask_ms > 0.0) {
+            ask_ms_ = fresh(asked_at_) ? ask_ms_ + 0.1 * (std::min(ask_ms, 2.0 * ask_ms_) - ask_ms_) : ask_ms;
+            asked_at_ = round_;
+        }
+        asked_ = n;
+        for (int i = 0; i < n; ++i) last_p_[i] = p[i];
+        last_n_ = n;
+        if (n <= 0) return 0;
+
+        // Estimate marginal verify cost per extra token from fresh measured latencies (unclamped below 0.2, floor 0.01)
+        const double step = estimate_step_ms(n + 1);
+        const double ask_base = (ask_ms > 0.0 && fresh(asked_at_)) ? ask_ms_ : 0.0;
+        auto cost_for = [&](int t) -> double {
+            if (t <= 1) return ask_base + one_;
+            if (knows(t)) return ask_base + ms_[t];
+            // Interpolate if bracketed by two fresh measurements, else extrapolate with measured marginal slope
+            int lo = -1, hi = -1;
+            for (int j = t - 1; j >= 1; --j)
+                if (j == 1 || knows(j)) {
+                    lo = j;
+                    break;
+                }
+            for (int j = t + 1; j <= spec::DraftPolicy::kMaxT; ++j)
+                if (knows(j)) {
+                    hi = j;
+                    break;
+                }
+            if (lo >= 1 && hi > lo) {
+                const double vlo = lo == 1 ? one_ : ms_[lo];
+                const double vhi = ms_[hi];
+                return ask_base + vlo + (vhi - vlo) * double(t - lo) / double(hi - lo);
+            }
+            if (lo >= 1) {
+                const double vlo = lo == 1 ? one_ : ms_[lo];
+                return ask_base + vlo + step * double(t - lo);
+            }
+            return ask_base + one_ + step * double(t - 1);
+        };
+
+        int best_k = 0;
+        double best_rate = 1.0 / std::max(1e-6, cost_for(1));
+        double joint = 1.0;
+        double exp_tok = 1.0;
+        for (int k = 1; k <= n; ++k) {
+            const double pk = std::clamp(double(p[k - 1]) * cal(k - 1), 0.0, 0.995);
+            joint *= pk;
+            exp_tok += joint;
+            const double rate = exp_tok / std::max(1e-6, cost_for(1 + k));
+            if (rate > best_rate) {
+                best_rate = rate;
+                best_k = k;
+            }
+        }
+        // Periodic exploration so stale/unmeasured window lengths get refreshed when machine load or context changes
+        if (best_k < n && !knows(best_k + 2) && (round_ % 24 == 0)) ++best_k;
+        else if (best_k > 1 && !knows(best_k) && (round_ % 32 == 0)) --best_k;
+        return best_k;
+    }
+
+    /// Update online per-position acceptance calibration after verifying `sent` draft tokens and accepting `right`.
+    void observe_block(int sent, int right) {
+        const int tested = std::min({sent, last_n_, right + 1});
+        for (int i = 0; i < tested; ++i) {
+            const double q = std::clamp(double(last_p_[i]), 0.01, 0.999);
+            const double y = i < right ? 1.0 : 0.0;
+            pred_sum_[i] = pred_sum_[i] * 0.95 + q;
+            acc_sum_[i] = acc_sum_[i] * 0.95 + y;
+        }
+    }
+
+    static bool dcut_enabled() {
+        static const bool on = [] {
+            const char* v = std::getenv("STRATA_DCUT");
+            return !v || v[0] != '0';
+        }();
+        return on;
+    }
+
     /// The round is over: a window of t tokens wrote `wrote` of them in `ms`.  Returns the time as it counts,
     /// which is the policy's too: none for a round that recorded launches, which took many rounds' time.
     double end(int t, int wrote, double ms, bool recorded) {
@@ -126,8 +212,23 @@ public:
     }
 
 private:
+    static constexpr int kMaxD = spec::DraftPolicy::kMaxT;
     bool fresh(long long at) const { return at && round_ - at <= kFresh; }
-    bool knows(int t) const { return fresh(at_[t]); }
+    bool knows(int t) const { return t >= 1 && t <= spec::DraftPolicy::kMaxT && fresh(at_[t]); }
+    double cal(int i) const { return std::clamp((acc_sum_[i] + 3.0) / (pred_sum_[i] + 3.0), 0.35, 1.35); }
+    double estimate_step_ms(int max_t) const {
+        int hi = -1;
+        for (int t = std::min(max_t, spec::DraftPolicy::kMaxT); t >= 2; --t)
+            if (knows(t)) {
+                hi = t;
+                break;
+            }
+        if (hi >= 2 && one_ > 0.0) {
+            const double slope = (ms_[hi] - one_) / double(hi - 1);
+            return std::clamp(slope, 0.01 * one_, 0.95 * one_);
+        }
+        return 0.08 * one_;   // optimistic prior for at-once block drafters so full block is measured immediately
+    }
     // what a round with a window of t tokens takes: as measured, or a token more than the next shorter one
     double round_ms(int t) const { return t <= 1 ? one_ : knows(t) ? ms_[t] : round_ms(t - 1) + kUnmeasured * one_; }
 
@@ -137,6 +238,11 @@ private:
     double ask_ms_ = 0.0, prev_ask_ms_ = 0.0;        // what one guess (or block) takes
     long long asked_at_ = 0, prev_asked_at_ = 0;
     bool measured_ = false;                          // some round's time is known: asking can be weighed against it
+    // online per-position calibration for AngelSpec D-cut
+    double pred_sum_[kMaxD] = {};
+    double acc_sum_[kMaxD] = {};
+    float last_p_[kMaxD] = {};
+    int last_n_ = 0;
     // of the round
     bool blocks_ = false;
     bool at_once_ = false;

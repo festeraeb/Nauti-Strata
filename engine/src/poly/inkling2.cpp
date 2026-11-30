@@ -1044,6 +1044,44 @@ void Inkling2::ds_load2() {
             ck(cudaStreamSynchronize(cs(st_)), "the drafter's screen");
         }
     }
+    ds_load_single_sync();
+}
+
+void Inkling2::ds_load_single_sync() {
+    const char* env = std::getenv("STRATA_SINGLE_SYNC");
+    if (env && env[0] == '0') return;
+    if (next_ || !tok_embd_ || tok_row_ == 0) return;
+    const bool type_ok = tok_type_ == kTypeF32 || tok_type_ == kTypeF16 || tok_type_ == kTypeBF16 ||
+                         tok_type_ == 8u || tok_type_ == 12u || tok_type_ == 13u;
+    if (!type_ok) return;
+    const size_t bytes = (size_t) n_unpadded_ * tok_row_;
+#if !defined(STRATA_GPU_METAL)
+    const int64_t need_mib = (int64_t) ((bytes + (1ULL << 20) - 1) >> 20);
+    const int64_t avail_mib = vram_free_mib() - std::max<int64_t>(0, opt_.vram_reserve_mib);
+    if (!every_expert_fits() || avail_mib < need_mib + 1536) return;
+#endif
+    void* d = dmalloc(bytes, "single-sync token embeddings");
+    ck(cudaMemcpy(d, tok_embd_, bytes, cudaMemcpyHostToDevice), "single-sync token embeddings");
+    ds_tok_embd_ = Dev{d, tok_type_, n_embd_, n_unpadded_};
+    ds_win_tok_ = (int32_t*) dmalloc((size_t) kDsRows * sizeof(int32_t), "single-sync window tokens");
+    h_ds_win_tok_ = (int32_t*) hmalloc((size_t) kDsRows * sizeof(int32_t), "single-sync window tokens");
+}
+
+int Inkling2::draft_block_cap() const {
+#if defined(STRATA_GPU_METAL)
+    int cap = ds2_ ? ds_block_ : std::min(ds_block_, 4);
+#else
+    int cap = ds_block_;
+#endif
+    if (const char* ev = std::getenv("STRATA_DS_CAP"); ev && *ev) {
+        const int v = std::atoi(ev);
+        if (v >= 2 && v <= ds_block_) cap = v;
+    }
+    return cap;
+}
+
+bool Inkling2::can_fuse_draft() const {
+    return has_draft() && ds_tok_embd_.p != nullptr && (!ds2_ || ds2_mask_ready_) && !next_ && !prompt_scratch_;
 }
 
 // The drafter's weights and caches to VRAM, once (before the expert cache takes the rest).
@@ -1226,6 +1264,7 @@ void Inkling2::ds_load() {
         ds_screen_order(ds_fold_b_, n, ds_fold_bp_, st_);
         ck(cudaStreamSynchronize(cs(st_)), "the drafter's screen");
     }
+    ds_load_single_sync();
 }
 
 // The fold of the Markov head's output into the output matrix, made as the drafter loads: fold[v] = output[v] x
@@ -1342,13 +1381,15 @@ void Inkling2::ds_commit2(int n) {
 // ds_block() for DFlash2: the anchor's normed embedding and nb - 1 mask rows through the layers, each side of the
 // attention and of the MLP with its convolution (the dynamic part from the layer's normed input, once for both sides),
 // then the target's output matrix on the mask rows, their 16 best candidates and the selector's walk over them.
-void Inkling2::ds_block2(int nb) {
+void Inkling2::ds_block2(int nb, bool from_gpu) {
     const size_t E = (size_t) n_embd_, V = (size_t) n_vocab_;
     const int nd = nb - 1;
     const int dyn_row = 2 * ds2_taps_ * (n_embd_ / ds2_group_);
-    ck(cudaMemcpyAsync(ds_at_, h_ds_at_, (2 * kDsRows + 1) * sizeof(long long), cudaMemcpyHostToDevice, cs(st_)),
-       "the drafter");
-    ck(cudaMemcpyAsync(ds_y_, h_ds_row_, E * 4, cudaMemcpyHostToDevice, cs(st_)), "the drafter");
+    if (!from_gpu) {
+        ck(cudaMemcpyAsync(ds_at_, h_ds_at_, (2 * kDsRows + 1) * sizeof(long long), cudaMemcpyHostToDevice, cs(st_)),
+           "the drafter");
+        ck(cudaMemcpyAsync(ds_y_, h_ds_row_, E * 4, cudaMemcpyHostToDevice, cs(st_)), "the drafter");
+    }
     rms_norm(ds_y_, fp(tok_norm_), ds_x_, n_embd_, 1, rms_eps_, st_);
     const DsPos p{ds_at_, 0};
     ds2_block_in(ds_x_, ds_mask_, n_embd_, nb, st_);
@@ -1481,15 +1522,7 @@ void Inkling2::ds_block2(int nb) {
 // block's 123 kernels spanned 1.55 ms of an RTX 5090's time, 1.33 ms of it busy.
 void Inkling2::guess_block(int32_t token) {
     block_n_ = 0;
-#if defined(STRATA_GPU_METAL)
-    int cap = ds2_ ? ds_block_ : std::min(ds_block_, 4);
-#else
-    int cap = ds_block_;
-#endif
-    if (const char* ev = std::getenv("STRATA_DS_CAP"); ev && *ev) {
-        const int v = std::atoi(ev);
-        if (v >= 2 && v <= ds_block_) cap = v;
-    }
+    const int cap = draft_block_cap();
     const int nb = (int) std::min<int64_t>({(int64_t) cap, (int64_t) opt_.window, opt_.max_context - pos_});
     if (!has_draft() || nb < 2 || pos_ < 1) return;
     if (ds2_ && !ds2_mask_ready_) {   // DFlash2's mask row: the mask token's embedding, normed as an input's is
@@ -1532,19 +1565,59 @@ void Inkling2::guess_block(int32_t token) {
     block_n_ = nb - 1;
 }
 
+bool Inkling2::fuse_draft_after_window(const int32_t* w, int t) {
+    if (!can_fuse_draft() || t < 1 || t > kDsRows || pos_ + t < 1) return false;
+    const int cap = draft_block_cap();
+    const int nb = (int) std::min<int64_t>({(int64_t) cap, (int64_t) opt_.window, opt_.max_context - (pos_ + t)});
+    if (nb < 2) return false;
+    std::memcpy(h_ds_win_tok_, w, (size_t) t * sizeof(int32_t));
+    ck(cudaMemcpyAsync(ds_win_tok_, h_ds_win_tok_, (size_t) t * sizeof(int32_t), cudaMemcpyHostToDevice, cs(st_)),
+       "single-sync window tokens");
+    ds_accept_embed(d_picks_, ds_win_tok_, t, pos_, kDsRows, ds_at_, ds_tok_embd_.p, ds_tok_embd_.type, n_embd_,
+                    n_unpadded_, ds_y_, st_);
+    if (opt_.graphs && !prompt_scratch_ && (ds_fused_graph_[nb] || (rec_off_ == 0 && !rec_short_))) {
+        void*& g = ds_fused_graph_[nb];
+        if (!g) {
+            cudaGraph_t graph = nullptr;
+            ck(cudaStreamBeginCapture(cs(st_), cudaStreamCaptureModeThreadLocal), "cudaStreamBeginCapture");
+            try {
+                ds_block(nb, true);
+            } catch (...) {
+                if (cudaStreamEndCapture(cs(st_), &graph) == cudaSuccess && graph) cudaGraphDestroy(graph);
+                cudaGetLastError();
+                throw;
+            }
+            ck(cudaStreamEndCapture(cs(st_), &graph), "cudaStreamEndCapture");
+            void* exec = instantiate(graph);
+            cudaGraphDestroy(graph);
+            if (exec) graphs_.push_back(exec);
+            g = exec;
+            recorded_ = true;
+        }
+        if (g) ck(cudaGraphLaunch((cudaGraphExec_t) g, cs(st_)), "the drafter");
+        else ds_block(nb, true);
+    } else {
+        ds_block(nb, true);
+    }
+    block_n_ = nb - 1;
+    return true;
+}
+
 // guess_block()'s launches for a block of nb rows: the anchor's normed embedding and nb - 1 mask rows through the
 // layers, then the Markov head on the mask rows' final rows, a guess at a time from the one before.  The weights read
 // are the drafter's, and the output matrix and the fold, once for the guesses (or their 2-bit copies, ds_screen()).
-void Inkling2::ds_block(int nb) {
+void Inkling2::ds_block(int nb, bool from_gpu) {
     if (ds2_) {
-        ds_block2(nb);
+        ds_block2(nb, from_gpu);
         return;
     }
     const size_t E = (size_t) n_embd_, V = (size_t) n_vocab_, R = (size_t) ds_rank_;
     const int nd = nb - 1;
-    ck(cudaMemcpyAsync(ds_at_, h_ds_at_, (2 * kDsRows + 1) * sizeof(long long), cudaMemcpyHostToDevice, cs(st_)),
-       "the drafter");
-    ck(cudaMemcpyAsync(ds_y_, h_ds_row_, E * 4, cudaMemcpyHostToDevice, cs(st_)), "the drafter");
+    if (!from_gpu) {
+        ck(cudaMemcpyAsync(ds_at_, h_ds_at_, (2 * kDsRows + 1) * sizeof(long long), cudaMemcpyHostToDevice, cs(st_)),
+           "the drafter");
+        ck(cudaMemcpyAsync(ds_y_, h_ds_row_, E * 4, cudaMemcpyHostToDevice, cs(st_)), "the drafter");
+    }
     rms_norm(ds_y_, fp(tok_norm_), ds_x_, n_embd_, 1, rms_eps_, st_);
     const DsPos p{ds_at_, 0};
     ds_block_in(ds_x_, ds_mask_, n_embd_, nb, p, ds_at_ + 2 * kDsRows, ds_state_, ds_rank_, ds_prev_, ds_ring_,

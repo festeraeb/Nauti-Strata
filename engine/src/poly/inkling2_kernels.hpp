@@ -464,6 +464,12 @@ void ds2_screen_topk(const float* approx, int64_t n_pad, int64_t n_tok, int rows
 void ds2_select(const int32_t* idx, const float* val, const float* gate, int rank, const uint16_t* prev_cb,
                 const uint16_t* succ_cb, int steps, const long long* anchor, float cap, int n_tok, Likeliest* out,
                 void* stream);
+/// Single-sync verify+draft bridge: compares greedy picks[0..t-2] against win_tok[1..t-1] on GPU, writes next_pos + j
+/// into ds_at[2*j] and anchor = picks[right].token into ds_at[2*max_rows], and dequantizes row `anchor` of tok_embd
+/// (F32/F16/BF16/Q8_0/Q4_K/Q5_K) directly into out_y[0..n_embd-1].
+void ds_accept_embed(const Likeliest* picks, const int32_t* win_tok, int t, int64_t pos0, int max_rows,
+                     long long* ds_at, const void* tok_embd, uint32_t tok_type, int n_embd, int n_vocab,
+                     float* out_y, void* stream);
 /// A draft's pick from its scores cap tanh((base + fy + fb) / cap) over the first n_keep tokens: the lowest id of the
 /// largest and its softmax probability into out, the id into prev too.  scratch: ds_pick_floats() floats.
 void ds_pick(const float* base, const float* fy, const float* fb, int n_keep, float cap, float* scratch, Likeliest* out,

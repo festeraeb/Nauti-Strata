@@ -9860,6 +9860,8 @@ unsigned Engine::snap_tokens(int t) const {
 // window (snap_, snap_tokens()), and keep() puts back the one after the last token that was right.
 void Engine::window(const int32_t* tokens, int t) {
     const bool picks = !next_ && std::exchange(eval_picks_, false) && d_picks_;
+    const bool want_fuse = !next_ && std::exchange(fuse_draft_, false);
+    fused_draft_ready_ = false;
     if (t < 1 || t > opt_.window) {
         for (Engine* e = next_.get(); e; e = e->next_.get()) e->eval_picks_ = false;
         throw std::logic_error("a window takes 1 to max_window() tokens");
@@ -9914,6 +9916,7 @@ void Engine::window(const int32_t* tokens, int t) {
         likeliest_rows(wlogits_, n_vocab_, t, d_picks_, st_);
         ck(cudaMemcpyAsync(h_picks_, d_picks_, (size_t) t * sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)),
            "logits");
+        if (want_fuse) fused_draft_ready_ = fuse_draft_after_window(tokens, t);
     } else {
         ck(cudaMemcpyAsync(h_wlogits_, wlogits_, (size_t) t * n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
            "logits");

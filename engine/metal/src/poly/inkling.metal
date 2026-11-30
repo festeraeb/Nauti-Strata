@@ -2813,3 +2813,69 @@ kernel void ds2_select(constant Args& a [[buffer(0)]], uint tid [[thread_index_i
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
+
+// Single-sync verify+draft bridge on Metal.
+// p[0] picks (int token, float prob pairs), p[1] win_tok, p[2] ds_at, p[3] tok_embd, p[4] out_y;
+// n[0] t, n[1] max_rows, n[2] tok_type, n[3] n_embd, n[4] n_vocab; pos = pos0.  Grid: {1,1,1}, threads 256.
+kernel void ds_accept_embed(constant Args& a [[buffer(0)]], uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup int s_anchor;
+    const int t = a.n[0], max_rows = a.n[1], tok_type = a.n[2], n_embd = a.n[3], n_vocab = a.n[4];
+    if (tid == 0) {
+        device const int* picks_i = P<int>(a, 0);
+        device const int* win_tok = P<int>(a, 1);
+        int right = 0;
+        while (right < t - 1 && picks_i[2 * right] == win_tok[right + 1]) ++right;
+        int anchor = picks_i[2 * right];
+        if (anchor < 0 || anchor >= n_vocab) anchor = 0;
+        const long next_pos = a.pos + long(right) + 1L;
+        device long* ds_at = P<long>(a, 2);
+        for (int j = 0; j < max_rows; ++j) ds_at[2 * j] = next_pos + j;
+        ds_at[2 * max_rows] = long(anchor);
+        s_anchor = anchor;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const ulong anchor = ulong(s_anchor);
+    device float* out_y = P<float>(a, 4);
+    if (tok_type == 0) {
+        device const float* row = P<float>(a, 3) + anchor * ulong(n_embd);
+        for (int i = int(tid); i < n_embd; i += 256) out_y[i] = row[i];
+    } else if (tok_type == 1) {
+        device const half* row = P<half>(a, 3) + anchor * ulong(n_embd);
+        for (int i = int(tid); i < n_embd; i += 256) out_y[i] = float(row[i]);
+    } else if (tok_type == 30) {
+        device const ushort* row = P<ushort>(a, 3) + anchor * ulong(n_embd);
+        for (int i = int(tid); i < n_embd; i += 256) out_y[i] = as_type<float>(uint(row[i]) << 16);
+    } else if (tok_type == 8) {
+        device const uchar* row = P<uchar>(a, 3) + anchor * ulong(n_embd / 32) * 34ul;
+        for (int i = int(tid); i < n_embd; i += 256) {
+            device const uchar* blk = row + ulong(i >> 5) * 34ul;
+            out_y[i] = float(*reinterpret_cast<device const half*>(blk)) * float(as_type<char>(blk[2 + (i & 31)]));
+        }
+    } else if (tok_type == 12) {
+        device const uchar* row = P<uchar>(a, 3) + anchor * ulong(n_embd / 256) * 144ul;
+        for (int i = int(tid); i < n_embd; i += 256) {
+            const int blk_idx = i >> 8, rem = i & 255, sb = rem >> 5, l = rem & 31;
+            device const uchar* blk = row + ulong(blk_idx) * 144ul;
+            const float d = float(*reinterpret_cast<device const half*>(blk));
+            const float dmin = float(*reinterpret_cast<device const half*>(blk + 2));
+            const uchar2 sc = scr_k4_sc((sb / 2) * 2, sb & 1, blk + 4);
+            device const uchar* qs = blk + 16 + 32 * (sb / 2);
+            const int qv = (sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F);
+            out_y[i] = d * float(sc.x) * float(qv) - dmin * float(sc.y);
+        }
+    } else if (tok_type == 13) {
+        device const uchar* row = P<uchar>(a, 3) + anchor * ulong(n_embd / 256) * 176ul;
+        for (int i = int(tid); i < n_embd; i += 256) {
+            const int blk_idx = i >> 8, rem = i & 255, sb = rem >> 5, l = rem & 31;
+            device const uchar* blk = row + ulong(blk_idx) * 176ul;
+            const float d = float(*reinterpret_cast<device const half*>(blk));
+            const float dmin = float(*reinterpret_cast<device const half*>(blk + 2));
+            const uchar2 sc = scr_k4_sc((sb / 2) * 2, sb & 1, blk + 4);
+            device const uchar* qh = blk + 16;
+            device const uchar* qs = blk + 48 + 32 * (sb / 2);
+            const uchar ul = uchar(1u << sb);
+            const int qv = ((sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F)) + ((qh[l] & ul) ? 16 : 0);
+            out_y[i] = d * float(sc.x) * float(qv) - dmin * float(sc.y);
+        }
+    }
+}

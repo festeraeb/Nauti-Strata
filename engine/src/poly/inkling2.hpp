@@ -28,6 +28,8 @@ public:
     // pictures (inkling2_pictures.cpp): a picture's rows go in a call of their own, and skip the token norm
     bool sees() const override { return true; }
     int64_t whole(int64_t at, int64_t m) const override;
+    bool can_fuse_draft() const override;
+    int draft_block_cap() const override;
 
 protected:
     void load_geometry() override;
@@ -158,6 +160,7 @@ private:
     bool control_ffn_row(const float* msg, const Ctrl& c, const Block& B, int row);
     void guess_block(int32_t token) override;
     bool own_blocks() const override { return has_draft(); }
+    bool fuse_draft_after_window(const int32_t* w, int t) override;
     // only where moe_card() and layer_tail() are recorded together (whole_rec_), and not with the doorbell, whose
     // experts' sum comes in after the card's
     bool moe_sum_later(int n) const override { return n >= 1 && n <= kConvFew && whole_rec_ && !bell_; }
@@ -198,12 +201,13 @@ private:
     Dev msg_query(int il);
     void ds_open();
     void ds_load();
+    void ds_load_single_sync();
     void ds_commit(int n);
     void ds_fold();
-    void ds_block(int nb);
+    void ds_block(int nb, bool from_gpu = false);
     void ds_load2();
     void ds_commit2(int n);
-    void ds_block2(int nb);
+    void ds_block2(int nb, bool from_gpu = false);
     DsScreen ds_screen() const;
     template <class F> void window_runs(int64_t pos, F&& f) const;
 
@@ -300,6 +304,9 @@ private:
     // card, so that a block's launches are recorded once for its length (ds_graph_)
     long long *ds_at_ = nullptr, *h_ds_at_ = nullptr;
     void* ds_graph_[kDsRows + 1] = {};
+    void* ds_fused_graph_[kDsRows + 1] = {};
+    Dev ds_tok_embd_;                      ///< optional device copy of token_embd for single-sync verify+draft
+    int32_t *ds_win_tok_ = nullptr, *h_ds_win_tok_ = nullptr;
     int32_t* ds_prev_ = nullptr;
     Likeliest* ds_pick_ = nullptr;
     float *ds_tap_ = nullptr, *ds_mix_ = nullptr, *ds_k_ = nullptr, *ds_v_ = nullptr, *ds_x_ = nullptr,

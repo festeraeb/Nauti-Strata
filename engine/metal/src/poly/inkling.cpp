@@ -1020,6 +1020,16 @@ void ds2_select(const int32_t* idx, const float* val, const float* gate, int ran
     run("ds2_select", a, stream, {1, 1, 1}, 512);
 }
 
+void ds_accept_embed(const Likeliest* picks, const int32_t* win_tok, int t, int64_t pos0, int max_rows,
+                     long long* ds_at, const void* tok_embd, uint32_t tok_type, int n_embd, int n_vocab,
+                     float* out_y, void* stream) {
+    Args a;
+    a.p[0] = picks, a.p[1] = win_tok, a.p[2] = ds_at, a.p[3] = tok_embd, a.p[4] = out_y;
+    a.n[0] = t, a.n[1] = max_rows, a.n[2] = (int) tok_type, a.n[3] = n_embd, a.n[4] = n_vocab;
+    a.pos = pos0;
+    run("ds_accept_embed", a, stream, {1, 1, 1}, 256);
+}
+
 void ds_markov_in(const float* state, const uint16_t* w1, const int32_t* prev, float* in, int rank, void* stream) {
     Args a;
     a.p[0] = state, a.p[1] = w1, a.p[2] = prev, a.p[3] = in;
@@ -1091,7 +1101,7 @@ void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* s
         std::string err;
         for (const char* k : {"ds_scr_base", "ds_scr_base_3", "ds_scr_base_7", "ds_scr_step", "ds_scr_final", "ds_part",
                               "ds_join", "ds_rope", "ds_elem", "ds_mix", "ds_scr_order", "ds2_cat", "ds2_conv",
-                              "ds2_topk_part", "ds2_topk_merge", "ds2_screen_final", "ds2_select"})
+                              "ds2_topk_part", "ds2_topk_merge", "ds2_screen_final", "ds2_select", "ds_accept_embed"})
             gpu::metal::pipeline("poly_inkling", source().c_str(), k, err);
         return true;
     }();

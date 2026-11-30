@@ -559,7 +559,12 @@ struct Session {
             Sampler::greedy(s) && !follow && !reads_logits && (!engine.drafts() || engine.guesses_at_once());
         if (max_new > 0) {
             int32_t w[strata::spec::DraftPolicy::kMaxT], d[strata::spec::DraftPolicy::kMaxT];
+            float dp[strata::spec::DraftPolicy::kMaxT];
             const int block_window = engine.guesses_at_once() ? most : kBlockWindow;
+            const bool use_dcut = engine.guesses_at_once() && Guesses::dcut_enabled();
+            bool prefetched_draft = false;
+            int32_t prefetched_anchor = -1;
+            int64_t prefetched_pos = -1;
             int32_t t = pick(engine.logits());   // picked, and not shown yet
             while (show(t)) {
                 // t goes into the model now, and with it guesses at what follows when there are any that pay
@@ -579,18 +584,54 @@ struct Session {
                 const auto count = [&](int in, int n) {
                     return guesses.end(in, n, ms_since(round), engine.took_record());
                 };
+                const bool have_prefetched =
+                    prefetched_draft && prefetched_anchor == t && prefetched_pos == engine.pos() && engine.fused_draft_ready();
+                prefetched_draft = false;
                 strata::spec::DraftPolicy::Pick use = policy.choose(1, k, match);
+                int dcut_sent = 0;
                 if (ask) {
+                    const int max_d = std::min(most, block_window) - 1;
                     int n_d = 0;
-                    for (int32_t from = t; n_d < std::min(most, block_window) - 1 && guesses.wants(n_d); from = d[n_d++]) {
-                        float p = 0.f;
-                        const Clock::time_point asked_at = Clock::now();
-                        d[n_d] = engine.draft(from, n_d, &p);
-                        if (!guesses.takes(n_d, p, ms_since(asked_at))) break;
+                    if (use_dcut && max_d > 0) {
+                        double ask_ms = 0.0;
+                        int avail = 0;
+                        if (have_prefetched) {
+                            avail = std::min(max_d, engine.block_drafts());
+                            for (int i = 0; i < avail; ++i) {
+                                d[i] = engine.block_token(i);
+                                dp[i] = engine.block_prob(i);
+                            }
+                        } else {
+                            const Clock::time_point asked_at = Clock::now();
+                            d[0] = engine.draft(t, 0, &dp[0]);
+                            ask_ms = ms_since(asked_at);
+                            avail = std::min(max_d, engine.block_drafts());
+                            for (int i = 1; i < avail; ++i) {
+                                d[i] = engine.block_token(i);
+                                dp[i] = engine.block_prob(i);
+                            }
+                        }
+                        n_d = guesses.choose_block(dp, avail, ask_ms);
+                        dcut_sent = n_d;
+                    } else if (have_prefetched) {
+                        const int avail = std::min(max_d, engine.block_drafts());
+                        for (int i = 0; i < avail && guesses.wants(n_d); ++i) {
+                            d[n_d] = engine.block_token(i);
+                            if (!guesses.takes(n_d, engine.block_prob(i), 0.0)) break;
+                            ++n_d;
+                        }
+                    } else {
+                        for (int32_t from = t; n_d < max_d && guesses.wants(n_d); from = d[n_d++]) {
+                            float p = 0.f;
+                            const Clock::time_point asked_at = Clock::now();
+                            d[n_d] = engine.draft(from, n_d, &p);
+                            if (!guesses.takes(n_d, p, ms_since(asked_at))) break;
+                        }
                     }
                     use = policy.choose(1 + n_d, k, match);
                 }
                 if (use.t == 1) {
+                    engine.clear_fused_draft();
                     if (card_picks) engine.eval_picks();
                     engine.eval(&t, 1, true);
                     kept.read(&t, 1);
@@ -600,7 +641,13 @@ struct Session {
                 }
                 w[0] = t;
                 if (!use.lookup) std::copy(d, d + use.t - 1, w + 1);
-                if (card_picks) engine.eval_picks();
+                if (card_picks) {
+                    engine.eval_picks();
+                    if (engine.can_fuse_draft() && !use.lookup &&
+                        engine.pos() + use.t + engine.draft_block_cap() <= engine.max_context() &&
+                        r.produced + use.t < max_new)
+                        engine.fuse_draft_next();
+                }
                 engine.window(w, use.t);
                 // logits_of(i) is what follows w[i].  A guess that is what was picked has been through the model
                 // already; the token an answer ends with is shown and never fed, as without guesses.
@@ -613,8 +660,14 @@ struct Session {
                 kept.read(w, right + 1);
                 r.guessed += use.t - 1;
                 r.guessed_right += right + (more ? 0 : 1);
+                if (use_dcut && !use.lookup && dcut_sent > 0) guesses.observe_block(use.t - 1, right);
                 policy.observe(use.lookup, use.t, right, match, count(use.t, right + 1));
                 if (!more) break;
+                if (engine.fused_draft_ready()) {
+                    prefetched_draft = true;
+                    prefetched_anchor = t;
+                    prefetched_pos = engine.pos();
+                }
             }
         }
         r.decode_ms = ms_since(t0);

@@ -6043,6 +6043,80 @@ void ds2_select(const int32_t* idx, const float* val, const float* gate, int ran
     launched("ds2_select");
 }
 
+namespace {
+__global__ void __launch_bounds__(256) ds_accept_embed_kernel(const Likeliest* __restrict__ picks,
+                                                              const int32_t* __restrict__ win_tok, int t,
+                                                              long long pos0, int max_rows, long long* __restrict__ ds_at,
+                                                              const uint8_t* __restrict__ tok_embd, uint32_t tok_type,
+                                                              int n_embd, int n_vocab, float* __restrict__ out_y) {
+    __shared__ int s_anchor;
+    const int tid = threadIdx.x;
+    if (tid == 0) {
+        int right = 0;
+        while (right < t - 1 && picks[right].token == win_tok[right + 1]) ++right;
+        int anchor = picks[right].token;
+        if (anchor < 0 || anchor >= n_vocab) anchor = 0;
+        const long long next_pos = pos0 + (long long) right + 1LL;
+        for (int j = 0; j < max_rows; ++j) ds_at[2 * j] = next_pos + j;
+        ds_at[2 * max_rows] = (long long) anchor;
+        s_anchor = anchor;
+    }
+    __syncthreads();
+    const int64_t anchor = (int64_t) s_anchor;
+    if (tok_type == 0u) {   // F32
+        const float* row = reinterpret_cast<const float*>(tok_embd) + anchor * n_embd;
+        for (int i = tid; i < n_embd; i += 256) out_y[i] = row[i];
+    } else if (tok_type == 1u) {   // F16
+        const __half* row = reinterpret_cast<const __half*>(tok_embd) + anchor * n_embd;
+        for (int i = tid; i < n_embd; i += 256) out_y[i] = __half2float(row[i]);
+    } else if (tok_type == 30u) {   // BF16
+        const uint16_t* row = reinterpret_cast<const uint16_t*>(tok_embd) + anchor * n_embd;
+        for (int i = tid; i < n_embd; i += 256) out_y[i] = d2_bf16(row[i]);
+    } else if (tok_type == 8u) {   // Q8_0
+        const uint8_t* row = tok_embd + anchor * (size_t) (n_embd / 32) * 34u;
+        for (int i = tid; i < n_embd; i += 256) {
+            const uint8_t* blk = row + (size_t) (i >> 5) * 34u;
+            out_y[i] = __half2float(*reinterpret_cast<const __half*>(blk)) * (float) (int8_t) blk[2 + (i & 31)];
+        }
+    } else if (tok_type == 12u) {   // Q4_K
+        const uint8_t* row = tok_embd + anchor * (size_t) (n_embd / 256) * 144u;
+        for (int i = tid; i < n_embd; i += 256) {
+            const int blk_idx = i >> 8, rem = i & 255, sb = rem >> 5, l = rem & 31;
+            const uint8_t* blk = row + (size_t) blk_idx * 144u;
+            const float d = __half2float(*reinterpret_cast<const __half*>(blk));
+            const float dmin = __half2float(*reinterpret_cast<const __half*>(blk + 2));
+            uint8_t s0, m0;
+            scr_k4_sc(sb, blk + 4, s0, m0);
+            const uint8_t* qs = blk + 16 + 32 * (sb >> 1);
+            const int qv = (sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F);
+            out_y[i] = d * (float) s0 * (float) qv - dmin * (float) m0;
+        }
+    } else if (tok_type == 13u) {   // Q5_K
+        const uint8_t* row = tok_embd + anchor * (size_t) (n_embd / 256) * 176u;
+        for (int i = tid; i < n_embd; i += 256) {
+            const int blk_idx = i >> 8, rem = i & 255, sb = rem >> 5, l = rem & 31;
+            const uint8_t* blk = row + (size_t) blk_idx * 176u;
+            const float d = __half2float(*reinterpret_cast<const __half*>(blk));
+            const float dmin = __half2float(*reinterpret_cast<const __half*>(blk + 2));
+            uint8_t s0, m0;
+            scr_k4_sc(sb, blk + 4, s0, m0);
+            const uint8_t* qh = blk + 16;
+            const uint8_t* qs = blk + 48 + 32 * (sb >> 1);
+            const int qv = ((sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F)) + ((qh[l] & (1u << sb)) ? 16 : 0);
+            out_y[i] = d * (float) s0 * (float) qv - dmin * (float) m0;
+        }
+    }
+}
+}  // namespace
+
+void ds_accept_embed(const Likeliest* picks, const int32_t* win_tok, int t, int64_t pos0, int max_rows,
+                     long long* ds_at, const void* tok_embd, uint32_t tok_type, int n_embd, int n_vocab,
+                     float* out_y, void* stream) {
+    ds_accept_embed_kernel<<<1, 256, 0, cs(stream)>>>(picks, win_tok, t, (long long) pos0, max_rows, ds_at,
+                                                      (const uint8_t*) tok_embd, tok_type, n_embd, n_vocab, out_y);
+    launched("ds_accept_embed");
+}
+
 void ds_mix(const DsMix& m, int n, int rows, float eps, void* stream) {
     if (rows <= 0) return;
     ds_mix_kernel<<<dim3(rows, 4), 256, (size_t) n * sizeof(float), cs(stream)>>>(m, n, rows, eps);

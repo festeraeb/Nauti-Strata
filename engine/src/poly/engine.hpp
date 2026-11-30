@@ -386,9 +386,18 @@ public:
     /// call, and the calls after it return them, whatever guess they are given.  It does so only while the card holds
     /// every expert: the block runs the whole model, and with experts on the CPU it cost more than its right guesses
     /// saved (Clover on an 8 GB laptop wrote 57.7 tokens/s after a 32K prompt with its guesses, 61.6 without).
-    bool drafts() const { return next_ ? next_->drafts() : draft_ || (block_guess_ && all_cached()); }
+    bool drafts() const { return next_ ? next_->drafts() : draft_ || (block_guess_ && (own_blocks() || all_cached())); }
     /// The guesses of a window come out of draft(token, 0, &p) together: asking for one more costs nothing.
     bool guesses_at_once() const { return next_ ? next_->guesses_at_once() : block_guess_; }
+    /// Ask the next greedy window() (with eval_picks()) to fuse GPU accept + draft block before its single sync.
+    void fuse_draft_next() { fuse_draft_ = true; }
+    virtual bool can_fuse_draft() const { return false; }
+    virtual int draft_block_cap() const { return opt_.window; }
+    bool fused_draft_ready() const { return fused_draft_ready_; }
+    void clear_fused_draft() { fused_draft_ready_ = false; }
+    int block_drafts() const { return block_n_; }
+    int32_t block_token(int i) const { return h_block_[i].token; }
+    float block_prob(int i) const { return h_block_[i].prob; }
     /// Test only: the calls read()'s layer-major path gave the draft block's rows (draft_rows()) on the card that has
     /// the block, since load.  Two or more in one read are back-to-back refills of its pinned input rows.
     int64_t read_draft_calls_for_test() const { return next_ ? next_->read_draft_calls_for_test() : read_draft_calls_; }
@@ -747,6 +756,12 @@ protected:
     virtual void guess_block(int32_t token);
     /// True: the family guesses blocks itself (guess_block()), with --window above 1.
     virtual bool own_blocks() const { return false; }
+    /// Single-sync verify+draft hook invoked inside greedy window() after likeliest_rows and before sync.
+    virtual bool fuse_draft_after_window(const int32_t* w, int t) {
+        (void) w;
+        (void) t;
+        return false;
+    }
     const Image* image_at(int64_t row) const;
     bool input(int32_t token, int64_t row, float* dst) const;
     void embed_rows(const int32_t* tokens, int64_t pos, int n, float* rows) const;
@@ -1124,6 +1139,8 @@ protected:
     bool block_pass_ = false;     ///< the call under way is that block: its tokens see each other, no state changes
     Likeliest* h_block_ = nullptr;   ///< the block's guesses and their probabilities, pinned
     int block_n_ = 0;                ///< how many it holds
+    bool fuse_draft_ = false;        ///< fuse GPU accept + draft block inside the next greedy window()
+    bool fused_draft_ready_ = false; ///< true when the last window() fused a draft block into h_block_
     Dev d_proj_, d_enorm_, d_hnorm_, d_head_;   ///< the draft block's input projection and norms, and its output norm
     const uint8_t* tok_embd_ = nullptr;   ///< the token table in the mapped file, tok_row_ bytes a token
     size_t tok_row_ = 0;
