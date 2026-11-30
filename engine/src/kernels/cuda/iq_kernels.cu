@@ -3613,12 +3613,58 @@ __device__ void dq_mxfp4(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     }
 }
 
+// NVFP4 to fp16, eight values at a time.  The doubled E2M1 values 0, 1, 2, 3, 4, 6, 8, 12 are halves whose low byte is
+// 0 (0x0000, 0x3C00, 0x4000, 0x4200, 0x4400, 0x4600, 0x4800, 0x4A00), so four codes' high bytes come from one
+// __byte_perm over the two words below, the sign (a code's bit 3) goes to bit 7 of its byte (not for code 8, whose
+// value is 0 and stays +0 as in kvalues_fp4), and one half2 product with the sub-block's scale gives the same halves
+// as cvt<__half>((float) kvalues_fp4[code] * scale): the float product is exact (at most 8 significant bits), so
+// both round it once.  p holds four codes in nibbles 0..3.
+__device__ __forceinline__ uint2 nvfp4_half4(uint32_t p) {
+    const uint32_t mag = __byte_perm(0x42403C00u, 0x4A484644u, p & 0x7777u);   // high bytes of the four magnitudes
+    const uint32_t sign = ((p & 0x8u) << 4) | ((p & 0x80u) << 8) | ((p & 0x800u) << 12) | ((p & 0x8000u) << 16);
+    const uint32_t nz = ((mag & 0x7C7C7C7Cu) + 0x7C7C7C7Cu) & 0x80808080u;       // bit 7 of the bytes that are not 0
+    const uint32_t v = mag | (sign & nz);
+    // halves {0, b0, 0, b1} and {0, b2, 0, b3} from the bytes b0..b3 of v (selector nibble 4 reads the zero word)
+    return make_uint2(__byte_perm(v, 0, 0x1404), __byte_perm(v, 0, 0x3424));
+}
+// the low nibbles of the four bytes of w, as nibbles 0..3
+__device__ __forceinline__ uint32_t nvfp4_pack4(uint32_t w) {
+    return (w & 0xFu) | ((w >> 4) & 0xF0u) | ((w >> 8) & 0xF00u) | ((w >> 12) & 0xF000u);
+}
+__device__ __forceinline__ uint32_t nvfp4_scale2(uint32_t bits, __half2 sc) {
+    __half2 h;
+    __builtin_memcpy(&h, &bits, 4);
+    h = __hmul2(h, sc);
+    uint32_t r;
+    __builtin_memcpy(&r, &h, 4);
+    return r;
+}
+// one sub-block's eight bytes w0 | w1 (codes j in the low nibble and j + 8 in the high): the 8 values j (hi 0) or
+// j + 8 (hi 1), j = 0..7, to dst[0..7]
+__device__ __forceinline__ void nvfp4_dq8(__half* dst, uint32_t w0, uint32_t w1, int hi, __half2 sc) {
+    if (hi) {
+        w0 >>= 4;
+        w1 >>= 4;
+    }
+    const uint2 a = nvfp4_half4(nvfp4_pack4(w0)), b = nvfp4_half4(nvfp4_pack4(w1));
+    const uint4 o = make_uint4(nvfp4_scale2(a.x, sc), nvfp4_scale2(a.y, sc), nvfp4_scale2(b.x, sc), nvfp4_scale2(b.y, sc));
+    if (((uintptr_t) dst & 15u) == 0u) *reinterpret_cast<uint4*>(dst) = o;
+    else __builtin_memcpy(dst, &o, 16);
+}
+
 // NVFP4: one "superblock" = 256 values = 4 blocks of 64; thread tid writes 8 values of block tid / 8.
 // Sub-block s (16 values) keeps its codes in qs[8 s .. 8 s + 7]: byte j = value j (low nibble) and j + 8 (high).
 template<typename dst_t>
 __device__ void dq_nvfp4(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_nvfp4* x = (const block_nvfp4*) vx + ibs * 4;
     const int b = tid / 8, part = tid % 8;
+    if constexpr (std::is_same_v<dst_t, __half>) {
+        const int s = part >> 1;   // the 8 values part * 8 .. part * 8 + 7 are one nibble half of sub-block s's bytes
+        const uint8_t* q = x[b].qs + s * 8;
+        nvfp4_dq8(yy + b * 64 + part * 8, (uint32_t) ld_i32_b2_or_b4(q, 0), (uint32_t) ld_i32_b2_or_b4(q, 1), part & 1,
+                  __half2half2(__float2half_rn(ue4m3_to_f32_half(x[b].d[s]))));
+        return;
+    }
     for (int j = 0; j < 8; ++j) {
         const int i = part * 8 + j, s = i / 16, k = i % 16;
         const uint8_t byte = x[b].qs[s * 8 + (k & 7)];
@@ -8491,13 +8537,11 @@ __global__ void __launch_bounds__(WG_THREADS) gemm_iq_f16_grouped_kernel(int ty,
             __half* o = sw + r * LDW + blk * 64;
 #pragma unroll
             for (int s = 0; s < 4; ++s) {
-                const float d = ue4m3_to_f32_half(b->d[s]);
-#pragma unroll
-                for (int k = 0; k < 8; ++k) {
-                    const uint8_t byte = b->qs[s * 8 + k];
-                    o[s * 16 + k] = cvt<__half>((float) kvalues_fp4[byte & 0x0F] * d);
-                    o[s * 16 + k + 8] = cvt<__half>((float) kvalues_fp4[byte >> 4] * d);
-                }
+                const __half2 sc = __half2half2(__float2half_rn(ue4m3_to_f32_half(b->d[s])));
+                const uint8_t* q = b->qs + s * 8;
+                const uint32_t w0 = (uint32_t) ld_i32_b2_or_b4(q, 0), w1 = (uint32_t) ld_i32_b2_or_b4(q, 1);
+                nvfp4_dq8(o + s * 16, w0, w1, 0, sc);
+                nvfp4_dq8(o + s * 16 + 8, w0, w1, 1, sc);
             }
         } else if constexpr (WK == 128 && !Q20) {
             // Q8_0 (a HIP build only: its 64 KiB of LDS take no WK 256 tile): one thread per (row, 64-value half) of
