@@ -77,6 +77,9 @@ target_link_libraries(ready_stream PRIVATE mtl_rt)
 add_test(NAME ready_stream COMMAND ready_stream)
 set_tests_properties(ready_stream PROPERTIES LABELS "metal;gpu;synthetic" RESOURCE_LOCK metal_gpu TIMEOUT 120)
 
+add_test(NAME wrap_ranges_test COMMAND wrap_ranges_test)
+set_tests_properties(wrap_ranges_test PROPERTIES LABELS "metal;gpu;synthetic" RESOURCE_LOCK metal_gpu TIMEOUT 60)
+
 # tqp_parity: the TQP5/6/7 pair trellis against the agention fork's CPU reference, compiled straight out of
 # the fork's ggml-quants.c (STRATA_FORK_GGML_SRC = the fork checkout's ggml/src) - no fork ggml build; without
 # it, the in-repo ref/tqp/tqp_ref_c.c supplies the same entry points.
