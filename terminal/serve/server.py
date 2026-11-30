@@ -2735,9 +2735,18 @@ class StrataEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         bias_api.validate_request(sampling or {}, self, None)
         refuse_for_split(self, sampling or {})
-        if getattr(self, "batch", 0):
+        if getattr(self, "batch", 0) and not prefill_only:
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
             return
+        if prefill_only and getattr(self, "batch", 0) and hasattr(self, "_exclusive_control"):
+            with self._exclusive_control():
+                yield from self._generate_solo(ids, max_new, sampling, cancel,
+                                               embeddings=embeddings, prefill_only=prefill_only)
+            return
+        yield from self._generate_solo(ids, max_new, sampling, cancel,
+                                       embeddings=embeddings, prefill_only=prefill_only)
+
+    def _generate_solo(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.progress, self.progress_ms, self.reused = None, 0, 0
         self.prefill_tok_s_mean = None
         lines_q, stop_line = self.lines, "STOP\n"
@@ -2757,9 +2766,11 @@ class StrataEngine:
                 raise ValueError("prefill_only is a text prompt and max_new 0")
             head = "GEN 0 prefill=1"
         line = f"{head} {','.join(str(int(t)) for t in ids)}\n"   # (a bad id stays the request's own ValueError)
+        wlock = getattr(self, "wlock", None)
         try:
-            self.proc.stdin.write(line)
-            self.proc.stdin.flush()
+            with (wlock if wlock is not None else contextlib.nullcontext()):
+                self.proc.stdin.write(line)
+                self.proc.stdin.flush()
         except (OSError, ValueError, AttributeError, EngineDied):   # the pipe is gone: the engine died (not the client)
             if getattr(self, "closing", False):         # #6055: or close() closed it (a write then raises ValueError)
                 raise EngineClosing("this instance is draining; retry against the next instance") from None
@@ -2866,8 +2877,9 @@ class StrataEngine:
                     proc = None
                 if self.can_stop and proc is not None:
                     try:
-                        proc.stdin.write(stop_line)
-                        proc.stdin.flush()
+                        with (wlock if wlock is not None else contextlib.nullcontext()):
+                            proc.stdin.write(stop_line)
+                            proc.stdin.flush()
                     except (OSError, ValueError):
                         pass
                 # #481: never an untimed wait here - it holds the request FIFO, and an engine that lost step never
@@ -3006,9 +3018,11 @@ class StrataEngine:
                       "pin_load": ("PIN_LOAD", "PINNED"), "unpin": ("UNPIN", "UNPINNED")}.get(action, ("", ""))
         if not send or any(c in path for c in "\r\n\0") or (action != "unpin" and not path):
             raise ValueError("invalid session command")
+        wlock = getattr(self, "wlock", None)
         try:
-            self.proc.stdin.write(f"{send} {path}\n" if path else f"{send}\n")
-            self.proc.stdin.flush()
+            with (wlock if wlock is not None else contextlib.nullcontext()):
+                self.proc.stdin.write(f"{send} {path}\n" if path else f"{send}\n")
+                self.proc.stdin.flush()
         except OSError:
             raise self._engine_died() from None
         silence = float(self.silence_s or 0)
@@ -4686,7 +4700,7 @@ class Service:
     def load_saved_pins(self) -> None:
         """Reload persisted `<name>.bin` named pins when engine starts without `--pin-dir` CLI or after mock setup."""
         info = getattr(self.engine, "info", None) or {}
-        if "pinned_tokens" not in info or getattr(self.engine, "batch", False):
+        if "pinned_tokens" not in info:
             return
         if int(info.get("pinned_slots") or 0) > 0:
             return
@@ -6513,8 +6527,6 @@ class Service:
 
     def pin_prefix(self, name: str, prefix_ids: list[int], resident: str = "ram", cancel=None) -> dict:
         """Prefill `prefix_ids` and capture into named Host-RAM slot `name` (preemptible by interactive requests)."""
-        if getattr(self.engine, "batch", 0):
-            raise ValueError('strata_pin is not available with parallel requests ("parallel" / --batch)')
 
         class _CombinedCancel:
             _fast_poll = True
@@ -6536,6 +6548,7 @@ class Service:
                         if cancel is not None and cancel.is_set():
                             raise QueueCancelled("the client disconnected while waiting to pin prefix")
                         self.pin_idle_cond.wait(timeout=0.1)
+                slot_wait = False
                 with self.fifo:
                     if self.pin_preempt.is_set():
                         preempted += 1
@@ -6544,40 +6557,72 @@ class Service:
                     if self.pin_preempt.is_set():
                         preempted += 1
                         continue
-                    t0 = time.perf_counter()
-                    warm_cancel = _CombinedCancel(cancel, self.pin_preempt)
-                    gen = self.engine.generate(prefix_ids, 0, {}, warm_cancel, prefill_only=True)
-                    try:
-                        for _ in gen:
-                            if self.pin_preempt.is_set() or (cancel is not None and cancel.is_set()):
-                                break
-                    finally:
-                        gen.close()
-                    if self.pin_preempt.is_set() and not (cancel is not None and cancel.is_set()):
-                        preempted += 1
-                        print(f"[strata] strata_pin '{name}': preempted by interactive request; retrying when idle",
-                              flush=True)
-                        continue
-                    if cancel is not None and cancel.is_set():
-                        raise QueueCancelled("the client disconnected during prefix prefill")
-                    last = dict(getattr(self.engine, "last", None) or {})
-                    reused = int(last.get("reused") or 0)
-                    prompt_ms = float(last.get("prompt_ms") or ((time.perf_counter() - t0) * 1000.0))
-                    t_pin = time.perf_counter()
-                    pin_res = self._send_pin_cur(name, resident=resident, path=pin_path)
-                    pin_ms = float(pin_res.get("ms") or ((time.perf_counter() - t_pin) * 1000.0))
-                    return {
-                        "name": name,
-                        "tokens": int(pin_res.get("tokens") or len(prefix_ids)),
-                        "bytes": int(pin_res.get("bytes") or 0),
-                        "resident": resident,
-                        "cached_tokens": reused,
-                        "prompt_tokens": len(prefix_ids),
-                        "prompt_ms": round(prompt_ms, 1),
-                        "pin_ms": round(pin_ms, 1),
-                        "preempted": preempted,
-                        "status": "pinned",
-                    }
+                    is_batch = bool(getattr(self.engine, "batch", 0))
+                    ctl = getattr(self.engine, "ctl", None) if is_batch else None
+                    with contextlib.ExitStack() as ctl_stack:
+                        if ctl is not None:
+                            got_ctl = False
+                            while not got_ctl:
+                                if cancel is not None and cancel.is_set():
+                                    raise QueueCancelled("the client disconnected while waiting to pin prefix")
+                                if self.pin_preempt.is_set():
+                                    preempted += 1
+                                    slot_wait = True
+                                    break
+                                got_ctl = ctl.acquire(timeout=0.1)
+                            if not got_ctl:
+                                continue
+                            ctl_stack.callback(ctl.release)
+                            self.engine._ctl_held = True
+                            def _release_ctl_held(eng=self.engine):
+                                eng._ctl_held = False
+                            ctl_stack.callback(_release_ctl_held)
+                            if self.pin_preempt.is_set():
+                                preempted += 1
+                                continue
+                            slot_cv = getattr(self.engine, "slot_cv", None)
+                            if slot_cv is not None:
+                                with slot_cv:
+                                    slot_wait = any(getattr(self.engine, "slot_busy", ()))
+                            else:
+                                slot_wait = any(getattr(self.engine, "slot_busy", ()))
+                        if not slot_wait:
+                            t0 = time.perf_counter()
+                            warm_cancel = _CombinedCancel(cancel, self.pin_preempt)
+                            gen = self.engine.generate(prefix_ids, 0, {}, warm_cancel, prefill_only=True)
+                            try:
+                                for _ in gen:
+                                    if self.pin_preempt.is_set() or (cancel is not None and cancel.is_set()):
+                                        break
+                            finally:
+                                gen.close()
+                            if self.pin_preempt.is_set() and not (cancel is not None and cancel.is_set()):
+                                preempted += 1
+                                print(f"[strata] strata_pin '{name}': preempted by interactive request; retrying when idle",
+                                      flush=True)
+                                continue
+                            if cancel is not None and cancel.is_set():
+                                raise QueueCancelled("the client disconnected during prefix prefill")
+                            last = dict(getattr(self.engine, "last", None) or {})
+                            reused = int(last.get("reused") or 0)
+                            prompt_ms = float(last.get("prompt_ms") or ((time.perf_counter() - t0) * 1000.0))
+                            t_pin = time.perf_counter()
+                            pin_res = self._send_pin_cur(name, resident=resident, path=pin_path)
+                            pin_ms = float(pin_res.get("ms") or ((time.perf_counter() - t_pin) * 1000.0))
+                            return {
+                                "name": name,
+                                "tokens": int(pin_res.get("tokens") or len(prefix_ids)),
+                                "bytes": int(pin_res.get("bytes") or 0),
+                                "resident": resident,
+                                "cached_tokens": reused,
+                                "prompt_tokens": len(prefix_ids),
+                                "prompt_ms": round(prompt_ms, 1),
+                                "pin_ms": round(pin_ms, 1),
+                                "preempted": preempted,
+                                "status": "pinned",
+                            }
+                if slot_wait:
+                    time.sleep(0.02)
 
     def drop_embeddings(self) -> None:
         """Delete the combined image file prepare() wrote when no run() took it over (a run deletes its own as it

@@ -1351,8 +1351,8 @@ int serve(Session& ss) {
         if (line.rfind("PIN ", 0) == 0) {
             const Clock::time_point t0 = Clock::now();
             bool io = false;
-            const std::string why = slots.empty() ? pin_session(ss, line.substr(4), io)
-                                                  : "session files do not support --batch (parallel requests)";
+            const std::string why = !writing() ? pin_session(ss, line.substr(4), io)
+                                               : "PIN requires all --batch slots to be idle";
             if (why.empty()) {
                 std::printf("PINNED %lld %zu %.1f\n", (long long) ss.kept.pinned_tokens(""), ss.kept.pinned_bytes(""),
                             ms_since(t0));
@@ -1372,8 +1372,8 @@ int serve(Session& ss) {
                 std::printf("SERR %s 0 %s\n", strata::core::session_error_name(kind), why.c_str());
                 std::fflush(stdout);
             };
-            if (!slots.empty()) {
-                refuse(strata::core::SessionError::invalid, "session files do not support --batch (parallel requests)");
+            if (writing()) {
+                refuse(strata::core::SessionError::invalid, "PIN_CUR requires all --batch slots to be idle");
                 continue;
             }
             std::string rest = line.substr(8);
@@ -1413,6 +1413,7 @@ int serve(Session& ss) {
                 refuse(strata::core::SessionError::invalid, "invalid PIN_CUR option");
                 continue;
             }
+            if (!slots.empty()) engine.bind(0);
             if ((long long) ss.kept.seq().size() != engine.pos() || ss.kept.seq().empty()) {
                 refuse(strata::core::SessionError::invalid, "no active conversation to pin");
                 continue;
@@ -1451,8 +1452,8 @@ int serve(Session& ss) {
         // PIN_LOAD <name> <path>: load a persisted session file into a named RAM slot.
         if (line.rfind("PIN_LOAD ", 0) == 0) {
             const Clock::time_point t0 = Clock::now();
-            if (!slots.empty()) {
-                std::printf("SERR invalid 0 session files do not support --batch (parallel requests)\n");
+            if (writing()) {
+                std::printf("SERR invalid 0 PIN_LOAD requires all --batch slots to be idle\n");
                 std::fflush(stdout);
                 continue;
             }
@@ -1528,8 +1529,8 @@ int serve(Session& ss) {
             std::fflush(stdout);
             continue;
         }
-        if (req_prefill_only && !slots.empty()) {
-            std::printf("ERR prefill=1 does not support --batch\n");
+        if (req_prefill_only && writing()) {
+            std::printf("ERR prefill=1 requires all --batch slots to be idle\n");
             std::fflush(stdout);
             continue;
         }
@@ -1625,7 +1626,7 @@ int serve(Session& ss) {
                         }
                         std::fflush(stdout);
                     },
-                    slots.empty() ? nullptr : &between, req_prefill_only);
+                    (slots.empty() || req_prefill_only) ? nullptr : &between, req_prefill_only);
                 co_ok = ss.co_done;
                 ss.co_read.clear();
             }
