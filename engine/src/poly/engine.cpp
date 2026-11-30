@@ -1455,6 +1455,7 @@ void Engine::metal_invalidate_graphs() {
     // retiring an allocation; otherwise a parked sequence can replay old pointers or keep that memory alive.
     for (void* g : graphs_) ck(cudaGraphExecDestroy((cudaGraphExec_t) g), "invalidating Metal graphs");
     graphs_.clear();
+    clear_arch_graphs();
     for (Layer& l : layers_) {
         l.heads.clear(); l.shared.clear(); l.tail.clear(); l.card_moe.clear(); l.rows_heads.clear();
         l.rows_tails.clear();

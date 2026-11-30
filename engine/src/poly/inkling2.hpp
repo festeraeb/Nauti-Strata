@@ -52,6 +52,7 @@ protected:
     int widest() const override;
     int streams() const override { return 1; }
     void reset_call() override;
+    void clear_arch_graphs() override;
     void layer_head(Layer& L, int il, int n) override;
     void layer_tail(Layer& L, int il, int n) override;
     int next_layer(int il) override;
@@ -163,7 +164,7 @@ private:
     bool fuse_draft_after_window(const int32_t* w, int t) override;
     // only where moe_card() and layer_tail() are recorded together (whole_rec_), and not with the doorbell, whose
     // experts' sum comes in after the card's
-    bool moe_sum_later(int n) const override { return n >= 1 && n <= kConvFew && whole_rec_ && !bell_; }
+    bool moe_sum_later(int n) const override { return n >= 1 && n <= kConvFew && whole_rec_ && !bell_ && !rows_of_; }
     bool bells() const override { return true; }
     // follow()'s half-life: 32 tokens, not 128.  Replayed on routing traces of 18 answers (code, chat and prose
     // after 2K-32K prompts, 512 tokens each, IQ4_NL on an 8 GB RTX 2070), the experts found in VRAM went from 80.7%

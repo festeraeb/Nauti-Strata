@@ -22,6 +22,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -131,9 +132,6 @@ void Inkling2::load_geometry() {
         opt_.batch = 0;
     };
     static_assert(16 <= kInkRows && 16 < kStageRows, "a step's rows fit the _rows kernels and the few-token paths");
-#if defined(STRATA_GPU_METAL)
-    one_sequence(false, "on Metal");
-#endif
 #if defined(STRATA_USE_HIP)
     // the _rows kernels are the fused q/k/v and clips kernels HIP does not run (inkling2.cu: clips_hip())
     one_sequence(false, "on AMD");
@@ -2619,6 +2617,12 @@ void Inkling2::reset_call() {
     pending_fconv_ = {};
 }
 
+void Inkling2::clear_arch_graphs() {
+    std::fill(std::begin(ds_graph_), std::end(ds_graph_), nullptr);
+    std::fill(std::begin(ds_fused_graph_), std::end(ds_fused_graph_), nullptr);
+    fused_draft_ready_ = false;
+}
+
 // A layer from its input to its router's copy: the attention, the block's residual, and the experts' input.
 void Inkling2::layer_head(Layer& L, int il, int n) {
     // A call starts at its card's first layer.  A card that starts at the loop's first layer comes back to it for
@@ -2790,6 +2794,10 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
     const long long* at = recording_ ? at_ : nullptr;   // a recorded launch: the tokens' positions from what at_ holds
     // one launch for all of it, the same bits (step()'s rows: a launch a row; load_geometry() takes no other heads)
     if ((n == 1 || per_row) && head_dim_ <= 128 && n_rel_ <= 128) {
+#if defined(STRATA_GPU_METAL)
+        std::optional<gpu::metal::ParallelScope> par_qkv;
+        if (per_row && each > 1) par_qkv.emplace(static_cast<gpu::Stream>(st_));
+#endif
         for (int i = 0; i < each; ++i) {
             const Slot s = run_slot(il, i);
             const size_t tq = (size_t) i * hq, tk = (size_t) i * kv, tr = (size_t) i * n_head_ * n_rel_,
@@ -3137,11 +3145,23 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             ink_conv_add_rows(aoraw_, st, fp(B.a_conv), ao_, r_, keep, 1.f, mode, n_embd_, taps_, n, st_);
         }
 #endif
+#if defined(STRATA_GPU_METAL)
+        {
+            std::optional<gpu::metal::ParallelScope> par_conv;
+            if (per_row && each > 1) par_conv.emplace(static_cast<gpu::Stream>(st_));
+            for (int i = 0; i < each; ++i) {
+                const size_t t = (size_t) i * n_embd_;
+                ink_conv_add(aoraw_ + t, past_a(run_slot(il, i)), fp(B.a_conv), ao_ + t, r_ + t, keep ? keep + t : nullptr,
+                             1.f, mode, n_embd_, taps_, st_);
+            }
+        }
+#else
         for (int i = 0; i < each && !rows_launch; ++i) {
             const size_t t = (size_t) i * n_embd_;
             ink_conv_add(aoraw_ + t, past_a(run_slot(il, i)), fp(B.a_conv), ao_ + t, r_ + t, keep ? keep + t : nullptr,
                          1.f, mode, n_embd_, taps_, st_);
         }
+#endif
         dbg("attn", il, ao_, n_embd_);
     } else {
         if (n <= kConvFew) {   // the convolution and the stream's update in one launch, as for a token
@@ -3212,6 +3232,17 @@ void Inkling2::tail_rows(int il, int n) {
         const bool cd_block_fuse = loopcd_hidden_ != 0.f && il == core_end_ - 1;
         const int next_il = il + 1;
         if (n > 1) {
+            if (rows_of_) {
+                flush_pending_convs();
+                ink_moe_sum_rows(d_, d_wts_, moe_left_scale_, d_ids_, n_used_, fo_, n_embd_, n, st_);
+                gpu::metal::ParallelScope par_fconv(static_cast<gpu::Stream>(st_));
+                for (int i = 0; i < n; ++i) {
+                    const size_t t = (size_t) i * n_embd_;
+                    ink_conv_add(fo_ + t, past_f(run_slot(il, i)), fp(blocks_[(size_t) il].f_conv), fc_ + t, r_ + t,
+                                 nullptr, 1.f, 0, n_embd_, taps_, st_);
+                }
+                return;
+            }
             if (n <= kConvFew && whole_rec_ && !rows_of_ && !loop_restart && !cd_block_fuse && next_il < hi_ && n_embd_ <= 4096) {
                 const Block& NB = blocks_[(size_t) next_il];
                 const int next_pass = next_il >= core_start_ && next_il < core_end_ ? pass_ : 0;
@@ -3320,6 +3351,10 @@ void Inkling2::tail_rows(int il, int n) {
                               st_);
             return;
         }
+#endif
+#if defined(STRATA_GPU_METAL)
+        std::optional<gpu::metal::ParallelScope> par_tconv;
+        if (rows_of_ && n > 1) par_tconv.emplace(static_cast<gpu::Stream>(st_));
 #endif
         for (int i = 0; i < (rows_of_ ? n : 1); ++i) {
             const size_t t = (size_t) i * n_embd_;
