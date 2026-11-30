@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <immintrin.h>
 #include <mutex>
@@ -422,6 +423,10 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             }
     });
 
+    static const bool multirow_down = [] {
+        const char* v = std::getenv("STRATA_EXPERIMENT_DOWN_MULTIROW");
+        return v && std::strcmp(v, "1") == 0;
+    }();
     const int d_tasks = (n_embd + kRowsPerDownTask - 1) / kRowsPerDownTask;
     workers.run(d_tasks, [&](int t) {
         static thread_local std::vector<float> one;   // an output value of every use, for each of up to four rows
@@ -431,6 +436,18 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
             const int nr = td.x4 && r + 4 <= r1 ? 4 : 1;   // four rows a call where the format has a four-row kernel
             for (int u = 0; u < n_run; ++u) {
                 const uint8_t* down = experts[byp[runp[u]]].down + (size_t) r * d_row;
+                if (multirow_down && rows > 1 && nr == 1 && td.dots && runp[u + 1] - runp[u] > 1) {
+                    for (int i = runp[u]; i < runp[u + 1];) {
+                        const int m = std::min(kUses, runp[u + 1] - i);
+                        const void* a[kUses];
+                        float o[kUses];
+                        for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
+                        td.dots(n_ff, m, o, down, a);
+                        for (int k = 0; k < m; ++k) one[(size_t) byp[i + k]] = o[k];
+                        i += m;
+                    }
+                    continue;
+                }
                 for (int i = runp[u]; i < runp[u + 1]; ++i) {
                     const int j = byp[i];
                     const uint8_t* hj = hqp + (size_t) j * h_bytes;
