@@ -1920,7 +1920,7 @@ bool Inkling2::every_expert_fits() const {
 
 bool Inkling2::scratch_layouts() const { return scores_apart() && !every_expert_fits(); }
 
-int Inkling2::widest() const { return std::max(n_head_ * head_dim_, 2 * n_embd_); }
+int Inkling2::widest() const { return std::max(n_head_ * head_dim_, (ds2_ ? 4 : 2) * n_embd_); }
 
 // Every application of a layer has caches of its own: a full layer's keep a row a position, a window layer's a
 // ring of the rows a call can read.  The convolutions' past inputs are in state_.
