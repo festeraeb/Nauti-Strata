@@ -5465,7 +5465,7 @@ def gfx1150_notes(gpu, ram) -> list[str]:
              "that pool and the expert cache is sized from the memory the OS can give back."]
     notes.append("  " + ("The engine is compiled here for gfx1150" if not WIN else
                          "Windows has no ready-made engine for gfx1150: build one with STRATA_HIP_ARCHS=gfx1150 "
-                         "tools\\hip\\build_windows.bat and start setup with --prebuilt dist\\")
+                         "terminal\\tools\\hip\\build_windows.bat and start setup with --prebuilt dist\\")
                  + " (experimental opt-in, STRATA_EXPERIMENTAL_GFX1150=1, unvalidated: docs/AMD_HIP.md).")
     if not WIN and gpu.get("shared_gb", 0) < 0.75 * ram - 1:
         notes.append(f"!the GPU can reach {gpu.get('shared_gb', 0):.0f} GB of shared memory (the GTT pool; the kernel's "
@@ -6089,7 +6089,7 @@ def get_prebuilt_hip(url_base, gpu, updating=False) -> Path | None:
             why = (f"it is built for {', '.join(arch_names(meta.get('archs'))) or 'other GPUs'} and has no gfx1151 code: your "
                    f"{gpu['name']} (Strix Halo) needs a ready-made engine from PolyStrata 0.1.40 or newer, whose zip is "
                    "built for gfx1151 too.  Until then: the Linux guide docs/STRIX_HALO.md, or compile the engine "
-                   "here with tools\\hip\\build_windows.bat (its default list has gfx1151) and start setup with "
+                   "here with terminal\\tools\\hip\\build_windows.bat (its default list has gfx1151) and start setup with "
                    "--prebuilt <its dist folder>")
     if why:
         warn(f"the ready-made AMD engine at {base} cannot be used: {why}")
@@ -11463,7 +11463,7 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
             if eng is None:
                 fail("no ready-made AMD engine for this PolyStrata version",
                      "compile it on this PC: START-HERE.bat --backend hip --build (Visual Studio 2022 Build Tools "
-                     "with the C++ workload, git; docs/AMD_HIP.md), or run tools\\hip\\build_windows.bat and start "
+                     "with the C++ workload, git; docs/AMD_HIP.md), or run terminal\\tools\\hip\\build_windows.bat and start "
                      "setup with --prebuilt <its dist folder>")
     else:
         eng = None if a.build or hip else get_prebuilt(a.prebuilt, gpu, vision, **({"toolkit": 12} if cuda_tk == 12
