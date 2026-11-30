@@ -369,7 +369,7 @@ inline void set_layers(std::vector<LayerVram> v) { detail::table() = std::move(v
 
 /// Layer `l`'s entry (an off entry when the table is not set or `l` is outside it).  Read-only after `set_layers`.
 inline const LayerVram& layer(int64_t l) {
-    static const LayerVram off;
+    static const LayerVram off{};
     const auto& t = detail::table();
     return l >= 0 && (size_t) l < t.size() ? t[(size_t) l] : off;
 }
