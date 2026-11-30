@@ -581,8 +581,8 @@ struct Session {
                 const bool blocks = engine.drafts() && room && !(k == widest - 1 && policy.lookup_rate(match) >= 0.9);
                 const bool ask = guesses.begin(blocks, policy, engine.guesses_at_once());
                 // the round's time, as the policy counts it: a window of `in` tokens wrote n of them
-                const auto count = [&](int in, int n) {
-                    return guesses.end(in, n, ms_since(round), engine.took_record());
+                const auto count = [&](int in, int n, bool fused = false) {
+                    return guesses.end(in, n, ms_since(round), engine.took_record(), fused);
                 };
                 const bool have_prefetched =
                     prefetched_draft && prefetched_anchor == t && prefetched_pos == engine.pos() && engine.fused_draft_ready();
@@ -643,7 +643,7 @@ struct Session {
                 if (!use.lookup) std::copy(d, d + use.t - 1, w + 1);
                 if (card_picks) {
                     engine.eval_picks();
-                    if (engine.can_fuse_draft() && !use.lookup &&
+                    if (engine.can_fuse_draft() && !use.lookup && k == 0 &&
                         engine.pos() + use.t + engine.draft_block_cap() <= engine.max_context() &&
                         r.produced + use.t < max_new)
                         engine.fuse_draft_next();
@@ -661,7 +661,8 @@ struct Session {
                 r.guessed += use.t - 1;
                 r.guessed_right += right + (more ? 0 : 1);
                 if (use_dcut && !use.lookup && dcut_sent > 0) guesses.observe_block(use.t - 1, right);
-                policy.observe(use.lookup, use.t, right, match, count(use.t, right + 1));
+                policy.observe(use.lookup, use.t, right, match,
+                               count(use.t, right + 1, engine.fused_draft_ready()));
                 if (!more) break;
                 if (engine.fused_draft_ready()) {
                     prefetched_draft = true;

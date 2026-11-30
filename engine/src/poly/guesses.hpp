@@ -93,7 +93,7 @@ public:
     /// the window.
     bool takes(int n, double p, double ms) {
         round_ask_ms_ += ms;
-        if (!at_once_ || n == 0) {
+        if (ms > 0.0 && (!at_once_ || n == 0)) {
             ask_ms_ = fresh(asked_at_) ? ask_ms_ + 0.1 * (std::min(ms, 2.0 * ask_ms_) - ask_ms_) : ms;
             asked_at_ = round_;
         }
@@ -163,9 +163,11 @@ public:
                 best_k = k;
             }
         }
-        // Periodic exploration so stale/unmeasured window lengths get refreshed when machine load or context changes
-        if (best_k < n && !knows(best_k + 2) && (round_ % 24 == 0)) ++best_k;
-        else if (best_k > 1 && !knows(best_k) && (round_ % 32 == 0)) --best_k;
+        // Periodic exploration once warmed up so stale/unmeasured window lengths refresh when load or context changes
+        if (round_ >= 48) {
+            if (best_k < n && !knows(best_k + 2) && (round_ % 24 == 0)) ++best_k;
+            else if (best_k > 1 && !knows(best_k) && (round_ % 32 == 0)) --best_k;
+        }
         return best_k;
     }
 
@@ -190,15 +192,17 @@ public:
 
     /// The round is over: a window of t tokens wrote `wrote` of them in `ms`.  Returns the time as it counts,
     /// which is the policy's too: none for a round that recorded launches, which took many rounds' time.
-    double end(int t, int wrote, double ms, bool recorded) {
+    /// `fused`: true when the window also ran the next round's draft block inside the same GPU sync.
+    double end(int t, int wrote, double ms, bool recorded, bool fused = false) {
         if (recorded) {
             ask_ms_ = prev_ask_ms_;
             asked_at_ = prev_asked_at_;
             return 0.0;
         }
         t = std::clamp(t, 1, spec::DraftPolicy::kMaxT);
-        // ms_[t] tracks verify time without the round's draft time so incremental window costs do not double-count ask
-        const double vms = std::max(0.0, ms - round_ask_ms_);
+        // ms_[t] tracks verify time without draft time so fused single-sync drafts do not inflate marginal verify cost
+        const double fused_draft_ms = (fused && fresh(asked_at_)) ? ask_ms_ : 0.0;
+        const double vms = std::max(0.0, ms - round_ask_ms_ - fused_draft_ms);
         const double sample = knows(t) ? std::min(vms, 2.0 * ms_[t]) : vms;
         ms_[t] = knows(t) ? ms_[t] + 0.1 * (sample - ms_[t]) : sample;
         at_[t] = round_;
@@ -206,7 +210,7 @@ public:
         const double ask_cap = asked_ > 0 && fresh(asked_at_)
                                    ? std::min(round_ask_ms_, 2.0 * ask_ms_ * (at_once_ ? 1 : asked_))
                                    : round_ask_ms_;
-        const double seen_ms = sample + ask_cap;
+        const double seen_ms = sample + ask_cap + fused_draft_ms;
         if (blocks_) gate.saw(asked_ > 0, wrote, seen_ms);
         return seen_ms;
     }
@@ -215,7 +219,7 @@ private:
     static constexpr int kMaxD = spec::DraftPolicy::kMaxT;
     bool fresh(long long at) const { return at && round_ - at <= kFresh; }
     bool knows(int t) const { return t >= 1 && t <= spec::DraftPolicy::kMaxT && fresh(at_[t]); }
-    double cal(int i) const { return std::clamp((acc_sum_[i] + 3.0) / (pred_sum_[i] + 3.0), 0.35, 1.35); }
+    double cal(int i) const { return std::clamp((acc_sum_[i] + 2.0) / (pred_sum_[i] + 2.0), 0.55, 1.25); }
     double estimate_step_ms(int max_t) const {
         int hi = -1;
         for (int t = std::min(max_t, spec::DraftPolicy::kMaxT); t >= 2; --t)
@@ -225,9 +229,9 @@ private:
             }
         if (hi >= 2 && one_ > 0.0) {
             const double slope = (ms_[hi] - one_) / double(hi - 1);
-            return std::clamp(slope, 0.01 * one_, 0.95 * one_);
+            return std::clamp(slope, 0.02 * one_, 0.95 * one_);
         }
-        return 0.08 * one_;   // optimistic prior for at-once block drafters so full block is measured immediately
+        return 0.12 * one_;
     }
     // what a round with a window of t tokens takes: as measured, or a token more than the next shorter one
     double round_ms(int t) const { return t <= 1 ? one_ : knows(t) ? ms_[t] : round_ms(t - 1) + kUnmeasured * one_; }

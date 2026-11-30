@@ -1047,7 +1047,13 @@ void Inkling2::ds_load2() {
 
 void Inkling2::ds_load_single_sync() {
     const char* env = std::getenv("STRATA_SINGLE_SYNC");
+#if defined(STRATA_GPU_METAL)
+    // On Apple Silicon unified memory, host sync is ~50 us and fusing an extra unrecorded accept encoder + separate
+    // Metal command buffer split adds overhead plus an extra GPU embedding copy. Keep opt-in via STRATA_SINGLE_SYNC=1.
+    if (!env || env[0] != '1') return;
+#else
     if (env && env[0] == '0') return;
+#endif
     if (next_ || !tok_embd_ || tok_row_ == 0) return;
     const bool type_ok = tok_type_ == kTypeF32 || tok_type_ == 1u || tok_type_ == kTypeBF16 ||
                          tok_type_ == 8u || tok_type_ == 12u || tok_type_ == 13u;
