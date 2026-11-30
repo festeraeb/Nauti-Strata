@@ -941,6 +941,9 @@ FAMILIES = {
                 "hf": hf("unsloth/Inkling-2-Mini-GGUF") + "Mainline_Support/", "file": "Inkling-2-Mini-{q}.gguf",
                 "remote_suffix": "_file", "shards": 1,
                 "tag": "inkling-", "name": "inkling-2-mini", "engine": "poly", "vision": True, "experimental": True,
+                # the expert counts a new install starts from (docs/models/inkling.md): 31,900 tokens of this repository's
+                # prose, code, other languages and data read, 96 more written after each, on the Q4_K_XL file
+                "profile": "expert-profile-inkling-mini.txt",
                 # --custom-gguf takes a file of another quantization (IQ4_NL, Q4_K_M, ...) as a size of its own
                 "custom_sizes": True,
                 "windows": True, "ran_on_gb": 8, "row_bytes": 32768, "one_request": "mac",

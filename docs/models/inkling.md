@@ -399,6 +399,39 @@ that costs nothing. With the experts' cache frozen (`--expert-swaps 0`) 40 token
 same with and without it. Not measured: a card that holds every expert (nothing is staged there), a CPU share of the
 experts, a Mac, an AMD card (the code is the same, not built), and `--layer-split`.
 
+## A new install starts from the experts the model picks most
+
+On a card that holds only part of the experts, the engine fills the expert cache with the ones its profile counts as
+used most (`--expert-profile`, a file of `layer expert count` lines that the engine adds to as it routes). Setup copies a
+profile into the pack the first time it prepares one, and for Inkling 2 Mini there was none, so a new install began
+with a cache chosen by no counts and learned its profile from the first answers. `terminal/data/expert-profile-inkling-mini.txt`
+is now that first profile.
+
+It was made on the Q4_K_XL file: 29 windows of 1,100 tokens, each read as a prompt with 96 tokens then written, from this
+repository's own files, of different kinds: its English documentation (8 windows), CUDA and C++ sources (8), Python (4), the
+README in seven other languages (6) and JSON data (3), 13.3 million picks in all. The files the measurements below read
+are not among them: `docs/models/inkling.md`, `terminal/strata_control/`, the web pages of `terminal/` and the C++ of the
+engine's `poly` directory.
+
+Measured on an RTX 4060 8 GB (PCIe 4.0 x8), Core i9-12900H, 30 GB RAM, the Q4_K_XL file, the engine built from this
+branch's parent, one run each, with the profile (`--expert-profile` on a copy of it) and without. Four of the prompts are 2,048 tokens, read cold, 200 tokens then written;
+the fifth is the 20 tokens of a short chat turn, 300 then written. For comparison, the profile the engine learned on one
+user's own answers:
+
+| Prompt | Experts on the card, none / this / learned | Prompt, tokens/s: none / this / learned | Writing, tokens/s: none / this / learned |
+| --- | --- | --- | --- |
+| 2,048 tokens of `docs/models/inkling.md` | 1,001 / 1,129 / 1,123 | 463.6 / 524.9 / 525.8 | 38.4 / 38.4 / 38.0 |
+| 2,048 tokens of Python (`strata_control`) | 1,001 / 1,129 / 1,123 | 468.3 / 523.8 / 526.3 | 37.4 / 37.5 / 37.4 |
+| 2,048 tokens of HTML and JavaScript (`terminal/`) | 1,001 / 1,129 / 1,123 | 470.3 / 522.7 / 526.2 | 39.5 / 38.6 / 38.1 |
+| 2,048 tokens of C++ (the engine's `poly` directory) | 1,001 / 1,129 / 1,123 | 468.5 / 526.9 / 529.2 | 37.4 / 38.1 / 37.5 |
+| 20 tokens, a chat turn | 1,001 / 1,129 / 1,123 | 24.6 / 36.0 / 35.8 | 40.6 / 40.7 / 40.4 |
+
+A long prompt reads about 12% faster, a short one about 46% (0.81 s to 0.56 s), and writing is the same within what one
+run of 200 tokens varies (the share of picks served from the card went from 81.6% to 85.1% on the chat turn). The cache
+holds more experts because the engine ranks them by picks a byte, which with a profile favours the 4.3 MiB NVFP4 experts
+over the 8.1 MiB Q8_0 ones of the last four layers. Load took 1 to 3.5 s longer in the runs where I timed it (13.0 to 16.5
+s with a profile). The 13.6 and 9.1 GB sizes read the same profile; it was not measured on them.
+
 ## Install
 
 ```sh
