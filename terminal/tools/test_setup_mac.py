@@ -828,18 +828,22 @@ class SmallerModelSetup(unittest.TestCase):
                 self.assertIn("--conversation-cache-mib", cfg["args"])
                 self.assertEqual(cfg["args"][cfg["args"].index("--model")+1], str(root/names[0]))
                 if spec.get("draft_model"):
-                    self.assertIn("--draft-model", cfg["args"])
+                    if family == "inkling" and cfg["parallel"] >= 2:
+                        self.assertNotIn("--draft-model", cfg["args"])
+                    else:
+                        self.assertIn("--draft-model", cfg["args"])
                 self.assertNotIn("--pack", cfg["args"])
 
-    def test_inkling_takes_a_measured_size_that_fits_and_reads_pictures_on_the_cpu(self):
+    def test_inkling_takes_a_measured_size_that_fits_and_reads_pictures_with_metal(self):
         from contextlib import ExitStack
         family = "inkling"
         fam = setup.FAMILIES[family]
         mmproj_name = fam["mmproj"]
-        # (unified memory in GB, what --vision asks) -> the size, the "vision" section's gpu, max_tokens, threads
-        cases = [(256, "yes", "UD-Q3_K_XL"), (32, "gpu", "UD-Q3_K_XL"), (24, "cpu", "UD-Q2_K_XL"), (16, "no", "UD-Q2_K_XL")]
-        for ram, vision, want in cases:
-            with self.subTest(ram=ram, vision=vision), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        # (unified memory in GB, what --vision asks, --parallel) -> the size, the "vision" section's gpu, max_tokens, threads
+        # Single-stream keeps the drafter; --parallel >= 2 enables Metal batching and disables the drafter.
+        cases = [(256, "yes", "IQ3_S", 1), (32, "gpu", "IQ3_S", 2), (24, "cpu", "IQ3_S", 1), (16, "no", "UD-Q2_K_XL", 4)]
+        for ram, vision, want, par in cases:
+            with self.subTest(ram=ram, vision=vision, par=par), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 root = Path(tmp)
                 for m in setup.family_models(family):
                     (root / setup.model_file(fam, m, 1)).write_bytes(b"fixture")
@@ -874,22 +878,27 @@ class SmallerModelSetup(unittest.TestCase):
                 for fn in ("say", "ok", "step"):
                     patch(setup, fn)
                 rc = M.main(["--family", family, "--gguf-dir", str(root), "--yes", "--no-start", "--no-download-models",
-                             "--vision", vision, "--parallel", "2"])
+                             "--vision", vision, "--parallel", str(par)])
                 self.assertEqual(rc, 0)
                 cfg = write.call_args.args[1]
                 self.assertEqual(cfg["args"][cfg["args"].index("--model") + 1], str(root / setup.model_file(fam, want, 1)))
-                self.assertEqual(cfg["args"][cfg["args"].index("--draft-model") + 1], str(root / draft_name))
-                self.assertEqual(cfg["parallel"], 1)   # one request at a time, whatever was asked
+                self.assertEqual(cfg["parallel"], par)
+                if par >= 2:
+                    self.assertNotIn("--draft-model", cfg["args"])
+                else:
+                    self.assertEqual(cfg["args"][cfg["args"].index("--draft-model") + 1], str(root / draft_name))
                 if vision == "no":
                     self.assertNotIn("vision", cfg)
                     continue
-                # the inkling2v tower has no Metal kernels: the CPU tower, a prompt batch's 1,024 rows at most
-                self.assertEqual(cfg["vision"]["gpu"], False)
+                # inkling2v runs on Metal when vision is yes/gpu, and on CPU only when --vision cpu is requested
+                self.assertEqual(cfg["vision"]["gpu"], vision != "cpu")
                 self.assertEqual(cfg["vision"]["max_tokens"], 1024)
-                self.assertEqual(cfg["vision"]["threads"], 24)
+                if vision == "cpu":
+                    self.assertEqual(cfg["vision"]["threads"], 24)
+                else:
+                    self.assertNotIn("threads", cfg["vision"])
                 self.assertEqual(Path(cfg["vision"]["mmproj"]), root / mmproj_name)
-                if vision == "gpu":
-                    self.assertTrue(any("no Metal kernels" in str(c.args[0]) for c in warns.call_args_list))
+                self.assertFalse(any("no Metal kernels" in str(c.args[0]) for c in warns.call_args_list))
 
     def test_no_download_models_also_covers_missing_draft(self):
         import argparse

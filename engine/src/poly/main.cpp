@@ -10,6 +10,7 @@
 #include "guesses.hpp"
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/conversation_memory.hpp"
+#include "strata/quant/tmac.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 
@@ -561,7 +562,12 @@ struct Session {
             Sampler::greedy(s) && !follow && !reads_logits && (!engine.drafts() || engine.guesses_at_once());
         if (max_new > 0) {
             int32_t w[strata::spec::DraftPolicy::kMaxT], d[strata::spec::DraftPolicy::kMaxT];
+            float dp[strata::spec::DraftPolicy::kMaxT];
             const int block_window = engine.guesses_at_once() ? most : kBlockWindow;
+            const bool use_dcut = engine.guesses_at_once() && Guesses::dcut_enabled();
+            bool prefetched_draft = false;
+            int32_t prefetched_anchor = -1;
+            int64_t prefetched_pos = -1;
             int32_t t = pick(engine.logits());   // picked, and not shown yet
             while (show(t)) {
                 // t goes into the model now, and with it guesses at what follows when there are any that pay
@@ -578,21 +584,57 @@ struct Session {
                 const bool blocks = engine.drafts() && room && !(k == widest - 1 && policy.lookup_rate(match) >= 0.9);
                 const bool ask = guesses.begin(blocks, policy, engine.guesses_at_once());
                 // the round's time, as the policy counts it: a window of `in` tokens wrote n of them
-                const auto count = [&](int in, int n) {
-                    return guesses.end(in, n, ms_since(round), engine.took_record());
+                const auto count = [&](int in, int n, bool fused = false) {
+                    return guesses.end(in, n, ms_since(round), engine.took_record(), fused);
                 };
+                const bool have_prefetched =
+                    prefetched_draft && prefetched_anchor == t && prefetched_pos == engine.pos() && engine.fused_draft_ready();
+                prefetched_draft = false;
                 strata::spec::DraftPolicy::Pick use = policy.choose(1, k, match);
+                int dcut_sent = 0;
                 if (ask) {
+                    const int max_d = std::min(most, block_window) - 1;
                     int n_d = 0;
-                    for (int32_t from = t; n_d < std::min(most, block_window) - 1 && guesses.wants(n_d); from = d[n_d++]) {
-                        float p = 0.f;
-                        const Clock::time_point asked_at = Clock::now();
-                        d[n_d] = engine.draft(from, n_d, &p);
-                        if (!guesses.takes(n_d, p, ms_since(asked_at))) break;
+                    if (use_dcut && max_d > 0) {
+                        double ask_ms = 0.0;
+                        int avail = 0;
+                        if (have_prefetched) {
+                            avail = std::min(max_d, engine.block_drafts());
+                            for (int i = 0; i < avail; ++i) {
+                                d[i] = engine.block_token(i);
+                                dp[i] = engine.block_prob(i);
+                            }
+                        } else {
+                            const Clock::time_point asked_at = Clock::now();
+                            d[0] = engine.draft(t, 0, &dp[0]);
+                            ask_ms = ms_since(asked_at);
+                            avail = std::min(max_d, engine.block_drafts());
+                            for (int i = 1; i < avail; ++i) {
+                                d[i] = engine.block_token(i);
+                                dp[i] = engine.block_prob(i);
+                            }
+                        }
+                        n_d = guesses.choose_block(dp, avail, ask_ms);
+                        dcut_sent = n_d;
+                    } else if (have_prefetched) {
+                        const int avail = std::min(max_d, engine.block_drafts());
+                        for (int i = 0; i < avail && guesses.wants(n_d); ++i) {
+                            d[n_d] = engine.block_token(i);
+                            if (!guesses.takes(n_d, engine.block_prob(i), 0.0)) break;
+                            ++n_d;
+                        }
+                    } else {
+                        for (int32_t from = t; n_d < max_d && guesses.wants(n_d); from = d[n_d++]) {
+                            float p = 0.f;
+                            const Clock::time_point asked_at = Clock::now();
+                            d[n_d] = engine.draft(from, n_d, &p);
+                            if (!guesses.takes(n_d, p, ms_since(asked_at))) break;
+                        }
                     }
                     use = policy.choose(1 + n_d, k, match);
                 }
                 if (use.t == 1) {
+                    engine.clear_fused_draft();
                     if (card_picks) engine.eval_picks();
                     engine.eval(&t, 1, true);
                     kept.read(&t, 1);
@@ -602,7 +644,13 @@ struct Session {
                 }
                 w[0] = t;
                 if (!use.lookup) std::copy(d, d + use.t - 1, w + 1);
-                if (card_picks) engine.eval_picks();
+                if (card_picks) {
+                    engine.eval_picks();
+                    if (engine.can_fuse_draft() && !use.lookup && k == 0 &&
+                        engine.pos() + use.t + engine.draft_block_cap() <= engine.max_context() &&
+                        r.produced + use.t < max_new)
+                        engine.fuse_draft_next();
+                }
                 engine.window(w, use.t);
                 // logits_of(i) is what follows w[i].  A guess that is what was picked has been through the model
                 // already; the token an answer ends with is shown and never fed, as without guesses.
@@ -615,8 +663,15 @@ struct Session {
                 kept.read(w, right + 1);
                 r.guessed += use.t - 1;
                 r.guessed_right += right + (more ? 0 : 1);
-                policy.observe(use.lookup, use.t, right, match, count(use.t, right + 1));
+                if (use_dcut && !use.lookup && dcut_sent > 0) guesses.observe_block(use.t - 1, right);
+                policy.observe(use.lookup, use.t, right, match,
+                               count(use.t, right + 1, engine.fused_draft_ready()));
                 if (!more) break;
+                if (engine.fused_draft_ready()) {
+                    prefetched_draft = true;
+                    prefetched_anchor = t;
+                    prefetched_pos = engine.pos();
+                }
             }
         }
         r.decode_ms = ms_since(t0);
@@ -1783,6 +1838,12 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
                  st.route_wait_ms / (double) std::max<int64_t>(st.tokens, 1), (long long) st.swapped_experts,
                  (long long) st.ahead_sent, (long long) st.ahead_used, (long long) st.tail_experts,
                  (long long) r.guessed_right, (long long) r.guessed);
+    if (st.tmac_cpu_experts > 0)
+        std::fprintf(stderr, "strata-poly: cold T-MAC LUT handled %lld of %lld CPU expert calls (%.1f%%)\n",
+                     (long long) st.tmac_cpu_experts, (long long) st.cpu_experts,
+                     100.0 * (double) st.tmac_cpu_experts / (double) std::max<int64_t>(st.cpu_experts, 1));
+    if (st.deferred_experts > 0)
+        std::fprintf(stderr, "strata-poly: deferred %lld CPU expert evaluations\n", (long long) st.deferred_experts);
     return 0;
 }
 
@@ -1985,6 +2046,8 @@ void usage() {
                  "  --lock-experts         keep the experts outside VRAM in RAM, so the system cannot give it to other\n"
                  "                         programs: copied into pinned memory for the card where the RAM that is free\n"
                  "                         holds them, else their pages in the model file locked (Linux: up to ulimit -l)\n"
+                 "  --cold-lut             repack RAM-resident cold experts into T-MAC bit-plane LUT format at load\n"
+                 "  --cold-q2-lut          quantize and repack RAM-resident cold experts into 2-bit T-MAC LUT format\n"
                  "  --prompt-batch N       prompt tokens read at a time (default 1024); about 1.4 MiB of VRAM each\n"
                  "  --stage-mib N          VRAM the experts outside the cache pass through in a prompt batch (default\n"
                  "                         128 on an NVIDIA card where a longer read widens it, else 2048; never more\n"
@@ -2041,6 +2104,10 @@ void usage() {
                  "  --tail-skip N          an expert outside VRAM that every token of a window ranks at place N+1\n"
                  "                         or later among its experts is left out: faster, and the answers move a\n"
                  "                         little (default 0 = none is; setup gives Qwen3.6 6)\n"
+                 "  --defer-rank N         opt-in Expert Deferral: a CPU-missed expert whose min rank in a decode /\n"
+                 "                         verify call is >= N is computed asynchronously while the card runs the\n"
+                 "                         next layer and merged there (-1 = off, byte-identical; 0 = defer all\n"
+                 "                         CPU misses; last MoE layer never defers; STRATA_DEFER_RANK=N overrides)\n"
                  "  --route-top N          a token's experts from place N+1 on are left out, in VRAM or not, where\n"
                  "                         the host routes (default 0 = none is)\n"
                  "  --attn-requant TYPE    Inkling 2: its attention's matrices quantized again to TYPE (q5_k, q6_k,\n"
@@ -2163,6 +2230,8 @@ int main(int argc, char** argv) {
         else if (a == "--no-gpu-experts") o.gpu_experts = false;
         else if (a == "--any-node") o.stay_near = false;
         else if (a == "--lock-experts") o.lock_experts = true;
+        else if (a == "--cold-lut") o.cold_lut = true;
+        else if (a == "--cold-q2-lut") o.cold_q2_lut = true;
         else if (a == "--no-graphs") o.graphs = false;
         else if (a == "--kv-whole") o.kv_grow = false;
         else if (a == "--kv-resident") o.kv_resident = std::atoi(val());
@@ -2187,6 +2256,10 @@ int main(int argc, char** argv) {
         else if (a == "--expert-swaps") o.expert_swaps = std::atoi(val());
         else if (a == "--ram-experts-mib") o.ram_experts_mib = std::atoll(val());
         else if (a == "--tail-skip") o.tail_skip = std::atoi(val());
+        else if (a == "--defer-rank") {
+            const std::string v = val();
+            o.defer_rank = (v == "off" || v == "none") ? -1 : std::atoi(v.c_str());
+        }
         else if (a == "--route-top") o.route_top = std::atoi(val());
         else if (a == "--attn-requant") {
             // off / none: the file's types, so a flag appended to a run config can undo setup's q5_k
@@ -2293,6 +2366,10 @@ int main(int argc, char** argv) {
     }
     // over --tail-skip, as Strata's engine reads it: =0 turns a model's default off
     if (const char* v = std::getenv("STRATA_ROUTE_TAIL_SKIP")) o.tail_skip = std::atoi(v);
+    if (const char* v = std::getenv("STRATA_DEFER_RANK"); v && *v) {
+        const std::string s(v);
+        o.defer_rank = (s == "off" || s == "none") ? -1 : std::atoi(v);
+    }
     const long long most = 1LL << 24;   // MiB: 16 TiB
     if (cache.o.checkpoints < 0 || cache.o.every < 0 || cache.o.park_mib < 0 || cache.o.park_mib > most ||
         cache.o.pin_mib < 0 || cache.o.pin_mib > most ||
@@ -2310,6 +2387,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata-poly: loaded in %.1f s; %d of %d routed experts in VRAM (%.1f GiB), %d CPU threads\n",
                      ms_since(t0) / 1000.0, engine.cached_experts(), engine.total_experts(), engine.cached_gib(),
                      engine.threads());
+        if (engine.cold_lut_active()) {
+            const double saved_pct = engine.cold_lut_orig_gib() > 0.0
+                                         ? 100.0 * (1.0 - engine.cold_lut_gib() / engine.cold_lut_orig_gib())
+                                         : 0.0;
+            std::fprintf(stderr,
+                         "strata-poly: cold T-MAC LUT (%s, %s): repacked %d cold experts in %.2f s "
+                         "(%.2f GiB -> %.2f GiB, %.1f%% RAM saved)\n",
+                         engine.cold_lut_q2() ? "q2" : "native",
+                         strata::quant::tmac_isa_name(strata::quant::tmac_best_isa()), engine.cold_lut_experts(),
+                         engine.cold_lut_repack_s(), engine.cold_lut_orig_gib(), engine.cold_lut_gib(), saved_pct);
+        }
         if (engine.ram_experts_mib() >= 0)
             std::fprintf(stderr, "strata-poly: %lld MiB of RAM for the %.1f GiB of experts outside VRAM; the others "
                                  "come from the file cache when a token needs them (--ram-experts-mib, -1 for all)\n",
@@ -2327,6 +2415,10 @@ int main(int argc, char** argv) {
                                  "at place %d or later among its experts is left out; STRATA_ROUTE_TAIL_SKIP=0 turns "
                                  "it off\n",
                          o.tail_skip, o.tail_skip + 1);
+        if (o.defer_rank >= 0)
+            std::fprintf(stderr, "strata-poly: expert deferral rank %d: CPU-missed experts ranked >= %d in decode/"
+                                 "verify overlap asynchronously with the next layer (STRATA_DEFER_RANK=-1 turns it off)\n",
+                         o.defer_rank, o.defer_rank);
         // Pages on another node than the threads are read at about two thirds of the speed.  The file cache puts a
         // page on the node of whatever read it first, so a file read back by something else lands on any.
         const bool far = engine.numa_share() > 0.0 && engine.numa_share() < 0.95;

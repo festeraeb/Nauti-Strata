@@ -5966,12 +5966,15 @@ __global__ void __launch_bounds__(128) mmvq_slots_iq3_kernel(S slots, size_t row
     float acc[R];
 #pragma unroll
     for (int q = 0; q < R; ++q) acc[q] = 0.0f;
+    int r = lane / C, c = lane - r * C;
     for (int f = lane; f < rows * C; f += 32) {
-        const int r = f / C, c = f - r * C, kbx = c / 8, iqs = 2 * (c % 8);
+        const int kbx = c / 8, iqs = 2 * (c % 8);
         const float v = T::dot(w + (size_t) r * row_bytes, x + kbx * 8, kbx, iqs, s_grid);
 #pragma unroll
         for (int q = 0; q < R; ++q)
             if (q == r) acc[q] += v;
+        c += 32;
+        while (c >= C) { c -= C; ++r; }
     }
 #pragma unroll
     for (int q = 0; q < R; ++q) {
@@ -6055,12 +6058,15 @@ __global__ void __launch_bounds__(128) mmvq_slots_nvfp4_kernel(S slots, size_t r
     float acc[R];
 #pragma unroll
     for (int q = 0; q < R; ++q) acc[q] = 0.0f;
+    int r = lane / C, c = lane - r * C;
     for (int f = lane; f < rows * C; f += 32) {
-        const int r = f / C, c = f - r * C, kbx = c >> 1, iqs = (c & 1) << 2;
+        const int kbx = c >> 1, iqs = (c & 1) << 2;
         const float v = vec_dot_nvfp4_q8_1(w + (size_t) r * row_bytes, x + kbx * 2, kbx, iqs);
 #pragma unroll
         for (int q = 0; q < R; ++q)
             if (q == r) acc[q] += v;
+        c += 32;
+        while (c >= C) { c -= C; ++r; }
     }
 #pragma unroll
     for (int q = 0; q < R; ++q) {
@@ -6123,16 +6129,17 @@ __global__ void ids_group_kernel(const int32_t* __restrict__ ids, int count, Ids
 }
 
 // Same math as row_dot_multi<TY, NC>, reading activation offsets from shared memory (zero register/stack pressure).
-template<int TY, int NC, bool EXACT_N = false>
+template<int TY, int NC, bool EXACT_N = false, bool STAGE_GRID = false>
 __device__ __forceinline__ void row_dot_multi_smem(const uint8_t* row, const block_q8_1* x, const int* s_off, int n,
-                                                   int nb, int lane, float (&s)[NC]) {
+                                                   int nb, int lane, float (&s)[NC],
+                                                   const uint32_t* __restrict__ s_grid = nullptr) {
     using F = Fmt<TY>;
     using S = Split<TY>;
 #pragma unroll
     for (int c = 0; c < NC; ++c) s[c] = 0.0f;
     for (int k = lane; k < nb * F::ipb; k += 32) {
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
-        const typename S::W w = S::template load<false>(row, kbx, iqs);
+        const typename S::W w = S::template load<STAGE_GRID>(row, kbx, iqs, s_grid);
 #pragma unroll
         for (int c = 0; c < NC; ++c)
             if (EXACT_N || c < n) s[c] += S::apply(w, x + s_off[c] + kbx * (F::qk / 32), iqs);
@@ -6142,8 +6149,49 @@ __device__ __forceinline__ void row_dot_multi_smem(const uint8_t* row, const blo
         if (EXACT_N || c < n) s[c] = warp_sum(s[c]);
 }
 
-// Grouped NVFP4 multi-token expert kernel: full-lane for m == 1 and m == 2 (with 2x weight reuse!), and Split<40>
-// weight-reuse row_dot_multi_smem for m == 3..8.  Zero stack spills; bit-identical to mmvq_slots_kernel<40>.
+template<int R, int M>
+__device__ __forceinline__ void nvfp4_grouped_full_lane(const uint8_t* w, const block_q8_1* x_base, const int* s_off,
+                                                        const uint8_t* s_sl, size_t row_bytes, size_t y_stride,
+                                                        float* y, int row0, int rows, int C, int lane) {
+    const block_q8_1* xs[M];
+    int sls[M];
+#pragma unroll
+    for (int j = 0; j < M; ++j) {
+        sls[j] = s_sl[j];
+        xs[j] = x_base + s_off[j];
+    }
+    float acc[M][R];
+#pragma unroll
+    for (int j = 0; j < M; ++j)
+#pragma unroll
+        for (int q = 0; q < R; ++q) acc[j][q] = 0.0f;
+    int r = lane / C, c = lane - r * C;
+    for (int f = lane; f < rows * C; f += 32) {
+        const int kbx = c >> 1, iqs = (c & 1) << 2;
+        const typename Split<40>::W wt = Split<40>::load(w + (size_t) r * row_bytes, kbx, iqs);
+#pragma unroll
+        for (int j = 0; j < M; ++j) {
+            const float v = Split<40>::apply(wt, xs[j] + kbx * 2, iqs);
+#pragma unroll
+            for (int q = 0; q < R; ++q)
+                if (q == r) acc[j][q] += v;
+        }
+        c += 32;
+        while (c >= C) { c -= C; ++r; }
+    }
+#pragma unroll
+    for (int q = 0; q < R; ++q) {
+        const int src = (lane + q * C) & 31;
+#pragma unroll
+        for (int j = 0; j < M; ++j) {
+            const float s = warp_sum(__shfl_sync(0xffffffffu, acc[j][q], src));
+            if (q < rows && lane == 0) y[(size_t) sls[j] * y_stride + row0 + q] = s;
+        }
+    }
+}
+
+// Grouped NVFP4 multi-token expert kernel: full-lane for m == 1..4 (up to 4x weight reuse and zero idle lanes),
+// and Split<40> weight-reuse row_dot_multi_smem for m == 5..8.  Zero stack spills; bit-identical to mmvq_slots_kernel<40>.
 template<int R>
 __global__ void __launch_bounds__(128) mmvq_ids_grouped_nvfp4_kernel(MmvqIds ids, const IdsGroups* __restrict__ grp,
                                                                      size_t row_bytes, int n_in, int n_out) {
@@ -6170,12 +6218,15 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_nvfp4_kernel(MmvqIds ids
         float acc[R];
 #pragma unroll
         for (int q = 0; q < R; ++q) acc[q] = 0.0f;
+        int r = lane / C, c = lane - r * C;
         for (int f = lane; f < rows * C; f += 32) {
-            const int r = f / C, c = f - r * C, kbx = c >> 1, iqs = (c & 1) << 2;
+            const int kbx = c >> 1, iqs = (c & 1) << 2;
             const float v = vec_dot_nvfp4_q8_1(w + (size_t) r * row_bytes, x0 + kbx * 2, kbx, iqs);
 #pragma unroll
             for (int q = 0; q < R; ++q)
                 if (q == r) acc[q] += v;
+            c += 32;
+            while (c >= C) { c -= C; ++r; }
         }
 #pragma unroll
         for (int q = 0; q < R; ++q) {
@@ -6185,42 +6236,15 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_nvfp4_kernel(MmvqIds ids
         return;
     }
     if (m == 2) {
-        const int sl0 = s_sl[0], sl1 = s_sl[1];
-        const block_q8_1* x0 = x_base + s_off[0];
-        const block_q8_1* x1 = x_base + s_off[1];
-        float acc0[R], acc1[R];
-#pragma unroll
-        for (int q = 0; q < R; ++q) acc0[q] = 0.0f, acc1[q] = 0.0f;
-        for (int f = lane; f < rows * C; f += 32) {
-            const int r = f / C, c = f - r * C, kbx = c >> 1, iqs = (c & 1) << 2;
-            const typename Split<40>::W wt = Split<40>::load(w + (size_t) r * row_bytes, kbx, iqs);
-            const float v0 = Split<40>::apply(wt, x0 + kbx * 2, iqs);
-            const float v1 = Split<40>::apply(wt, x1 + kbx * 2, iqs);
-#pragma unroll
-            for (int q = 0; q < R; ++q)
-                if (q == r) acc0[q] += v0, acc1[q] += v1;
-        }
-#pragma unroll
-        for (int q = 0; q < R; ++q) {
-            float s0 = warp_sum(__shfl_sync(0xffffffffu, acc0[q], (lane + q * C) & 31));
-            float s1 = warp_sum(__shfl_sync(0xffffffffu, acc1[q], (lane + q * C) & 31));
-            if (q < rows && lane == 0) {
-                ids.y[(size_t) sl0 * ids.y_stride + row0 + q] = s0;
-                ids.y[(size_t) sl1 * ids.y_stride + row0 + q] = s1;
-            }
-        }
+        nvfp4_grouped_full_lane<R, 2>(w, x_base, s_off, s_sl, row_bytes, ids.y_stride, ids.y, row0, rows, C, lane);
         return;
     }
-    if (m <= 4) {
-        for (int r = 0; r < rows; ++r) {
-            float s4[4];
-            row_dot_multi_smem<40, 4, false>(w + (size_t) r * row_bytes, x_base, s_off, m, nb, lane, s4);
-            if (lane == 0) {
-#pragma unroll
-                for (int c = 0; c < 4; ++c)
-                    if (c < m) ids.y[(size_t) s_sl[c] * ids.y_stride + row0 + r] = s4[c];
-            }
-        }
+    if (m == 3) {
+        nvfp4_grouped_full_lane<R, 3>(w, x_base, s_off, s_sl, row_bytes, ids.y_stride, ids.y, row0, rows, C, lane);
+        return;
+    }
+    if (m == 4) {
+        nvfp4_grouped_full_lane<R, 4>(w, x_base, s_off, s_sl, row_bytes, ids.y_stride, ids.y, row0, rows, C, lane);
         return;
     }
     for (int r = 0; r < rows; ++r) {
@@ -6234,15 +6258,57 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_nvfp4_kernel(MmvqIds ids
     }
 }
 
-// Grouped IQ3_S / IQ3_XXS multi-token expert kernel: full-lane R=4 with SMEM grid for m == 1, Split<TY> weight reuse
-// for m == 2..8.  Zero stack spills; bit-identical to mmvq_slots_kernel<TY> on cards where iq3_lanes_on() holds.
+template<int TY, int R, int M>
+__device__ __forceinline__ void iq3_grouped_full_lane(const uint8_t* w, const block_q8_1* x_base, const int* s_off,
+                                                      const uint8_t* s_sl, const uint32_t* __restrict__ s_grid,
+                                                      size_t row_bytes, size_t y_stride, float* y, int row0, int rows,
+                                                      int C, int lane) {
+    const block_q8_1* xs[M];
+    int sls[M];
+#pragma unroll
+    for (int j = 0; j < M; ++j) {
+        sls[j] = s_sl[j];
+        xs[j] = x_base + s_off[j];
+    }
+    float acc[M][R];
+#pragma unroll
+    for (int j = 0; j < M; ++j)
+#pragma unroll
+        for (int q = 0; q < R; ++q) acc[j][q] = 0.0f;
+    int r = lane / C, c = lane - r * C;
+    for (int f = lane; f < rows * C; f += 32) {
+        const int kbx = c >> 3, iqs = (c & 7) << 1;
+        const typename Split<TY>::W wt = Split<TY>::template load<true>(w + (size_t) r * row_bytes, kbx, iqs, s_grid);
+#pragma unroll
+        for (int j = 0; j < M; ++j) {
+            const float v = Split<TY>::apply(wt, xs[j] + kbx * 8, iqs);
+#pragma unroll
+            for (int q = 0; q < R; ++q)
+                if (q == r) acc[j][q] += v;
+        }
+        c += 32;
+        while (c >= C) { c -= C; ++r; }
+    }
+#pragma unroll
+    for (int q = 0; q < R; ++q) {
+        const int src = (lane + q * C) & 31;
+#pragma unroll
+        for (int j = 0; j < M; ++j) {
+            const float s = warp_sum(__shfl_sync(0xffffffffu, acc[j][q], src));
+            if (q < rows && lane == 0) y[(size_t) sls[j] * y_stride + row0 + q] = s;
+        }
+    }
+}
+
+// Grouped IQ3_S / IQ3_XXS multi-token expert kernel: SMEM-staged codebook + full-lane R=4 for m == 1..3, and
+// SMEM-staged Split<TY> weight reuse for m == 4..8.  Zero stack spills; bit-identical to mmvq_slots_kernel<TY>.
 template<int TY, int R>
 __global__ void __launch_bounds__(128) mmvq_ids_grouped_iq3_kernel(MmvqIds ids, const IdsGroups* __restrict__ grp,
                                                                    size_t row_bytes, int n_in, int n_out) {
     using T = Iq3Lane<TY>;
     const int g = int(blockIdx.y);
     if (g >= grp->count) return;
-    __shared__ uint32_t s_grid[T::GRID];
+    STRATA_SHARED_ALIGN16_U32(s_grid_buf, IqGridWords<TY, true>::value);
     __shared__ int s_off[8];
     __shared__ uint8_t s_sl[8];
     const int m = grp->n[g];
@@ -6252,10 +6318,7 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_iq3_kernel(MmvqIds ids, 
         s_sl[threadIdx.x] = sl;
         s_off[threadIdx.x] = (int(sl) / ids.x_every) * x_blocks;
     }
-    if (m == 1) {
-        for (int i = int(threadIdx.y) * 32 + int(threadIdx.x); i < T::GRID; i += 128) s_grid[i] = T::src()[i];
-    }
-    __syncthreads();
+    const uint32_t* s_grid = stage_iq_grid<TY, true>(s_grid_buf, int(threadIdx.y) * 32 + int(threadIdx.x), 128);
     const int row0 = (int(blockIdx.x) * 4 + int(threadIdx.y)) * R;
     if (row0 >= n_out) return;
     const int lane = int(threadIdx.x), nb = n_in / 256, C = nb * 8, rows = min(R, n_out - row0);
@@ -6267,12 +6330,15 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_iq3_kernel(MmvqIds ids, 
         float acc[R];
 #pragma unroll
         for (int q = 0; q < R; ++q) acc[q] = 0.0f;
+        int r = lane / C, c = lane - r * C;
         for (int f = lane; f < rows * C; f += 32) {
-            const int r = f / C, c = f - r * C, kbx = c / 8, iqs = 2 * (c % 8);
+            const int kbx = c >> 3, iqs = (c & 7) << 1;
             const float v = T::dot(w + (size_t) r * row_bytes, x0 + kbx * 8, kbx, iqs, s_grid);
 #pragma unroll
             for (int q = 0; q < R; ++q)
                 if (q == r) acc[q] += v;
+            c += 32;
+            while (c >= C) { c -= C; ++r; }
         }
 #pragma unroll
         for (int q = 0; q < R; ++q) {
@@ -6282,31 +6348,29 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_iq3_kernel(MmvqIds ids, 
         return;
     }
     if (m == 2) {
-        for (int r = 0; r < rows; ++r) {
-            float s2[2];
-            row_dot_multi_smem<TY, 2, true>(w + (size_t) r * row_bytes, x_base, s_off, 2, nb, lane, s2);
-            if (lane == 0) {
-                ids.y[(size_t) s_sl[0] * ids.y_stride + row0 + r] = s2[0];
-                ids.y[(size_t) s_sl[1] * ids.y_stride + row0 + r] = s2[1];
-            }
-        }
+        iq3_grouped_full_lane<TY, R, 2>(w, x_base, s_off, s_sl, s_grid, row_bytes, ids.y_stride, ids.y, row0, rows, C,
+                                        lane);
         return;
     }
-    if (m <= 4) {
+    if (m == 3) {
+        iq3_grouped_full_lane<TY, R, 3>(w, x_base, s_off, s_sl, s_grid, row_bytes, ids.y_stride, ids.y, row0, rows, C,
+                                        lane);
+        return;
+    }
+    if (m == 4) {
         for (int r = 0; r < rows; ++r) {
             float s4[4];
-            row_dot_multi_smem<TY, 4, false>(w + (size_t) r * row_bytes, x_base, s_off, m, nb, lane, s4);
+            row_dot_multi_smem<TY, 4, true, true>(w + (size_t) r * row_bytes, x_base, s_off, 4, nb, lane, s4, s_grid);
             if (lane == 0) {
 #pragma unroll
-                for (int c = 0; c < 4; ++c)
-                    if (c < m) ids.y[(size_t) s_sl[c] * ids.y_stride + row0 + r] = s4[c];
+                for (int c = 0; c < 4; ++c) ids.y[(size_t) s_sl[c] * ids.y_stride + row0 + r] = s4[c];
             }
         }
         return;
     }
     for (int r = 0; r < rows; ++r) {
         float s8[8];
-        row_dot_multi_smem<TY, 8, false>(w + (size_t) r * row_bytes, x_base, s_off, m, nb, lane, s8);
+        row_dot_multi_smem<TY, 8, false, true>(w + (size_t) r * row_bytes, x_base, s_off, m, nb, lane, s8, s_grid);
         if (lane == 0) {
 #pragma unroll
             for (int c = 0; c < 8; ++c)
@@ -6315,12 +6379,14 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_iq3_kernel(MmvqIds ids, 
     }
 }
 
-// Generic grouped multi-token expert kernel for any kSplit<TY> format (IQ2/IQ1/IQ3/NVFP4).  Zero stack spills.
+// Generic grouped multi-token expert kernel for any kSplit<TY> format (IQ2/IQ1/IQ3/NVFP4) with SMEM codebook staging.
 template<int TY>
 __global__ void __launch_bounds__(128) mmvq_ids_grouped_kernel(MmvqIds ids, const IdsGroups* __restrict__ grp,
                                                                size_t row_bytes, int n_in, int n_out) {
+    constexpr bool STG = kStageIqGrid<TY>;
     const int g = int(blockIdx.y);
     if (g >= grp->count) return;
+    STRATA_SHARED_ALIGN16_U32(s_grid_buf, IqGridWords<TY, STG>::value);
     __shared__ int s_off[8];
     __shared__ uint8_t s_sl[8];
     const int m = grp->n[g];
@@ -6330,20 +6396,22 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_kernel(MmvqIds ids, cons
         s_sl[threadIdx.x] = sl;
         s_off[threadIdx.x] = (int(sl) / ids.x_every) * x_blocks;
     }
-    __syncthreads();
+    const uint32_t* s_grid = stage_iq_grid<TY, STG>(s_grid_buf, int(threadIdx.y) * 32 + int(threadIdx.x), 128);
+    if constexpr (!STG) __syncthreads();
     const int row = int(blockIdx.x) * 4 + int(threadIdx.y);
     if (row >= n_out) return;
     const int lane = int(threadIdx.x), nb = n_in / Fmt<TY>::qk;
     const uint8_t* wr = (const uint8_t*) ids.table[grp->expert[g]] + ids.offset + (size_t) row * row_bytes;
     const block_q8_1* x_base = (const block_q8_1*) ids.x;
     if (m == 1) {
-        const float s = row_dot<TY>(wr, x_base + s_off[0], nb, lane);
-        if (lane == 0) ids.y[(size_t) s_sl[0] * ids.y_stride + row] = s;
+        float s1[1];
+        row_dot_multi_smem<TY, 1, true, STG>(wr, x_base, s_off, 1, nb, lane, s1, s_grid);
+        if (lane == 0) ids.y[(size_t) s_sl[0] * ids.y_stride + row] = s1[0];
         return;
     }
     if (m == 2) {
         float s2[2];
-        row_dot_multi_smem<TY, 2, true>(wr, x_base, s_off, 2, nb, lane, s2);
+        row_dot_multi_smem<TY, 2, true, STG>(wr, x_base, s_off, 2, nb, lane, s2, s_grid);
         if (lane == 0) {
             ids.y[(size_t) s_sl[0] * ids.y_stride + row] = s2[0];
             ids.y[(size_t) s_sl[1] * ids.y_stride + row] = s2[1];
@@ -6352,7 +6420,7 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_kernel(MmvqIds ids, cons
     }
     if (m <= 4) {
         float s4[4];
-        row_dot_multi_smem<TY, 4, false>(wr, x_base, s_off, m, nb, lane, s4);
+        row_dot_multi_smem<TY, 4, false, STG>(wr, x_base, s_off, m, nb, lane, s4, s_grid);
         if (lane == 0) {
 #pragma unroll
             for (int c = 0; c < 4; ++c)
@@ -6361,7 +6429,7 @@ __global__ void __launch_bounds__(128) mmvq_ids_grouped_kernel(MmvqIds ids, cons
         return;
     }
     float s8[8];
-    row_dot_multi_smem<TY, 8, false>(wr, x_base, s_off, m, nb, lane, s8);
+    row_dot_multi_smem<TY, 8, false, STG>(wr, x_base, s_off, m, nb, lane, s8, s_grid);
     if (lane == 0) {
 #pragma unroll
         for (int c = 0; c < 8; ++c)

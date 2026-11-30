@@ -457,20 +457,20 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     ctx = a.context or 8192
     if ctx <= 0:
         S.fail("--context must be positive")
-    vision = a.vision == "yes"
+    vision = a.vision in ("yes", "gpu", "cpu")
     # a family whose picture tower has no Metal kernels ("mac_vision_cpu") reads pictures on the CPU: yes, gpu and cpu
-    # all mean that, and with none of them it is asked, as on a PC (no by default)
+    # all mean that; otherwise yes and gpu run the Metal picture tower and cpu runs on the CPU.
     cpu_tower = bool(fam.get("vision") and fam.get("mac_vision_cpu"))
-    if cpu_tower:
-        if a.vision in ("yes", "gpu", "cpu"):
-            vision = True
-        elif a.vision is None:
-            vision = S.ask("Should the model also read pictures? (its image encoder, on the CPU: a few seconds a "
-                           "picture)", ["y", "n"], "n", a.yes) == "y"
-        if vision and a.vision == "gpu":
+    if fam.get("vision"):
+        if a.vision is None:
+            where = "on the CPU: a few seconds a picture" if cpu_tower else "on Metal"
+            vision = S.ask(f"Should the model also read pictures? (its image encoder, {where})",
+                           ["y", "n"], "n", a.yes) == "y"
+        if vision and cpu_tower and a.vision == "gpu":
             S.warn(f"{fam['title']}'s picture reader has no Metal kernels: it reads pictures on the CPU")
     if vision and not fam.get("vision"):
         S.fail(f"{fam['title']} has no image encoder")
+    vision_gpu = vision and not cpu_tower and a.vision != "cpu"
     models_root = Path(a.models_dir) if a.models_dir else data / "models"
     folder = Path(a.gguf_dir) if a.gguf_dir else models_root / tag
     files = [folder / S.model_file(fam, model, i) for i in range(1, S.model_shards(fam, model)+1)]
@@ -517,7 +517,7 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     use_draft = draft_on and not (a.family == "inkling" and eff_parallel >= 2)
     base = d.get("hf", fam["hf"]).format(q=model)
     for file in files:
-        asset(file, base + file.name + fam.get("remote_suffix", ""))
+        asset(file, base + file.name + d.get("remote_suffix", fam.get("remote_suffix", "")))
     S.check_shards(files)
     draft = None
     if use_draft and d.get("draft_model"):
@@ -581,12 +581,12 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
         cfg["parallel"] = 1
     if vision:
         cfg["vision"] = {"exe": str(vexe), "mmproj": str(mmproj), "model": str(files[0]),
-                         "gpu": not cpu_tower, "max_tokens": a.vision_tokens or fam.get("vision_most", 1024)}
-        if cpu_tower:
+                         "gpu": vision_gpu, "max_tokens": a.vision_tokens or fam.get("vision_most", 1024)}
+        if not vision_gpu:
             cfg["vision"]["threads"] = info.get("perf_cores") or max(1, (os.cpu_count() or 8) // 2)
     S.poly_kv_whole(cfg)
     P.apply_options(cfg["args"], a, previous)
-    headers, why = P.read_headers([*files, *([draft] if draft else [])])
+    headers, why = P.read_headers([*files, *([draft] if draft and draft.suffix.lower() == ".gguf" else [])])
     if getattr(a, "poly_kv", None) == "q8_0" and (
             not headers or headers[0].metadata.get("general.architecture") != "qwen35moe"):
         S.fail("--poly-kv q8_0 requires a verified Qwen35MoE GGUF header")

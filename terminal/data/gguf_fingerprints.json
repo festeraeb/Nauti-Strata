@@ -896,6 +896,23 @@
    ]
   }
  },
+ "inkling/IQ3_S": {
+  "engine": "strata-poly",
+  "archs": [
+   "inkling2_loop",
+   "inkling2"
+  ],
+  "files": [
+   "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+  ],
+  "repo": "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF",
+  "pins": {
+   "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf": [
+    11425259648,
+    "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
+   ]
+  }
+ },
  "inkling/UD-Q3_K_XL": {
   "engine": "strata-poly",
   "archs": [

@@ -4056,6 +4056,121 @@ void bell_add(const ExpertBell* bell, const uint32_t* seq, const float* hy, floa
         throw std::runtime_error(std::string("bell_add: ") + cudaGetErrorString(e));
 }
 
+__global__ void bell_ring_defer_kernel(const void* const* __restrict__ slots, const int32_t* __restrict__ ids,
+                                       const float* __restrict__ w, int n_used, int skip_from, int defer_from,
+                                       int layer, const float* __restrict__ x, float* hx0, float* hx1, int n, int rows,
+                                       ExpertBell* bell, uint32_t* seq) {
+    __shared__ int s_n_imm, s_n_def;
+    __shared__ uint32_t s_ring;
+    if (threadIdx.x == 0) {
+        int e_all[kBellJobs], r_all[kBellJobs], rk_all[kBellJobs];
+        float w_all[kBellJobs];
+        int total_m = 0;
+        for (int t = 0; t < rows && total_m < kBellJobs; ++t) {
+            for (int u = 0; u < n_used && total_m < kBellJobs; ++u) {
+                const int k = t * n_used + u;
+                if (!slots[ids[k]] && u < skip_from) {
+                    e_all[total_m] = ids[k];
+                    r_all[total_m] = t;
+                    rk_all[total_m] = u;
+                    w_all[total_m] = w[k];
+                    ++total_m;
+                }
+            }
+        }
+        int n_imm = 0, n_def = 0;
+        uint8_t is_def[kBellJobs];
+        for (int i = 0; i < total_m; ++i) {
+            bool d = defer_from < n_used;
+            for (int j = 0; j < total_m && d; ++j)
+                if (e_all[j] == e_all[i] && rk_all[j] < defer_from) d = false;
+            is_def[i] = d ? 1 : 0;
+            if (d) ++n_def;
+            else ++n_imm;
+        }
+        s_n_imm = n_imm;
+        s_n_def = n_def;
+        if (total_m > 0) {
+            uint32_t s = ++seq[0];
+            if (s == 0) s = ++seq[0];
+            s_ring = s;
+            BellDeferSlot& ds = bell->dslot[s & 1u];
+            int pi = 0, pd = n_imm;
+            for (int i = 0; i < total_m; ++i) {
+                const int p = is_def[i] ? pd++ : pi++;
+                ds.e[p] = e_all[i];
+                ds.row[p] = r_all[i];
+                ds.w[p] = w_all[i];
+            }
+            ds.layer = layer;
+            ds.n_imm = n_imm;
+            ds.n_def = n_def;
+            ds.rows = rows;
+        } else {
+            s_ring = 0;
+            seq[1] = 0;
+            seq[3] = 0;
+        }
+    }
+    __syncthreads();
+    if (s_ring == 0) return;
+    float* const hx = (s_ring & 1u) ? hx1 : hx0;
+    const int total = rows * n;
+    for (int i = threadIdx.x; i < total; i += blockDim.x) hx[i] = x[i];
+    __threadfence_system();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        bell_poke(&bell->ring, s_ring);
+        __threadfence_system();
+        seq[1] = s_n_imm > 0 ? s_ring : 0;
+        seq[3] = s_n_def > 0 ? s_ring : 0;
+    }
+}
+
+__global__ void bell_add_defer_kernel(const ExpertBell* bell, uint32_t* __restrict__ seq, const float* hy_imm,
+                                      float* __restrict__ imm_acc, const float* hy_def0, const float* hy_def1,
+                                      float* __restrict__ def_acc, int n) {
+    const uint32_t s_imm = seq[1];
+    const uint32_t s_def = seq[2];
+    if (threadIdx.x == 0) {
+        if (s_def != 0) bell_wait_ge(&bell->ack_def, bell, s_def);
+        if (s_imm != 0) bell_wait_ge(&bell->ack, bell, s_imm);
+    }
+    __syncthreads();
+    if (s_def != 0 || s_imm != 0) {
+        __threadfence_system();
+        if (s_imm != 0) {
+            for (int i = threadIdx.x; i < n; i += blockDim.x) imm_acc[i] += *(volatile const float*) (hy_imm + i);
+        }
+        if (s_def != 0 && def_acc != nullptr) {
+            const float* const hd = (s_def & 1u) ? hy_def1 : hy_def0;
+            for (int i = threadIdx.x; i < n; i += blockDim.x) def_acc[i] += *(volatile const float*) (hd + i);
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        seq[2] = seq[3];
+        seq[3] = 0;
+        seq[1] = 0;
+    }
+}
+
+void bell_ring_defer(const void* const* slots, const int32_t* ids, const float* w, int n_used, int skip_from,
+                     int defer_from, int layer, const float* x, float* hx0, float* hx1, int n, ExpertBell* bell,
+                     uint32_t* seq, void* stream, int rows) {
+    bell_ring_defer_kernel<<<1, 256, 0, cs(stream)>>>(slots, ids, w, n_used, skip_from, defer_from, layer, x, hx0, hx1,
+                                                      n, rows, bell, seq);
+    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+        throw std::runtime_error(std::string("bell_ring_defer: ") + cudaGetErrorString(e));
+}
+
+void bell_add_defer(const ExpertBell* bell, uint32_t* seq, const float* hy_imm, float* imm_acc,
+                    const float* hy_def0, const float* hy_def1, float* def_acc, int n, void* stream) {
+    bell_add_defer_kernel<<<1, 512, 0, cs(stream)>>>(bell, seq, hy_imm, imm_acc, hy_def0, hy_def1, def_acc, n);
+    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+        throw std::runtime_error(std::string("bell_add_defer: ") + cudaGetErrorString(e));
+}
+
 void bell_ack(ExpertBell* bell, uint32_t seq, void* stream) {
     bell_ack_kernel<<<1, 1, 0, cs(stream)>>>(bell, seq);
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)

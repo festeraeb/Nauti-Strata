@@ -228,6 +228,25 @@ void ink_softcap(float* logits, int n_keep, int n_all, int rows, float cap, void
 /// LoopCD-Hidden in-place extrapolation: dst[i] += omega * (dst[i] - ref[i]), n values.
 void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void* stream);
 
+/// Expert Deferral for Inkling 2 (non-doorbell single-sequence path: eval/window): injects deferred CPU expert sum
+/// `def` (rows x channels) from the previous MoE step into its target residual stream `dst` through the previous
+/// layer's linear ffn_post_conv weights `prev_w`, and patches `prev_state` (plus optional window snapshots `prev_snap`)
+/// so future tokens see exact convolution history.
+void ink_defer_add(const float* def, float* dst, const float* prev_w, float* prev_state, float* prev_snap,
+                   size_t snap_stride, unsigned snap_bits, int channels, int taps, int rows, void* stream);
+/// Same for multi-sequence step() rows (each row is an independent sequence, no cross-row convolution).
+void ink_defer_add_rows(const float* def, float* dst, const float* prev_w, const InkStateRows& prev_state,
+                        int channels, int taps, int rows, void* stream);
+#if !defined(STRATA_GPU_METAL)
+/// Doorbell merge with Inkling 2 exact ffn_post_conv injection: waits for seq[2] (previous deferred share) and seq[1]
+/// (current immediate share), adds hy_imm -> fo, injects hy_def[seq[2]&1] -> def_dst through prev_w (and patches
+/// prev_state), then advances seq[2] = seq[3], seq[3] = 0, seq[1] = 0.  When prev_w is null, adds hy_def directly onto
+/// def_dst (naive/fo ablation).
+void bell_add_ink_defer(const ExpertBell* bell, uint32_t* seq, const float* hy_imm, float* fo,
+                        const float* hy_def0, const float* hy_def1, float* def_dst, const float* prev_w,
+                        float* prev_state, int channels, int taps, int rows, void* stream);
+#endif
+
 /// One token's ink_conv() of K and V with their states, ink_clip() of Q, K and the relative positions' values,
 /// ink_head_rms() of V, and the stores of K and V as cache row p, or p % ring when ring > 0 (p: pos, or at[0] when the
 /// card holds it), in one launch with the same bits.  Heads of up to 128 values.
@@ -407,10 +426,12 @@ void ds_attend(const float* q, const uint16_t* keys, const uint16_t* vals, const
 size_t ds_attend_floats(int kv_heads);
 /// g = silu(g) * u
 void ds_swiglu(float* g, const float* u, size_t n, void* stream);
-/// A block's inputs beside its first row: rows 1 .. rows - 1 of x (n values a row) = mask; state[0, rank) = 0, *prev
-/// = *token, and ctx = ring row (p0 - 1) % ring_rows (n values), p0 the position of row 0 (p).  rank <= n.
+/// A block's inputs beside its first row: rows 1 .. rows - 1 of x (n values a row) = mask (or mask[(r-1)*n..] when
+/// multi_mask is set); state[0, rank) = 0, *prev = *token, and ctx = ring row (p0 - 1) % ring_rows (n values), p0 the
+/// position of row 0 (p).  rank <= n.
 void ds_block_in(float* x, const float* mask, int n, int rows, const DsPos& p, const long long* token, float* state,
-                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream);
+                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream,
+                 bool multi_mask = false);
 /// in = [state ; BF16 row *prev of w1] (rank values each)
 void ds_markov_in(const float* state, const uint16_t* w1, const int32_t* prev, float* in, int rank, void* stream);
 /// The Markov head's step: raw = ctx_h + ctx_f + bias + sp (3 * rank); gate = sigmoid(raw[0:r]), state = gate *
@@ -423,6 +444,40 @@ void ds_markov_fused(const float* state_in, const uint16_t* w1, const int32_t* p
                      const float* ctx_h, const float* ctx_f, const float* bias, float* state_out, float* latent,
                      void* lat_q8, int rank, void* stream);
 #endif
+// ---- the DFlash2 drafter (a --draft-model file with a candidate selector; Inkling2::ds_block2()) ----
+/// out[t] = the four features of row t side by side (tap k at tap + k * stride, n values a row): 4 * n values a row.
+void ds2_cat(const float* tap, size_t stride, int n, int rows, float* out, void* stream);
+/// Rows 1 .. rows - 1 of x (n values a row) = mask.
+void ds2_block_in(float* x, const float* mask, int n, int rows, void* stream);
+/// One side (0 before the layer's work, 1 after) of the two-tap dynamic grouped convolution over a block's `rows` rows:
+/// out[t] = acc[t] (none: 0) + sum over taps j <= t of (base[side][j] + dyn[t][side][j][channel / group]) * hidden[t - j].
+/// base: [2][taps][n] floats; dyn: a row of dyn_row = 2 * taps * n / group floats a row.  acc and out may be one.
+void ds2_conv(const float* hidden, const float* dyn, int dyn_row, const float* base, int side, int taps, int group,
+              int n, int rows, const float* acc, float* out, void* stream);
+/// The 16 largest of the first n_valid logits of each of `rows` rows (stride apart), descending, into idx and val
+/// (16 a row).
+constexpr int kDs2TopKSplits = 32;   // splits of the vocabulary per row in ds2_topk()
+void ds2_topk(const float* logits, size_t stride, int n_valid, int rows, int32_t* idx, float* val, int32_t* pidx,
+              float* pval, void* stream);
+/// ds2_topk() from the head copy's approximate scores (ds_head_base()'s: rows of n_pad copy-row scores) instead of the
+/// exact logits: the best approximate rows are scored exactly from the Q8_0/Q4_K/Q5_K head ([n_tok][2304]) and the
+/// q8_1 rows hq.  With shortlist, screen slot s maps to real token shortlist[s] (s < n_tok).
+void ds2_screen_topk(const float* approx, int64_t n_pad, int64_t n_tok, int rows, const void* hq, const void* head,
+                     int32_t* idx, float* val, int32_t* pidx, float* pval, void* stream, uint32_t head_type = 8u,
+                     const int32_t* shortlist = nullptr);
+/// The selector's walk over `steps` (at most 7) mask rows: draft s is the best of row s's 16 candidates by cap tanh((logit
+/// + prev_cb[previous token] . gate[s] . succ_cb[candidate]) / cap), the previous token of the first the anchor
+/// (*anchor); BF16 codebooks [vocabulary][rank], gate steps x rank floats.  The pick and its softmax probability over
+/// the 16 into out.
+void ds2_select(const int32_t* idx, const float* val, const float* gate, int rank, const uint16_t* prev_cb,
+                const uint16_t* succ_cb, int steps, const long long* anchor, float cap, int n_tok, Likeliest* out,
+                void* stream);
+/// Single-sync verify+draft bridge: compares greedy picks[0..t-2] against win_tok[1..t-1] on GPU, writes next_pos + j
+/// into ds_at[2*j] and anchor = picks[right].token into ds_at[2*max_rows], and dequantizes row `anchor` of tok_embd
+/// (F32/F16/BF16/Q8_0/Q4_K/Q5_K) directly into out_y[0..n_embd-1].
+void ds_accept_embed(const Likeliest* picks, const int32_t* win_tok, int t, int64_t pos0, int max_rows,
+                     long long* ds_at, const void* tok_embd, uint32_t tok_type, int n_embd, int n_vocab,
+                     float* out_y, void* stream);
 /// A draft's pick from its scores cap tanh((base + fy + fb) / cap) over the first n_keep tokens: the lowest id of the
 /// largest and its softmax probability into out, the id into prev too.  scratch: ds_pick_floats() floats.
 void ds_pick(const float* base, const float* fy, const float* fb, int n_keep, float cap, float* scratch, Likeliest* out,
@@ -450,8 +505,10 @@ struct DsScreen {
 /// Whether a model of this width and Markov rank can screen (the kernels are built for 2,304 and 256).
 bool ds_screens(int n_embd, int rank);
 size_t ds_screen_bytes(int n_in, int64_t n_rows);
-/// The copy of n_rows rows (Q8_0, Q4_K on CUDA/HIP, or Q5_K) of n_in (2,304 or 256) values; it has ds_screen_rows() rows.
-void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type = 8);
+/// The copy of n_rows rows (Q8_0, Q4_K, or Q5_K) of n_in (2,304 or 256) values; it has ds_screen_rows() rows.
+/// With shortlist, copy slot s packs row shortlist[s] of w.
+void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type = 8,
+                    const int32_t* shortlist = nullptr);
 int64_t ds_screen_rows(int64_t n_rows);
 /// by_row (ds_screen_rows() floats) = by_token in the copies' row order
 void ds_screen_order(const float* by_token, int64_t n_rows, float* by_row, void* stream);

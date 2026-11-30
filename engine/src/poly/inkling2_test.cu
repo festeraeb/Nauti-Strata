@@ -2036,6 +2036,47 @@ void case_cuda_win() {
             std::printf("%-66s %d of %d picks differ  %s\n",
                         fmt("ds_screen type %u: top-1 pick = exact ds_pick()", htype).c_str(), id_bad, nd,
                         id_bad ? "FAIL" : "ok");
+
+            // ds2_screen_topk (Q8_0, Q4_K, Q5_K) + shortlist parity against exact ds2_topk
+            Dev<int32_t> dtki_s(nd * 16), dtki_r(nd * 16), dptki(nd * kDs2TopKSplits * 16);
+            Dev<float> dtkv_s(nd * 16), dtkv_r(nd * 16), dptkv(nd * kDs2TopKSplits * 16);
+            ds2_topk(dbase, (size_t) n_rows, (int) n_rows, nd, dtki_r, dtkv_r, dptki, dptkv, stream());
+            ds2_screen_topk(dapprox, ds_screen_rows(n_rows), n_rows, nd, dhq, dhead, dtki_s, dtkv_s, dptki, dptkv,
+                            stream(), htype);
+            const auto is = dtki_s.get(), ir = dtki_r.get();
+            ++checks;
+            int top1_bad = 0;
+            for (int r = 0; r < nd; ++r) top1_bad += is[(size_t) r * 16] != ir[(size_t) r * 16];
+            if (top1_bad) ++failures;
+            std::printf("%-66s %d of %d top-1 differ  %s\n",
+                        fmt("ds2_screen_topk type %u: top-1 = exact ds2_topk()", htype).c_str(), top1_bad, nd,
+                        top1_bad ? "FAIL" : "ok");
+            if (htype == 13u) {
+                // Shortlist subset of 512 token IDs (including all exact top-1 winners)
+                std::vector<int32_t> sl;
+                for (int r = 0; r < nd; ++r)
+                    if (std::find(sl.begin(), sl.end(), ir[(size_t) r * 16]) == sl.end()) sl.push_back(ir[(size_t) r * 16]);
+                for (int32_t id = 0; (int) sl.size() < 512 && id < (int32_t) n_rows; ++id)
+                    if (std::find(sl.begin(), sl.end(), id) == sl.end()) sl.push_back(id);
+                const int64_t n_sl = (int64_t) sl.size();
+                Dev<int32_t> dsl(sl);
+                Dev<uint8_t> dhead_sl(ds_screen_bytes(kEmbd, n_sl));
+                Dev<float> dapprox_sl((size_t) nd * ds_screen_rows(n_sl));
+                ds_screen_pack(dhead, kEmbd, n_sl, dhead_sl, stream(), htype, dsl);
+                DsScreen sc_sl = sc;
+                sc_sl.head_sc = dhead_sl;
+                sc_sl.n_rows = n_sl;
+                ds_head_base(sc_sl, dhq, nd, dapprox_sl, stream());
+                ds2_screen_topk(dapprox_sl, ds_screen_rows(n_sl), n_sl, nd, dhq, dhead, dtki_s, dtkv_s, dptki, dptkv,
+                                stream(), htype, dsl);
+                const auto isl = dtki_s.get();
+                ++checks;
+                int sl_bad = 0;
+                for (int r = 0; r < nd; ++r) sl_bad += isl[(size_t) r * 16] != ir[(size_t) r * 16];
+                if (sl_bad) ++failures;
+                std::printf("%-66s %d of %d top-1 differ  %s\n",
+                            "ds2_screen_topk Q5_K + shortlist: top-1 = exact", sl_bad, nd, sl_bad ? "FAIL" : "ok");
+            }
         }
     }
 }

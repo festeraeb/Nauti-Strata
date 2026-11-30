@@ -17,30 +17,36 @@ import setup  # noqa: E402
 from tools import test_setup_glm as glm_tests  # noqa: E402
 
 FAM = setup.FAMILIES["inkling"]
-SIZES = [("UD-Q4_K_XL", 17629760736), ("UD-Q3_K_XL", 13631779296), ("UD-Q2_K_XL", 9138716608)]
+SIZES = [
+    ("UD-Q4_K_XL", "Inkling-2-Mini-UD-Q4_K_XL.gguf", 17629760736),
+    ("IQ3_S", "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf", 11425259648),
+    ("UD-Q3_K_XL", "Inkling-2-Mini-UD-Q3_K_XL.gguf", 13631779296),
+    ("UD-Q2_K_XL", "Inkling-2-Mini-UD-Q2_K_XL.gguf", 9138716608),
+]
+DFLASH2 = "Inkling-2-Mini-DFlash2-mix.safetensors"
+DFLASH2_PIN = (551600700, "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387")
 DSPARK = "dspark-Inkling-2-Mini-Q8_0.gguf"
 DSPARK_PIN = (402278560, "2ec78510da837e8fc3be54a14757a0c5fbd2d8d9e85a0d92853fafdf674f3773")
 
 
 class Pins(unittest.TestCase):
     def test_the_files(self):
-        self.assertEqual(list(setup.family_models("inkling")), [m for m, _ in SIZES])
+        self.assertEqual(list(setup.family_models("inkling")), [m for m, _, _ in SIZES])
         self.assertRegex(FAM["hf"], r"^https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/[0-9a-f]{40}/"
                                     r"Mainline_Support/$")
-        # DSpark sits at the repository root (no Mainline_Support/ folder, no _file suffix), like mmproj-F16.gguf
-        self.assertRegex(FAM["draft_hf"], r"^https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/[0-9a-f]{40}/$")
-        self.assertEqual(FAM["draft_hf"], FAM["mmproj_hf"])
-        self.assertEqual(setup.ms_file(FAM["draft_hf"] + DSPARK), ("unsloth/Inkling-2-Mini-GGUF", DSPARK))
-        self.assertEqual(list(FAM["sha256"]), [f"Inkling-2-Mini-{m}.gguf" for m, _ in SIZES] + [DSPARK, FAM["mmproj"]])
+        self.assertRegex(FAM["draft_hf"], r"^https://huggingface.co/strata-engine/Inkling-2-Mini-DFlash2/resolve/[0-9a-f]{40}/$")
+        self.assertRegex(FAM["mmproj_hf"], r"^https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/[0-9a-f]{40}/$")
+        self.assertEqual(setup.ms_file(FAM["draft_hf"] + DFLASH2), ("strata-engine/Inkling-2-Mini-DFlash2", DFLASH2))
+        self.assertEqual(list(FAM["sha256"]), [fn for _, fn, _ in SIZES] + [DFLASH2, DSPARK, FAM["mmproj"]])
+        self.assertEqual(FAM["sha256"][DFLASH2], DFLASH2_PIN)
         self.assertEqual(FAM["sha256"][DSPARK], DSPARK_PIN)
-        for size, n in SIZES:
-            file = f"Inkling-2-Mini-{size}.gguf"
+        for size, file, n in SIZES:
             d = FAM["models"][size]
             self.assertEqual((setup.model_file(FAM, size, 1), setup.model_shards(FAM, size)), (file, 1))
-            self.assertEqual(d["draft_model"], DSPARK)
+            self.assertEqual(d["draft_model"], DFLASH2)
             self.assertEqual(FAM["sha256"][file][0], n)
             self.assertRegex(FAM["sha256"][file][1], r"^[0-9a-f]{64}$")
-            self.assertAlmostEqual((n + DSPARK_PIN[0]) / 1e9, d["download_gb"], delta=0.05)
+            self.assertAlmostEqual((n + DFLASH2_PIN[0]) / 1e9, d["download_gb"], delta=0.05)
             self.assertLess(d["arena_gb"], d["download_gb"])
             self.assertEqual(d["ram_gb"], round(setup.poly_ram_need(d, 8.0)), size)
 
@@ -54,19 +60,21 @@ class Main(unittest.TestCase):
     setUp, tearDown, main = glm_tests.Main.setUp, glm_tests.Main.tearDown, glm_tests.Main.main
 
     def test_install_each_size(self):
-        for size, _n in SIZES:
+        for size, file, _n in SIZES:
             with self.subTest(size):
                 self.downloads, self.runs, self.verified = [], [], []
                 code, out, _ = self.main(family="inkling", model=size, ram=64.0, vram=32607 / 1024)
                 self.assertEqual(code, 0, out)
                 cfg = json.loads((self.t / f"strata-inkling-{size.lower()}.json").read_text())
-                file = f"Inkling-2-Mini-{size}.gguf"
-                self.assertEqual(self.downloads, [FAM["hf"] + file + "_file", FAM["draft_hf"] + DSPARK])
-                self.assertEqual(self.verified, [(file, *FAM["sha256"][file]), (DSPARK, *DSPARK_PIN)])
+                d = FAM["models"][size]
+                want_url = d.get("hf", FAM["hf"]) + file + d.get("remote_suffix", FAM.get("remote_suffix", ""))
+                want_draft = (d.get("draft_hf") or FAM["draft_hf"]) + DFLASH2
+                self.assertEqual(self.downloads, [want_url, want_draft])
+                self.assertEqual(self.verified, [(file, *FAM["sha256"][file]), (DFLASH2, *DFLASH2_PIN)])
                 args = cfg["args"]
                 self.assertEqual(Path(args[args.index("--model") + 1]), self.t / "models" / f"inkling-{size}" / file)
                 self.assertEqual(Path(args[args.index("--draft-model") + 1]),
-                                 self.t / "models" / f"inkling-{size}" / DSPARK)
+                                 self.t / "models" / f"inkling-{size}" / DFLASH2)
                 # a card that holds every expert runs the file as it is (small_card_args: none)
                 for flag in ("--tail-skip", "--prompt-batch", "--batch", "--attn-requant",
                              "--loop-bf16", "--expert-swaps"):
@@ -237,11 +245,11 @@ class Main(unittest.TestCase):
         self.downloads = []
         code, out, cfg = self.main(("--mtp", "on"), family="inkling", model="UD-Q3_K_XL", ram=64.0, vram=32607 / 1024)
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.downloads, [FAM["draft_hf"] + DSPARK])
+        self.assertEqual(self.downloads, [FAM["draft_hf"] + DFLASH2])
         self.assertIn("--draft-model", cfg["args"])
         self.assertNotIn("mtp", cfg)
 
-        # An 8 GB card holding part of the experts leaves DSpark off by default, and --mtp on opts in explicitly
+        # An 8 GB card holding part of the experts leaves drafting off by default, and --mtp on opts in explicitly
         self.downloads = []
         code, out, cfg = self.main(family="inkling", model="UD-Q3_K_XL", ram=32.0, vram=8188 / 1024)
         self.assertEqual(code, 0, out)
@@ -254,13 +262,13 @@ class Main(unittest.TestCase):
         mine = self.t / "own"
         mine.mkdir()
         (mine / "Inkling-2-Mini-UD-Q3_K_XL.gguf").write_bytes(b"")
-        (mine / DSPARK).write_bytes(b"")
+        (mine / DFLASH2).write_bytes(b"")
         self.downloads, self.verified = [], []
         code, out, cfg = self.main(("--gguf-dir", str(mine)), family="inkling", model="UD-Q3_K_XL", ram=64.0,
                                    vram=32607 / 1024)
         self.assertEqual((code, self.downloads), (0, []), out)
-        self.assertEqual([v[0] for v in self.verified], ["Inkling-2-Mini-UD-Q3_K_XL.gguf", DSPARK])
-        self.assertEqual(Path(cfg["args"][cfg["args"].index("--draft-model") + 1]), mine / DSPARK)
+        self.assertEqual([v[0] for v in self.verified], ["Inkling-2-Mini-UD-Q3_K_XL.gguf", DFLASH2])
+        self.assertEqual(Path(cfg["args"][cfg["args"].index("--draft-model") + 1]), mine / DFLASH2)
 
         # AMD HIP skips DSpark automatically
         amd = [{"index": 0, "name": "AMD Radeon RX 9070 XT", "vram_gb": 16.0, "arch": "gfx1201", "driver": "hip",

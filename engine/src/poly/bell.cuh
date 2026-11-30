@@ -51,4 +51,12 @@ __device__ __forceinline__ void bell_wait(const ExpertBell* bell, uint32_t r) {
 #endif
 }
 
+/// One thread: wait until *ack_ptr has reached or passed ring r (wrap-safe) or the host gave up (abort).
+__device__ __forceinline__ void bell_wait_ge(const volatile uint32_t* ack_ptr, const ExpertBell* bell, uint32_t r) {
+    while ((int32_t) (bell_peek(ack_ptr) - r) < 0 && !bell_peek(&bell->abort)) bell_pause();
+#if defined(__HIP_DEVICE_COMPILE__)
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
+#endif
+}
+
 }  // namespace strata::poly

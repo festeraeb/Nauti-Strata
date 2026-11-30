@@ -235,6 +235,7 @@ class Main(unittest.TestCase):
         (self.t / "data").mkdir()
         (self.t / "data" / "expert-profile-glm.txt").write_text("3 0 7\n")
         (self.t / "data" / "expert-profile-glm-reap50.txt").write_text("3 1 5\n")
+        (self.t / "data" / "expert-profile-inkling-mini.txt").write_text("0 0 1\n")
         self.downloads, self.runs, self.verified, self.built = [], [], [], []
         self.portable = None
 

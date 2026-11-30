@@ -149,6 +149,47 @@ int main() {
     check(c.after_ask > 0.9 * c.steady, "nor does one stalled ask", c.after_ask);
     check(c.after_cold > 0.9 * c.steady, "they begin when windows begin to pay", c.after_cold);
     check(c.dear_rate > 0.97 * alone, "where a window does not pay, looking again costs under 3%", c.dear_rate / alone);
+
+    // AngelSpec D-cut: fast full-VRAM GPU (step = 0.05) should keep deeper windows; slow verify (step = 0.45) with
+    // overconfident tail probabilities should truncate and beat naive full-block verify.
+    {
+        std::mt19937 rng{4242};
+        std::uniform_real_distribution<double> u(0.0, 1.0);
+        // Overconfident top-16 probabilities (reported ~0.85 while true acceptance decays by slot)
+        const double true_p[7] = {0.82, 0.72, 0.60, 0.45, 0.30, 0.20, 0.15};
+        const float rep_p[7] = {0.92f, 0.88f, 0.85f, 0.80f, 0.75f, 0.70f, 0.65f};
+        auto run_sim = [&](double step, bool use_dcut) {
+            Guesses g;
+            DraftPolicy pol{8};
+            double tot_ms = 0.0;
+            long long tot_tok = 0, tot_k = 0;
+            const int rounds = 600;
+            for (int r = 0; r < rounds; ++r) {
+                g.begin(true, pol, true);
+                const int k = use_dcut ? g.choose_block(rep_p, 7, 1.5) : 7;
+                int ok = 0;
+                while (ok < k && u(rng) < true_p[ok]) ++ok;
+                const double vms = 10.0 * (1.0 + step * double(k));
+                const double ms = vms + 1.5;
+                if (use_dcut) g.observe_block(k, ok);
+                g.end(1 + k, 1 + ok, ms, false);
+                if (r >= 100) {
+                    tot_ms += ms;
+                    tot_tok += 1 + ok;
+                    tot_k += k;
+                }
+            }
+            return std::pair<double, double>{1000.0 * double(tot_tok) / tot_ms, double(tot_k) / 500.0};
+        };
+        const auto [fast_rate, fast_k] = run_sim(0.05, true);
+        const auto [fast_full, _f] = run_sim(0.05, false);
+        const auto [slow_dcut, slow_k] = run_sim(0.45, true);
+        const auto [slow_full, _s] = run_sim(0.45, false);
+        check(fast_k > slow_k + 1.0, "D-cut keeps deeper windows on fast GPU than slow verify", fast_k - slow_k);
+        check(slow_dcut > slow_full * 1.10, "D-cut beats naive full-block when verify is expensive", slow_dcut / slow_full);
+        check(fast_rate >= fast_full * 0.99 && fast_rate > 205.0,
+              "D-cut matches or beats full-block on fast full-VRAM GPU", fast_rate / fast_full);
+    }
     std::printf("guesses_test: %d checks passed\n", checks);
     return 0;
 }

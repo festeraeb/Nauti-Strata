@@ -631,6 +631,51 @@ void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void
     elem(a, 3, n, stream);
 }
 
+namespace {
+const void* map_gpu_ptr(const void* p) {
+    if (!p) return nullptr;
+    void* mapped = nullptr;
+    const auto rc = gpu::host_device_pointer_raw(&mapped, const_cast<void*>(p));
+    if (rc != gpu::kSuccess) throw std::runtime_error(gpu::error_string(rc));
+    return mapped;
+}
+}  // namespace
+
+void ink_defer_add(const float* def, float* dst, const float* prev_w, float* prev_state, float* prev_snap,
+                   size_t snap_stride, unsigned snap_bits, int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kConvFew || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add: 2 to 8 taps, 1 to 8 rows");
+    Args a;
+    a.p[0] = map_gpu_ptr(def);
+    a.p[1] = map_gpu_ptr(dst);
+    a.p[2] = map_gpu_ptr(prev_w);
+    a.p[3] = map_gpu_ptr(prev_state);
+    a.p[4] = snap_bits ? map_gpu_ptr(prev_snap) : nullptr;
+    a.n[0] = channels;
+    a.n[1] = taps;
+    a.n[2] = rows;
+    a.n[3] = (int) snap_bits;
+    a.stride = snap_stride;
+    a.f[0] = 1.0f / std::sqrt((float) (taps + 1));
+    run("ink_defer_add", a, stream, {blocks((size_t) channels, 256), 1, 1}, 256);
+}
+
+void ink_defer_add_rows(const float* def, float* dst, const float* prev_w, const InkStateRows& prev_state,
+                        int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kInkRows || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add_rows: 2 to 8 taps, 1 to kInkRows rows");
+    Args a;
+    a.p[0] = map_gpu_ptr(def);
+    a.p[1] = map_gpu_ptr(dst);
+    a.p[2] = map_gpu_ptr(prev_w);
+    for (int t = 0; t < rows; ++t) a.p[3 + t] = map_gpu_ptr(prev_state.p[t]);
+    a.n[0] = channels;
+    a.n[1] = taps;
+    a.n[2] = rows;
+    a.f[0] = 1.0f / std::sqrt((float) (taps + 1));
+    run("ink_defer_add_rows", a, stream, {blocks((size_t) channels, 256), uint32_t(rows), 1}, 256);
+}
+
 // ---- the attention ----
 
 // online softmax: no scores are written out
@@ -813,7 +858,8 @@ void ink_warmup() {
                               "ink_gate", "ink_conv_few", "ink_conv_rows", "ink_conv_tail", "ink_moe_conv_add",
                               "ink_moe_conv_add_rows", "ink_moe_sum_rows", "ink_conv_mix_3_1", "ink_conv_mix_3_4",
                               "ink_moe_conv_mix_3_1", "ink_moe_conv_mix_3_4", "ink_conv_mix_rows_3_1",
-                              "ink_conv_mix_rows_3_4", "ink_clips", "ink_qkv", "ink_qkv_win", "ink_elem", "ink_situ",
+                              "ink_conv_mix_rows_3_4", "ink_defer_add", "ink_defer_add_rows", "ink_clips", "ink_qkv",
+                              "ink_qkv_win", "ink_elem", "ink_situ",
                               "ink_attn_128", "ink_attn_join", "ink_attn_128_fused", "ink_attn_128_sg8",
                               "ink_attn_join_sg8", "ink_attn_128_sg_rows", "ink_attn_join_sg_rows"})
             gpu::metal::pipeline("poly_inkling", source().c_str(), k, err);
@@ -825,7 +871,7 @@ void ink_warmup() {
 // ---- the DSpark drafter (inkling.metal's ds_*) ----
 
 namespace {
-constexpr int kDsRows = 24, kDsSplits = 64, kDsPart = 130, kDsPickParts = 128;
+constexpr int kDsRows = 32, kDsSplits = 64, kDsPart = 130, kDsPickParts = 128;
 void ds_cap(Args& a, int64_t cap, int at) {
     a.n[at] = int(uint32_t(cap));
     a.n[at + 1] = int(uint32_t(uint64_t(cap) >> 32));
@@ -876,7 +922,9 @@ void ds_attend_q8(const float* q, const uint16_t* keys, const uint16_t* vals, co
     ds_cap(a, cap, 4);
     a.f[0] = scale;
     a.pos = p.pos0;
-    const uint32_t pth = uint32_t(32 * std::max(1, std::min(rows * (heads / kv_heads), kDsRows)));
+    const uint32_t max_th = pipe_max_threads("ds_part") & ~31u;
+    const uint32_t want_th = uint32_t(32 * std::max(1, std::min(rows * (heads / kv_heads), kDsRows)));
+    const uint32_t pth = std::min<uint32_t>(want_th, max_th ? max_th : 256u);
     run("ds_part", a, stream, {uint32_t(kv_heads), uint32_t(kDsSplits), 1}, pth);
     run("ds_join", a, stream, {uint32_t(rows), uint32_t(heads), 1}, 128);
 }
@@ -894,12 +942,92 @@ void ds_swiglu(float* g, const float* u, size_t n, void* stream) {
 }
 
 void ds_block_in(float* x, const float* mask, int n, int rows, const DsPos& p, const long long* token, float* state,
-                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream) {
+                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream, bool multi_mask) {
     Args a;
     a.p[0] = x, a.p[1] = mask, a.p[2] = p.at, a.p[3] = token, a.p[4] = state, a.p[5] = prev, a.p[6] = ring, a.p[7] = ctx;
-    a.n[1] = n, a.n[2] = rows, a.n[3] = rank, a.n[4] = ring_rows;
+    a.n[1] = n, a.n[2] = rows, a.n[3] = rank, a.n[4] = ring_rows, a.n[5] = multi_mask ? 1 : 0;
     a.pos = p.pos0;
     ds_elem(a, 1, (size_t) n, stream);
+}
+
+void ds2_cat(const float* tap, size_t stride, int n, int rows, float* out, void* stream) {
+    if (rows <= 0) return;
+    Args a;
+    a.p[0] = tap, a.p[1] = out;
+    a.stride = stride;
+    a.n[0] = n;
+    run("ds2_cat", a, stream, {uint32_t(rows), 4, 1}, 256);
+}
+
+void ds2_block_in(float* x, const float* mask, int n, int rows, void* stream) {
+    if (rows <= 1 || n <= 0) return;
+    Args a;
+    a.p[0] = x, a.p[1] = mask;
+    a.n[1] = n, a.n[2] = rows;
+    ds_elem(a, 4, (size_t) n, stream);
+}
+
+void ds2_conv(const float* hidden, const float* dyn, int dyn_row, const float* base, int side, int taps, int group,
+              int n, int rows, const float* acc, float* out, void* stream) {
+    if (rows <= 0 || n <= 0) return;
+    Args a;
+    a.p[0] = hidden, a.p[1] = dyn, a.p[2] = base, a.p[3] = acc, a.p[4] = out;
+    a.n[0] = dyn_row, a.n[1] = side, a.n[2] = taps, a.n[3] = group, a.n[4] = n;
+    run("ds2_conv", a, stream, {blocks((size_t) n, 256), uint32_t(rows), 1}, 256);
+}
+
+void ds2_topk(const float* logits, size_t stride, int n_valid, int rows, int32_t* idx, float* val, int32_t* pidx,
+              float* pval, void* stream) {
+    if (rows <= 0) return;
+    Args p;
+    p.p[0] = logits, p.p[1] = pidx, p.p[2] = pval;
+    p.stride = stride;
+    p.n[0] = n_valid;
+    run("ds2_topk_part", p, stream, {uint32_t(rows), uint32_t(kDs2TopKSplits), 1}, 128);
+    Args m;
+    m.p[0] = pidx, m.p[1] = pval, m.p[2] = idx, m.p[3] = val;
+    run("ds2_topk_merge", m, stream, {uint32_t(rows), 1, 1}, 256);
+}
+
+void ds2_screen_topk(const float* approx, int64_t n_pad, int64_t n_tok, int rows, const void* hq, const void* head,
+                     int32_t* idx, float* val, int32_t* pidx, float* pval, void* stream, uint32_t head_type,
+                     const int32_t* shortlist) {
+    if (rows < 1 || rows > 7) throw std::logic_error("ds2_screen_topk: 1 to 7 rows");
+    if (head_type != 8u && head_type != 12u && head_type != 13u)
+        throw std::invalid_argument("ds2_screen_topk: Q8_0, Q4_K or Q5_K");
+    Args p;
+    p.p[0] = approx, p.p[1] = pidx, p.p[2] = pval;
+    p.stride = (size_t) n_pad;
+    p.n[0] = (int) n_pad;
+    run("ds2_topk_part", p, stream, {uint32_t(rows), uint32_t(kDs2TopKSplits), 1}, 128);
+    Args f;
+    f.p[0] = pidx, f.p[1] = pval, f.p[2] = hq, f.p[3] = head, f.p[4] = idx, f.p[5] = val, f.p[6] = shortlist;
+    f.n[0] = (int) ((n_tok + 31) / 32);
+    f.n[1] = (int) n_tok;
+    f.n[2] = (int) head_type;
+    run("ds2_screen_final", f, stream, {uint32_t(rows), 1, 1}, 256);
+}
+
+void ds2_select(const int32_t* idx, const float* val, const float* gate, int rank, const uint16_t* prev_cb,
+                const uint16_t* succ_cb, int steps, const long long* anchor, float cap, int n_tok, Likeliest* out,
+                void* stream) {
+    if (rank > 512) throw std::logic_error("ds2_select: the selector's rank is more than it holds");
+    if (steps <= 0) return;
+    Args a;
+    a.p[0] = idx, a.p[1] = val, a.p[2] = gate, a.p[3] = prev_cb, a.p[4] = succ_cb, a.p[5] = anchor, a.p[6] = out;
+    a.n[0] = rank, a.n[1] = steps, a.n[2] = n_tok;
+    a.f[0] = cap;
+    run("ds2_select", a, stream, {1, 1, 1}, 512);
+}
+
+void ds_accept_embed(const Likeliest* picks, const int32_t* win_tok, int t, int64_t pos0, int max_rows,
+                     long long* ds_at, const void* tok_embd, uint32_t tok_type, int n_embd, int n_vocab,
+                     float* out_y, void* stream) {
+    Args a;
+    a.p[0] = picks, a.p[1] = win_tok, a.p[2] = ds_at, a.p[3] = tok_embd, a.p[4] = out_y;
+    a.n[0] = t, a.n[1] = max_rows, a.n[2] = (int) tok_type, a.n[3] = n_embd, a.n[4] = n_vocab;
+    a.pos = pos0;
+    run("ds_accept_embed", a, stream, {1, 1, 1}, 256);
 }
 
 void ds_markov_in(const float* state, const uint16_t* w1, const int32_t* prev, float* in, int rank, void* stream) {
@@ -953,14 +1081,16 @@ bool ds_screens(int n_embd, int rank) {
 size_t ds_screen_bytes(int n_in, int64_t n_rows) {
     return (size_t) scr_tiles(n_rows) * (size_t) (n_in / 64) * 32 * (16 + 4);
 }
-void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type) {
+void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type,
+                    const int32_t* shortlist) {
     if (n_in != 2304 && n_in != 256) throw std::invalid_argument("ds_screen_pack: width 2304 or 256");
-    if (type != 8u && type != 13u) throw std::invalid_argument("ds_screen_pack: Q8_0 or Q5_K");
+    if (type != 8u && type != 12u && type != 13u) throw std::invalid_argument("ds_screen_pack: Q8_0, Q4_K or Q5_K");
     const int64_t tiles = scr_tiles(n_rows);
     Args a;
     a.p[0] = w;
     a.p[1] = copy;
     a.p[2] = scr_scales_ptr(copy, n_in, n_rows);
+    a.p[3] = shortlist;
     a.n[0] = n_in;
     a.n[1] = (int) n_rows;
     a.n[2] = (int) tiles;
@@ -969,8 +1099,9 @@ void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* s
     run("ds_scr_pack", a, stream, {blocks(total, 256), 1, 1}, 256);
     static const bool warmed = [] {
         std::string err;
-        for (const char* k : {"ds_scr_base", "ds_scr_base_3", "ds_scr_step", "ds_scr_final", "ds_part", "ds_join",
-                              "ds_rope", "ds_elem", "ds_mix", "ds_scr_order"})
+        for (const char* k : {"ds_scr_base", "ds_scr_base_3", "ds_scr_base_7", "ds_scr_step", "ds_scr_final", "ds_part",
+                              "ds_join", "ds_rope", "ds_elem", "ds_mix", "ds_scr_order", "ds2_cat", "ds2_conv",
+                              "ds2_topk_part", "ds2_topk_merge", "ds2_screen_final", "ds2_select", "ds_accept_embed"})
             gpu::metal::pipeline("poly_inkling", source().c_str(), k, err);
         return true;
     }();
@@ -1001,7 +1132,8 @@ void ds_head_base(const DsScreen& h, const void* hq, int rows, float* approx, vo
     a.n[0] = rows;
     a.n[1] = (int) tiles;
     a.n[2] = (int) (tiles * 32);
-    run(rows == 3 ? "ds_scr_base_3" : "ds_scr_base", a, stream, {blocks((size_t) tiles, kScrBaseTiles), 1, 1}, 128);
+    const char* k = rows == 3 ? "ds_scr_base_3" : rows == 7 ? "ds_scr_base_7" : "ds_scr_base";
+    run(k, a, stream, {blocks((size_t) tiles, kScrBaseTiles), 1, 1}, 128);
 }
 void ds_head_pick(const DsScreen& h, const void* hq, const void* latq, const float* approx, int i, void* scratch,
                   int32_t* prev, Likeliest* out, void* stream) {

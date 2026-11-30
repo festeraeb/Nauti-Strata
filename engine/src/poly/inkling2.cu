@@ -5,6 +5,7 @@
 // The attention of a few tokens reads a key or a value with a warp, its lanes side by side: ink_attend().
 // q81_div(): a block's scale divided as native_mmvq.cu's --use_fast_math division does it (q8_1_finite.hpp)
 #define STRATA_Q81_FASTMATH_DIV 1
+#include "bell.cuh"
 #include "inkling2_kernels.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/kernels/q8_1_finite.hpp"
@@ -1147,18 +1148,33 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_kernel(ConvMixArgs c
     for (int s = 0; s < NS; ++s)
 #pragma unroll
         for (int k = 0; k <= NQ; ++k) sum[s][k] = 0.0f;
+    const bool fast4 = (c.taps == 4);
 #pragma unroll
     for (int h = 0; h < kMixHeld; ++h) {
         const int i = tid + h * kMixThreads;
         if (i < n_embd) {
             const float x0 = c.cx[i];
             float cacc = 0.0f;
-            for (int j = 0; j < c.taps - 1; ++j)
-                cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
-            cacc += x0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+            if (fast4) {
+                const float4 cw4 = reinterpret_cast<const float4*>(c.cw)[i];
+                const float s0 = c.state[i];
+                const float s1 = c.state[size_t(n_embd) + i];
+                const float s2 = c.state[size_t(2) * n_embd + i];
+                cacc += s0 * cw4.x;
+                cacc += s1 * cw4.y;
+                cacc += s2 * cw4.z;
+                cacc += x0 * cw4.w;
+                c.state[i] = s1;
+                c.state[size_t(n_embd) + i] = s2;
+                c.state[size_t(2) * n_embd + i] = x0;
+            } else {
+                for (int j = 0; j < c.taps - 1; ++j)
+                    cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
+                cacc += x0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+                conv_state_at(c.cx, c.state, n_embd, c.taps, 1, i);
+            }
             const float y = (x0 + cacc) * c.cnorm;
             c.ao[i] = y;
-            conv_state_at(c.cx, c.state, n_embd, c.taps, 1, i);
             const float old_r = c.acc[i];
             float new_r;
             if (c.mode == 0) {
@@ -1196,17 +1212,31 @@ __global__ void __launch_bounds__(kMixThreads) ink_conv_mix_rows_kernel(ConvMixA
     for (int s = 0; s < NS; ++s)
 #pragma unroll
         for (int k = 0; k <= NQ; ++k) sum[s][k] = 0.0f;
+    const bool fast4 = (c.taps == 4);
 #pragma unroll
     for (int h = 0; h < kMixHeld; ++h) {
         const int i = tid + h * kMixThreads;
         if (i < n_embd) {
+            const float xt = c.cx[row + i];
             float cacc = 0.0f;
-            for (int j = 0; j < c.taps; ++j) {
-                const int u = t - (c.taps - 1 - j);
-                const float pv = u >= 0 ? c.cx[size_t(u) * n_embd + i] : c.state[size_t(c.taps - 1 + u) * n_embd + i];
-                cacc += pv * c.cw[size_t(i) * c.taps + j];
+            if (fast4) {
+                const float4 cw4 = reinterpret_cast<const float4*>(c.cw)[i];
+                const float p0 = t >= 3 ? c.cx[size_t(t - 3) * n_embd + i] : c.state[size_t(t) * n_embd + i];
+                const float p1 = t >= 2 ? c.cx[size_t(t - 2) * n_embd + i] : c.state[size_t(t + 1) * n_embd + i];
+                const float p2 = t >= 1 ? c.cx[size_t(t - 1) * n_embd + i] : c.state[size_t(t + 2) * n_embd + i];
+                cacc += p0 * cw4.x;
+                cacc += p1 * cw4.y;
+                cacc += p2 * cw4.z;
+                cacc += xt * cw4.w;
+            } else {
+                for (int j = 0; j < c.taps; ++j) {
+                    const int u = t - (c.taps - 1 - j);
+                    const float pv =
+                        u >= 0 ? c.cx[size_t(u) * n_embd + i] : c.state[size_t(c.taps - 1 + u) * n_embd + i];
+                    cacc += pv * c.cw[size_t(i) * c.taps + j];
+                }
             }
-            const float y = (c.cx[row + i] + cacc) * c.cnorm;
+            const float y = (xt + cacc) * c.cnorm;
             c.ao[row + i] = y;
             const float old_r = c.acc[row + i];
             float new_r;
@@ -1254,31 +1284,49 @@ template <int NS, int NQ>
 __global__ void __launch_bounds__(kMixThreads) ink_moe_conv_mix_kernel(MoeConvMixArgs c, int n_embd) {
     pdl_trigger();
     pdl_wait();
+    __shared__ float swk[16];
     const int tid = threadIdx.x;
+    if (tid < c.n_used && tid < 16) swk[tid] = c.mscale ? c.mw[tid] * c.mscale[c.mids[tid]] : c.mw[tid];
+    __syncthreads();
     float x[kMixHeld][NS];
     float sum[NS][1 + NQ];
 #pragma unroll
     for (int s = 0; s < NS; ++s)
 #pragma unroll
         for (int k = 0; k <= NQ; ++k) sum[s][k] = 0.0f;
+    const bool fast4 = (c.taps == 4);
 #pragma unroll
     for (int h = 0; h < kMixHeld; ++h) {
         const int i = tid + h * kMixThreads;
         if (i < n_embd) {
             float ms = 0.0f;
             for (int k = 0; k < c.n_used; ++k) {
-                const float wk = c.mscale ? c.mw[k] * c.mscale[c.mids[k]] : c.mw[k];
+                const float wk = k < 16 ? swk[k] : (c.mscale ? c.mw[k] * c.mscale[c.mids[k]] : c.mw[k]);
                 ms += wk * c.mx[size_t(k) * n_embd + i];
             }
             const float f0 = 0.0f + ms;
             c.fo[i] = f0;
             float cacc = 0.0f;
-            for (int j = 0; j < c.taps - 1; ++j)
-                cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
-            cacc += f0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+            if (fast4) {
+                const float4 cw4 = reinterpret_cast<const float4*>(c.cw)[i];
+                const float s0 = c.state[i];
+                const float s1 = c.state[size_t(n_embd) + i];
+                const float s2 = c.state[size_t(2) * n_embd + i];
+                cacc += s0 * cw4.x;
+                cacc += s1 * cw4.y;
+                cacc += s2 * cw4.z;
+                cacc += f0 * cw4.w;
+                c.state[i] = s1;
+                c.state[size_t(n_embd) + i] = s2;
+                c.state[size_t(2) * n_embd + i] = f0;
+            } else {
+                for (int j = 0; j < c.taps - 1; ++j)
+                    cacc += c.state[size_t(j) * n_embd + i] * c.cw[size_t(i) * c.taps + j];
+                cacc += f0 * c.cw[size_t(i) * c.taps + (c.taps - 1)];
+                conv_state_at(c.fo, c.state, n_embd, c.taps, 1, i);
+            }
             const float y = (f0 + cacc) * c.cnorm;
             c.fc[i] = y;
-            conv_state_at(c.fo, c.state, n_embd, c.taps, 1, i);
             const float new_r = c.acc[i] + y * c.a_scale;
             c.acc[i] = new_r;
             float q[NQ];
@@ -1483,6 +1531,123 @@ __global__ void ink_loopcd_extrap_kernel(float* dst, const float* __restrict__ r
     if (i < n) {
         const float v = dst[i];
         dst[i] = v + omega * (v - ref[i]);
+    }
+}
+
+__global__ void ink_defer_add_kernel(const float* __restrict__ def, float* __restrict__ dst,
+                                     const float* __restrict__ prev_w, float* __restrict__ prev_state,
+                                     float* __restrict__ prev_snap, size_t snap_stride, unsigned snap_bits,
+                                     int channels, int taps, int rows, float norm) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= channels) return;
+    if (!prev_w) {
+        for (int t = 0; t < rows; ++t) {
+            const size_t idx = size_t(t) * channels + c;
+            dst[idx] += def[idx];
+        }
+        return;
+    }
+    float w_c[8], d_t[8];
+    for (int j = 0; j < taps; ++j) w_c[j] = prev_w[size_t(c) * taps + j];
+    for (int t = 0; t < rows; ++t) d_t[t] = def[size_t(t) * channels + c];
+    for (int t = 0; t < rows; ++t) {
+        float acc = 0.0f;
+        for (int k = 0; k < taps && k <= t; ++k) acc += d_t[t - k] * w_c[taps - 1 - k];
+        dst[size_t(t) * channels + c] += (d_t[t] + acc) * norm;
+    }
+    const int keep = taps - 1;
+    if (prev_state) {
+        for (int k = 0; k < keep; ++k) {
+            const int u = rows - keep + k;
+            if (u >= 0) prev_state[size_t(k) * channels + c] += d_t[u];
+        }
+    }
+    if (prev_snap && snap_bits) {
+        int sidx = 0;
+        for (unsigned b = snap_bits; b; b &= b - 1, ++sidx) {
+            const int r_snap = __ffs(b);
+            float* sp = prev_snap + size_t(sidx) * snap_stride;
+            for (int k = 0; k < keep; ++k) {
+                const int u = r_snap - keep + k;
+                if (u >= 0) sp[size_t(k) * channels + c] += d_t[u];
+            }
+        }
+    }
+}
+
+__global__ void ink_defer_add_rows_kernel(const float* __restrict__ def, float* __restrict__ dst,
+                                          const float* __restrict__ prev_w, InkStateRows prev_state,
+                                          int channels, int taps, float norm) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= channels) return;
+    const int t = blockIdx.y;
+    const size_t idx = size_t(t) * channels + c;
+    const float d = def[idx];
+    if (!prev_w) {
+        dst[idx] += d;
+        return;
+    }
+    const float y = d * (1.0f + prev_w[size_t(c) * taps + (taps - 1)]) * norm;
+    dst[idx] += y;
+    if (prev_state.p[t]) prev_state.p[t][size_t(taps - 2) * channels + c] += d;
+}
+
+__global__ void bell_add_ink_defer_kernel(const ExpertBell* bell, uint32_t* __restrict__ seq, const float* hy_imm,
+                                          float* __restrict__ fo, const float* hy_def0, const float* hy_def1,
+                                          float* __restrict__ def_dst, const float* __restrict__ prev_w,
+                                          float* __restrict__ prev_state, int channels, int taps, int rows,
+                                          float norm) {
+    const uint32_t s_imm = seq[1];
+    const uint32_t s_def = seq[2];
+    if (threadIdx.x == 0) {
+        if (s_def != 0) bell_wait_ge(&bell->ack_def, bell, s_def);
+        if (s_imm != 0) bell_wait_ge(&bell->ack, bell, s_imm);
+    }
+    __syncthreads();
+    if (s_def != 0 || s_imm != 0) {
+        __threadfence_system();
+        const int total = rows * channels;
+        if (s_imm != 0) {
+            for (int i = threadIdx.x; i < total; i += blockDim.x) fo[i] += *(volatile const float*) (hy_imm + i);
+        }
+        if (s_def != 0 && def_dst != nullptr) {
+            const float* const hd = (s_def & 1u) ? hy_def1 : hy_def0;
+            if (!prev_w) {
+                for (int i = threadIdx.x; i < total; i += blockDim.x)
+                    def_dst[i] += *(volatile const float*) (hd + i);
+            } else if (rows == 1) {
+                for (int c = threadIdx.x; c < channels; c += blockDim.x) {
+                    const float d = *(volatile const float*) (hd + c);
+                    const float y = d * (1.0f + prev_w[size_t(c) * taps + (taps - 1)]) * norm;
+                    def_dst[c] += y;
+                    if (prev_state) prev_state[size_t(taps - 2) * channels + c] += d;
+                }
+            } else {
+                const int keep = taps - 1;
+                for (int c = threadIdx.x; c < channels; c += blockDim.x) {
+                    float w_c[8], d_t[8];
+                    for (int j = 0; j < taps; ++j) w_c[j] = prev_w[size_t(c) * taps + j];
+                    for (int t = 0; t < rows; ++t) d_t[t] = *(volatile const float*) (hd + size_t(t) * channels + c);
+                    for (int t = 0; t < rows; ++t) {
+                        float acc = 0.0f;
+                        for (int k = 0; k < taps && k <= t; ++k) acc += d_t[t - k] * w_c[taps - 1 - k];
+                        def_dst[size_t(t) * channels + c] += (d_t[t] + acc) * norm;
+                    }
+                    if (prev_state) {
+                        for (int k = 0; k < keep; ++k) {
+                            const int u = rows - keep + k;
+                            if (u >= 0) prev_state[size_t(k) * channels + c] += d_t[u];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        seq[2] = seq[3];
+        seq[3] = 0;
+        seq[1] = 0;
     }
 }
 
@@ -4165,6 +4330,37 @@ void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void
     launched("ink_loopcd_extrap");
 }
 
+void ink_defer_add(const float* def, float* dst, const float* prev_w, float* prev_state, float* prev_snap,
+                   size_t snap_stride, unsigned snap_bits, int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kConvFew || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add: 2 to 8 taps, 1 to 8 rows");
+    const float norm = 1.0f / std::sqrt((float) (taps + 1));
+    ink_defer_add_kernel<<<grid((size_t) channels, 256), 256, 0, cs(stream)>>>(
+        def, dst, prev_w, prev_state, prev_snap, snap_stride, snap_bits, channels, taps, rows, norm);
+    launched("ink_defer_add");
+}
+
+void ink_defer_add_rows(const float* def, float* dst, const float* prev_w, const InkStateRows& prev_state,
+                        int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kInkRows || taps < 2 || taps > 8)
+        throw std::invalid_argument("ink_defer_add_rows: 2 to 8 taps, 1 to kInkRows rows");
+    const float norm = 1.0f / std::sqrt((float) (taps + 1));
+    ink_defer_add_rows_kernel<<<dim3(grid((size_t) channels, 256), rows), 256, 0, cs(stream)>>>(
+        def, dst, prev_w, prev_state, channels, taps, norm);
+    launched("ink_defer_add_rows");
+}
+
+void bell_add_ink_defer(const ExpertBell* bell, uint32_t* seq, const float* hy_imm, float* fo,
+                        const float* hy_def0, const float* hy_def1, float* def_dst, const float* prev_w,
+                        float* prev_state, int channels, int taps, int rows, void* stream) {
+    if (rows < 1 || rows > kConvFew || taps < 2 || taps > 8)
+        throw std::invalid_argument("bell_add_ink_defer: 2 to 8 taps, 1 to 8 rows");
+    const float norm = 1.0f / std::sqrt((float) (taps + 1));
+    bell_add_ink_defer_kernel<<<1, 512, 0, cs(stream)>>>(
+        bell, seq, hy_imm, fo, hy_def0, hy_def1, def_dst, prev_w, prev_state, channels, taps, rows, norm);
+    launched("bell_add_ink_defer");
+}
+
 // The warps of a block of the value kernel: as many as have their sums in a block's shared memory.
 static int value_warps(int n_head, int n_kv, int dim) {
     return (int) std::min<size_t>(32, kValueShared / ((size_t) (n_head / n_kv) * dim * sizeof(float)));
@@ -4759,7 +4955,7 @@ __global__ void ds_rope_qkv_kernel(float* q, float* k, const float* v, int heads
 // The block's attention, the keys split among blocks so that a long context is read at once: block (g, s) takes kv
 // head g's query rows (block row t's head g * grp + k as row t * grp + k, one warp per query row) over split s of
 // [lo, hi) with online softmax, zero shared memory and zero per-tile barriers; ds_join_kernel joins the splits.
-constexpr int kDsRows = 24;    // a kv head's query rows at most: 8 block rows of 3 heads
+constexpr int kDsRows = 32;    // a kv head's query rows at most: 8 block rows of 4 heads (32 heads, 8 kv heads)
 constexpr int kDsTile = 32;    // split alignment in keys
 constexpr int kDsSplits = 64;  // splits at most
 constexpr int kDsPart = kDsHead + 2;   // a row's part: its values' weighted sum, its max, its sum
@@ -4771,9 +4967,10 @@ __device__ __forceinline__ void ds_span(const DsPos& p, int nb, int window, long
     per = (int) (((nk + kDsSplits - 1) / kDsSplits + kDsTile - 1) / kDsTile * kDsTile);
 }
 
-constexpr int kDsSmTile = 8;
+constexpr int kDsSmTile = 16;
 
-__global__ void __launch_bounds__(768) ds_part_kernel(const float* q, const __half* keys, const __half* vals,
+template <bool HAS_TAGS>
+__global__ void __launch_bounds__(1024) ds_part_kernel(const float* q, const __half* keys, const __half* vals,
                                                       const long long* tags, long long cap, DsPos p, int nb,
                                                       int window, int heads, int kv_heads, float scale, float* part) {
     const int g = int(blockIdx.x), s = int(blockIdx.y), lane = int(threadIdx.x), r = int(threadIdx.y);
@@ -4795,25 +4992,37 @@ __global__ void __launch_bounds__(768) ds_part_kernel(const float* q, const __ha
     const int tid = r * 32 + lane, nthreads = int(blockDim.y) * 32;
     __shared__ __align__(16) __half sk[kDsSmTile][kDsHead];
     __shared__ __align__(16) __half sv[kDsSmTile][kDsHead];
-    __shared__ long long s_cell[kDsSmTile];
-    __shared__ uint8_t s_valid[kDsSmTile];
+    __shared__ long long s_cell[HAS_TAGS ? kDsSmTile : 1];
+    __shared__ uint8_t s_valid[HAS_TAGS ? kDsSmTile : 1];
+    const bool direct = !HAS_TAGS && (lo + k1 <= cap);
     for (long long kt = k0; kt < k1; kt += kDsSmTile) {
         const int n_t = (int) min((long long) kDsSmTile, k1 - kt);
-        if (tid < kDsSmTile) {
-            if (tid < n_t) {
-                const long long au = lo + kt + tid;
-                const long long cu = au % cap;
-                s_cell[tid] = cu;
-                s_valid[tid] = (!tags || tags[cu] == au) ? 1 : 0;
-            } else {
-                s_valid[tid] = 0;
+        if constexpr (HAS_TAGS) {
+            if (tid < kDsSmTile) {
+                if (tid < n_t) {
+                    const long long au = lo + kt + tid;
+                    const long long cu = au % cap;
+                    s_cell[tid] = cu;
+                    s_valid[tid] = (tags[cu] == au) ? 1 : 0;
+                } else {
+                    s_valid[tid] = 0;
+                }
             }
-        }
-        __syncthreads();
-        for (int idx = tid; idx < n_t * (kDsHead / 8); idx += nthreads) {
-            const int u = idx >> 4, v8 = (idx & 15) * 8;
-            if (s_valid[u]) {
-                const size_t o = (size_t) s_cell[u] * cell_stride + g_off + v8;
+            __syncthreads();
+            for (int idx = tid; idx < n_t * (kDsHead / 8); idx += nthreads) {
+                const int u = idx >> 4, v8 = (idx & 15) * 8;
+                if (s_valid[u]) {
+                    const size_t o = (size_t) s_cell[u] * cell_stride + g_off + v8;
+                    *reinterpret_cast<uint4*>(&sk[u][v8]) = *reinterpret_cast<const uint4*>(keys + o);
+                    *reinterpret_cast<uint4*>(&sv[u][v8]) = *reinterpret_cast<const uint4*>(vals + o);
+                }
+            }
+        } else {
+            for (int idx = tid; idx < n_t * (kDsHead / 8); idx += nthreads) {
+                const int u = idx >> 4, v8 = (idx & 15) * 8;
+                const long long au = lo + kt + u;
+                const long long cu = direct ? au : (au % cap);
+                const size_t o = (size_t) cu * cell_stride + g_off + v8;
                 *reinterpret_cast<uint4*>(&sk[u][v8]) = *reinterpret_cast<const uint4*>(keys + o);
                 *reinterpret_cast<uint4*>(&sv[u][v8]) = *reinterpret_cast<const uint4*>(vals + o);
             }
@@ -4824,7 +5033,8 @@ __global__ void __launch_bounds__(768) ds_part_kernel(const float* q, const __ha
             float tm = m;
 #pragma unroll
             for (int u = 0; u < kDsSmTile; ++u) {
-                if (s_valid[u]) {
+                const bool ok = HAS_TAGS ? (s_valid[u] != 0) : (u < n_t);
+                if (ok) {
                     const __half2* kp = reinterpret_cast<const __half2*>(&sk[u][lane * 4]);
                     const float2 kf0 = __half22float2(kp[0]), kf1 = __half22float2(kp[1]);
                     const float d = warp_sum(q0 * kf0.x + q1 * kf0.y + q2 * kf1.x + q3 * kf1.y);
@@ -4841,7 +5051,8 @@ __global__ void __launch_bounds__(768) ds_part_kernel(const float* q, const __ha
                 m = tm;
 #pragma unroll
                 for (int u = 0; u < kDsSmTile; ++u) {
-                    if (s_valid[u]) {
+                    const bool ok = HAS_TAGS ? (s_valid[u] != 0) : (u < n_t);
+                    if (ok) {
                         const float w = expf(ds[u] - m);
                         l += w;
                         const __half2* vp = reinterpret_cast<const __half2*>(&sv[u][lane * 4]);
@@ -4884,7 +5095,7 @@ __global__ void ds_join_kernel(const float* part, DsPos p, int nb, int window, i
         l += w * in[s * step + kDsHead + 1];
         a += w * in[s * step + d];
     }
-    const float y = a / l;
+    const float y = l > 0.0f ? a / l : 0.0f;
     const int idx = ((t * heads + h) * kDsHead + d);
     out[idx] = y;
     if (q8) q8_put(q8, idx, y);
@@ -4900,10 +5111,10 @@ __global__ void ds_swiglu_kernel(float* g, const float* __restrict__ u, size_t n
 // block's
 __global__ void ds_block_in_kernel(float* x, const float* __restrict__ mask, int n, int nb, DsPos p,
                                    const long long* token, float* state, int rank, int32_t* prev,
-                                   const float* ring, int ring_rows, float* ctx) {
+                                   const float* ring, int ring_rows, float* ctx, bool multi_mask) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    for (int r = 1; r < nb; ++r) x[(size_t) r * n + i] = mask[i];
+    for (int r = 1; r < nb; ++r) x[(size_t) r * n + i] = mask[(multi_mask ? (size_t) (r - 1) * n : 0) + i];
     ctx[i] = ring[(size_t) ((ds_pos(p, 0) - 1) % ring_rows) * n + i];
     if (i < rank) state[i] = 0.0f;
     if (i == 0) *prev = (int32_t) *token;
@@ -5124,14 +5335,15 @@ __device__ __forceinline__ void scr_k4_sc(int sb, const uint8_t* q, uint8_t& sc,
 // a thread a 32-weight group g of copy row `row`: its token's Q8_0 / Q4_K / Q5_K group into the copy
 template <int N_IN>
 __global__ void scr_pack_kernel(const uint8_t* __restrict__ w_raw, int64_t n_rows, uint4* __restrict__ wq,
-                                uint16_t* __restrict__ sc, uint32_t type) {
+                                uint16_t* __restrict__ sc, uint32_t type, const int32_t* __restrict__ shortlist) {
     constexpr int NB = N_IN / 32, kNw4 = scr_nw4(N_IN);
     const int64_t tiles = scr_tiles(n_rows);
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= tiles * 32 * NB) return;
-    const int64_t row = i / NB, tok = scr_token(row, tiles);
+    const int64_t row = i / NB, slot = scr_token(row, tiles);
     const int g = (int) (i % NB);
-    if (tok >= n_rows) return;   // past the vocabulary: zeros, masked when scored
+    if (slot >= n_rows) return;   // past the vocabulary (or shortlist): zeros, masked when scored
+    const int64_t tok = shortlist ? (int64_t) shortlist[slot] : slot;
     float w[32];
     if (type == 13u) {   // Q5_K (256 values = 8 groups of 32, 176 bytes)
         const int blk_idx = g >> 3, sb = g & 7;
@@ -5562,7 +5774,432 @@ __global__ void __launch_bounds__(512) scr_final_kernel(DsScreen h, const QB* xh
     }
 }
 
+// ---- the DFlash2 drafter's kernels (Inkling2::ds_block2(), ds_commit2()) ----
+//
+// DFlash2 (incoai/Inkling-2-Mini-DFlash2) is a block drafter like DSpark's, with two-tap dynamic grouped convolutions
+// around its attention and its MLP, one fusion layer over the four features, and a candidate selector in place of the
+// Markov head.  Its forward follows the model's GGUF graph (strata-llama src/models/dflash.cpp) and the selector the
+// trained one (SGLang's DFlash2 patch: selector_softcap_mode after_correction).  The kernels are this engine's own.
+
+constexpr int kD2TopK = 16;      // candidates a position
+constexpr int kD2MaxRank = 512;  // the selector's rank at most
+
+// fused[t][k * n + i] = tap k's row t: the four features of a row side by side, as the fusion layer reads them
+__global__ void ds2_cat_kernel(const float* __restrict__ tap, size_t stride, int n, float* __restrict__ out) {
+    const int t = blockIdx.x, k = blockIdx.y;
+    for (int i = threadIdx.x; i < n; i += blockDim.x)
+        out[((size_t) t * 4 + k) * n + i] = tap[(size_t) k * stride + (size_t) t * n + i];
+}
+
+// rows 1 .. rows - 1 of x = mask (the block's mask token, normed as the target norms an embedding)
+__global__ void ds2_block_in_kernel(float* __restrict__ x, const float* __restrict__ mask, int n, int rows) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    for (int t = 1; t < rows; ++t) x[(size_t) t * n + i] = mask[i];
+}
+
+// One side of the dynamic grouped convolution: out[t][c] = acc[t][c] + sum over taps j <= t of (base[side][j][c] +
+// dyn[t][side][j][c / group]) * hidden[t - j][c].  A tap never reads before the block's first row.  dyn's row is
+// [side][tap][group]; acc and out may be the same.
+__global__ void ds2_conv_kernel(const float* __restrict__ hidden, const float* __restrict__ dyn, int dyn_row,
+                                const float* __restrict__ base, int side, int taps, int group, int n,
+                                const float* acc, float* out) {
+    const int t = blockIdx.y;
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= n) return;
+    const int g = c / group, groups = n / group;
+    float sum = acc ? acc[(size_t) t * n + c] : 0.0f;
+    for (int j = 0; j < taps && j <= t; ++j) {
+        const float w = base[((size_t) side * taps + j) * n + c] +
+                        dyn[(size_t) t * dyn_row + (side * taps + j) * groups + g];
+        sum = fmaf(w, hidden[(size_t) (t - j) * n + c], sum);
+    }
+    out[(size_t) t * n + c] = sum;
+}
+
+// The 16 largest of logits[lo, hi) (the ids are positions), in descending order (a tie: the lower id first), by one
+// block of 256 threads: each keeps the 16 largest of its strided share, then 16 rounds take the block's best head.
+__device__ __forceinline__ void d2_top16_range(const float* row, int lo, int hi, int32_t* out_i, float* out_v) {
+    __shared__ float sv[256][kD2TopK + 1];
+    __shared__ int si[256][kD2TopK + 1];
+    __shared__ float wv[8];
+    __shared__ int wi[8], wt[8];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    float lv[kD2TopK];
+    int li[kD2TopK];
+#pragma unroll
+    for (int j = 0; j < kD2TopK; ++j) lv[j] = -INFINITY, li[j] = 0x7fffffff;
+    for (int i = lo + tid; i < hi; i += 256) {
+        float v = row[i];
+        int id = i;
+        if (!(v > lv[kD2TopK - 1])) continue;   // ids rise along the stride, so an equal value is never earlier
+#pragma unroll
+        for (int j = 0; j < kD2TopK; ++j) {
+            if (v > lv[j]) {
+                const float tv = lv[j];
+                const int ti = li[j];
+                lv[j] = v, li[j] = id;
+                v = tv, id = ti;
+            }
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < kD2TopK; ++j) sv[tid][j] = lv[j], si[tid][j] = li[j];
+    int head = 0;   // this thread's next unconsumed entry
+    for (int r = 0; r < kD2TopK; ++r) {
+        float v = head < kD2TopK ? sv[tid][head] : -INFINITY;
+        int id = head < kD2TopK ? si[tid][head] : 0x7fffffff;
+        int who = tid;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) {
+            const float ov = __shfl_xor_sync(0xffffffff, v, o, 32);
+            const int oi = __shfl_xor_sync(0xffffffff, id, o, 32);
+            const int ow = __shfl_xor_sync(0xffffffff, who, o, 32);
+            if (ov > v || (ov == v && oi < id)) v = ov, id = oi, who = ow;
+        }
+        if (lane == 0) wv[warp] = v, wi[warp] = id, wt[warp] = who;
+        __syncthreads();
+        float bv = wv[0];
+        int bi = wi[0], bw = wt[0];
+        for (int w = 1; w < 8; ++w)
+            if (wv[w] > bv || (wv[w] == bv && wi[w] < bi)) bv = wv[w], bi = wi[w], bw = wt[w];
+        if (tid == 0) out_i[r] = bi, out_v[r] = bv;
+        if (tid == bw) ++head;
+        __syncthreads();   // wv, wi, wt are free again
+    }
+}
+
+// Split s of row r (blockIdx.x, blockIdx.y): the 16 largest of its share of the first n_valid logits, into its slot of
+// the partials (kDs2TopKSplits slots a row).  The shares are contiguous ranges, so a tie still has the lower id first.
+__global__ void __launch_bounds__(256) ds2_topk_part_kernel(const float* __restrict__ logits, size_t stride,
+                                                             int n_valid, int32_t* __restrict__ pidx,
+                                                             float* __restrict__ pval) {
+    const int r = blockIdx.x, s = blockIdx.y;
+    const int chunk = (n_valid + kDs2TopKSplits - 1) / kDs2TopKSplits;
+    const int lo = min(s * chunk, n_valid), hi = min(lo + chunk, n_valid);
+    const size_t slot = ((size_t) r * kDs2TopKSplits + s) * kD2TopK;
+    d2_top16_range(logits + (size_t) r * stride, lo, hi, pidx + slot, pval + slot);
+}
+
+// Row r (blockIdx.x): the 16 largest of its kDs2TopKSplits * 16 partial candidates, in descending order (a tie: the
+// lower id first).  Each round, every thread offers its best unused candidate (two per thread), the block takes the best.
+__global__ void __launch_bounds__(256) ds2_topk_merge_kernel(const int32_t* __restrict__ pidx,
+                                                             const float* __restrict__ pval,
+                                                             int32_t* __restrict__ idx, float* __restrict__ val) {
+    constexpr int N = kDs2TopKSplits * kD2TopK;
+    __shared__ float cv[N];
+    __shared__ int ci[N];
+    __shared__ bool used[N];
+    __shared__ float wv[8];
+    __shared__ int wi[8], wk[8];
+    const int r = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    for (int k = tid; k < N; k += 256) cv[k] = pval[(size_t) r * N + k], ci[k] = pidx[(size_t) r * N + k], used[k] = false;
+    __syncthreads();
+    for (int round = 0; round < kD2TopK; ++round) {
+        float bv = -INFINITY;
+        int bi = 0x7fffffff, bk = -1;
+        for (int k = tid; k < N; k += 256) {
+            if (used[k]) continue;
+            if (bk < 0 || cv[k] > bv || (cv[k] == bv && ci[k] < bi)) bv = cv[k], bi = ci[k], bk = k;
+        }
+        for (int o = 16; o > 0; o >>= 1) {
+            const float ov = __shfl_xor_sync(0xffffffff, bv, o, 32);
+            const int oi = __shfl_xor_sync(0xffffffff, bi, o, 32);
+            const int ok = __shfl_xor_sync(0xffffffff, bk, o, 32);
+            if (ok >= 0 && (bk < 0 || ov > bv || (ov == bv && oi < bi))) bv = ov, bi = oi, bk = ok;
+        }
+        if (lane == 0) wv[warp] = bv, wi[warp] = bi, wk[warp] = bk;
+        __syncthreads();
+        if (tid == 0) {
+            float xv = wv[0];
+            int xi = wi[0], xk = wk[0];
+            for (int w = 1; w < 8; ++w)
+                if (wk[w] >= 0 && (xk < 0 || wv[w] > xv || (wv[w] == xv && wi[w] < xi))) xv = wv[w], xi = wi[w], xk = wk[w];
+            idx[(size_t) r * kD2TopK + round] = xi;
+            val[(size_t) r * kD2TopK + round] = xv;
+            used[xk] = true;
+        }
+        __syncthreads();
+    }
+}
+
+// The screened head's top 16 (DFlash2): from the head copy's approximate scores, whose per-split 16 best are in the
+// partials (copy rows and scores), the kD2Cand best approximate rows are scored exactly (Q8_0/Q4_K/Q5_K row . q8_1
+// row, as the head's product does) and the exact 16 largest are the row's candidates, in descending order (a tie: the
+// lower id first), as ds2_topk_merge_kernel writes them.  A row past the vocabulary (or shortlist) is never a
+// candidate.  Block r (blockIdx.x), 256 threads.
+constexpr int kD2Cand = 96;   // rows scored exactly
+constexpr int kD2HeadBlocks = 72;   // Q8_0 blocks of a 2,304-value row
+__global__ void __launch_bounds__(256) ds2_screen_final_kernel(const int32_t* __restrict__ pidx,
+                                                               const float* __restrict__ pval,
+                                                               const QB* __restrict__ hq,
+                                                               const uint8_t* __restrict__ head, int64_t tiles,
+                                                               int n_tok, uint32_t head_type,
+                                                               const int32_t* __restrict__ shortlist,
+                                                               int32_t* __restrict__ idx,
+                                                               float* __restrict__ val) {
+    constexpr int N = kDs2TopKSplits * kD2TopK;
+    __shared__ float cv[N];
+    __shared__ int ct[N];       // the candidate's token, -1 for none
+    __shared__ bool used[N];
+    __shared__ __align__(16) QB xq[kD2HeadBlocks];
+    __shared__ int cand[kD2Cand];
+    __shared__ float ev[kD2Cand];
+    __shared__ bool taken[kD2Cand];
+    __shared__ float wv[8];
+    __shared__ int wk[8];
+    const int r = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    for (int k = tid; k < N; k += 256) {
+        const int row = pidx[(size_t) r * N + k];
+        const float v = pval[(size_t) r * N + k];
+        const int64_t slot = row == 0x7fffffff ? -1 : scr_token(row, tiles);
+        const bool ok = slot >= 0 && slot < n_tok;
+        cv[k] = ok ? v : -INFINITY;
+        ct[k] = ok ? (shortlist ? shortlist[slot] : (int) slot) : -1;
+        used[k] = false;
+    }
+    for (int i = tid; i < kD2HeadBlocks * (int) sizeof(QB) / 4; i += 256)
+        reinterpret_cast<int*>(xq)[i] = reinterpret_cast<const int*>(hq + (size_t) r * kD2HeadBlocks)[i];
+    __syncthreads();
+    // the kD2Cand best approximate rows
+    for (int round = 0; round < kD2Cand; ++round) {
+        float bv = -INFINITY;
+        int bk = -1;
+        for (int k = tid; k < N; k += 256)
+            if (!used[k] && ct[k] >= 0 && (bk < 0 || cv[k] > bv)) bv = cv[k], bk = k;
+        for (int o = 16; o > 0; o >>= 1) {
+            const float ov = __shfl_xor_sync(0xffffffff, bv, o, 32);
+            const int ok = __shfl_xor_sync(0xffffffff, bk, o, 32);
+            if (ok >= 0 && (bk < 0 || ov > bv || (ov == bv && ok < bk))) bv = ov, bk = ok;
+        }
+        if (lane == 0) wv[warp] = bv, wk[warp] = bk;
+        __syncthreads();
+        if (tid == 0) {
+            float xv = wv[0];
+            int xk = wk[0];
+            for (int w = 1; w < 8; ++w)
+                if (wk[w] >= 0 && (xk < 0 || wv[w] > xv || (wv[w] == xv && wk[w] < xk))) xv = wv[w], xk = wk[w];
+            cand[round] = xk >= 0 ? ct[xk] : -1;
+            if (xk >= 0) used[xk] = true;
+            taken[round] = false;
+        }
+        __syncthreads();
+    }
+    // exact scores: a warp a candidate, Q8_0 / Q4_K / Q5_K head row . q8_1 row
+    for (int c = warp; c < kD2Cand; c += 8) {
+        const int tok = cand[c];
+        float acc = -INFINITY;
+        if (tok >= 0) {
+            acc = head_type == 13u ? scr_dot_q5k(head + (size_t) tok * (kD2HeadBlocks / 8) * 176, xq, kD2HeadBlocks, lane)
+                : head_type == 12u ? scr_dot_q4k(head + (size_t) tok * (kD2HeadBlocks / 8) * 144, xq, kD2HeadBlocks, lane)
+                                   : scr_dot(head + (size_t) tok * kD2HeadBlocks * 34, xq, kD2HeadBlocks, lane);
+        }
+        if (lane == 0) ev[c] = acc;
+    }
+    __syncthreads();
+    // the 16 largest exact scores, a tie to the lower token id
+    if (warp == 0) {
+        for (int round = 0; round < kD2TopK; ++round) {
+            float bv = -INFINITY;
+            int bt = 0x7fffffff, bc = -1;
+            for (int c = lane; c < kD2Cand; c += 32) {
+                if (taken[c] || cand[c] < 0) continue;
+                if (bc < 0 || ev[c] > bv || (ev[c] == bv && cand[c] < bt)) bv = ev[c], bt = cand[c], bc = c;
+            }
+            for (int o = 16; o > 0; o >>= 1) {
+                const float ov = __shfl_xor_sync(0xffffffff, bv, o, 32);
+                const int ot = __shfl_xor_sync(0xffffffff, bt, o, 32);
+                const int oc = __shfl_xor_sync(0xffffffff, bc, o, 32);
+                if (oc >= 0 && (bc < 0 || ov > bv || (ov == bv && ot < bt))) bv = ov, bt = ot, bc = oc;
+            }
+            if (lane == 0) {
+                idx[(size_t) r * kD2TopK + round] = bc >= 0 ? bt : 0x7fffffff;
+                val[(size_t) r * kD2TopK + round] = bv;
+                if (bc >= 0) taken[bc] = true;
+            }
+            __syncwarp();
+        }
+    }
+}
+
+__device__ __forceinline__ float d2_bf16(uint16_t v) { return __uint_as_float(uint32_t(v) << 16); }
+
+// The selector's walk, one block of 512 threads (a warp a candidate): draft s, from the 16 candidates of mask row s + 1
+// (idx, val: their ids and logits) and the row's gate (gate[s], rank values), scores candidate k as
+//   cap * tanh((val + sum_r prev_cb[prev][r] gate[r] succ_cb[cand][r]) / cap)
+// where prev is the token picked before it (the anchor for the first); the pick is the largest (the lower id of a tie)
+// and its probability the softmax of the 16 scores.  The scores are over the candidates only.
+__global__ void __launch_bounds__(512) ds2_select_kernel(const int32_t* __restrict__ idx, const float* __restrict__ val,
+                                                         const float* __restrict__ gate, int rank,
+                                                         const uint16_t* __restrict__ prev_cb,
+                                                         const uint16_t* __restrict__ succ_cb, int steps,
+                                                         const long long* __restrict__ anchor, float cap, int n_tok,
+                                                         Likeliest* __restrict__ out) {
+    __shared__ float pred[kD2MaxRank];
+    __shared__ float score[kD2TopK];
+    __shared__ int prev;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    if (tid == 0) prev = (int) *anchor;
+    __syncthreads();
+    for (int s = 0; s < steps; ++s) {
+        for (int r = tid; r < rank; r += 512)
+            pred[r] = d2_bf16(prev_cb[(size_t) prev * rank + r]) * gate[(size_t) s * rank + r];
+        __syncthreads();
+        const int cand = idx[s * kD2TopK + warp];
+        const bool real = cand >= 0 && cand < n_tok;   // (never a candidate's id otherwise, but a NaN row has none)
+        float dot = 0.0f;
+        if (real)
+            for (int r = lane; r < rank; r += 32) dot = fmaf(pred[r], d2_bf16(succ_cb[(size_t) cand * rank + r]), dot);
+        dot = warp_sum(dot);
+        if (lane == 0) {
+            const float x = val[s * kD2TopK + warp] + dot;
+            score[warp] = !real ? -INFINITY : cap > 0.0f ? cap * tanhf(x / cap) : x;
+        }
+        __syncthreads();
+        if (tid == 0) {
+            int best = 0;
+            for (int k = 1; k < kD2TopK; ++k)
+                if (score[k] > score[best] ||
+                    (score[k] == score[best] && idx[s * kD2TopK + k] < idx[s * kD2TopK + best]))
+                    best = k;
+            if (!(score[best] > -INFINITY)) {   // no candidate: a token that cannot be taken, with no confidence
+                out[s].token = prev;
+                out[s].prob = 0.0f;
+            } else {
+                float z = 0.0f;
+                for (int k = 0; k < kD2TopK; ++k) z += __expf(score[k] - score[best]);
+                out[s].token = idx[s * kD2TopK + best];
+                out[s].prob = 1.0f / z;
+                prev = out[s].token;
+            }
+        }
+        __syncthreads();
+    }
+}
+
 }  // namespace
+
+void ds2_cat(const float* tap, size_t stride, int n, int rows, float* out, void* stream) {
+    if (rows <= 0) return;
+    ds2_cat_kernel<<<dim3(rows, 4), 256, 0, cs(stream)>>>(tap, stride, n, out);
+    launched("ds2_cat");
+}
+
+void ds2_block_in(float* x, const float* mask, int n, int rows, void* stream) {
+    ds2_block_in_kernel<<<grid((size_t) n, 256), 256, 0, cs(stream)>>>(x, mask, n, rows);
+    launched("ds2_block_in");
+}
+
+void ds2_conv(const float* hidden, const float* dyn, int dyn_row, const float* base, int side, int taps, int group,
+              int n, int rows, const float* acc, float* out, void* stream) {
+    ds2_conv_kernel<<<dim3(grid((size_t) n, 256), rows), 256, 0, cs(stream)>>>(hidden, dyn, dyn_row, base, side, taps,
+                                                                              group, n, acc, out);
+    launched("ds2_conv");
+}
+
+void ds2_topk(const float* logits, size_t stride, int n_valid, int rows, int32_t* idx, float* val, int32_t* pidx,
+              float* pval, void* stream) {
+    ds2_topk_part_kernel<<<dim3(rows, kDs2TopKSplits), 256, 0, cs(stream)>>>(logits, stride, n_valid, pidx, pval);
+    launched("ds2_topk");
+    ds2_topk_merge_kernel<<<rows, 256, 0, cs(stream)>>>(pidx, pval, idx, val);
+    launched("ds2_topk_merge");
+}
+
+void ds2_screen_topk(const float* approx, int64_t n_pad, int64_t n_tok, int rows, const void* hq, const void* head,
+                     int32_t* idx, float* val, int32_t* pidx, float* pval, void* stream, uint32_t head_type,
+                     const int32_t* shortlist) {
+    if (rows < 1 || rows > kDsDraftsMax) throw std::logic_error("ds2_screen_topk: 1 to 7 rows");
+    if (head_type != 8u && head_type != 12u && head_type != 13u)
+        throw std::logic_error("ds2_screen_topk: Q8_0, Q4_K or Q5_K");
+    ds2_topk_part_kernel<<<dim3(rows, kDs2TopKSplits), 256, 0, cs(stream)>>>(approx, (size_t) n_pad, (int) n_pad, pidx,
+                                                                              pval);
+    launched("ds2_screen_part");
+    ds2_screen_final_kernel<<<rows, 256, 0, cs(stream)>>>(pidx, pval, (const QB*) hq, (const uint8_t*) head,
+                                                          scr_tiles(n_tok), (int) n_tok, head_type, shortlist, idx, val);
+    launched("ds2_screen_final");
+}
+
+void ds2_select(const int32_t* idx, const float* val, const float* gate, int rank, const uint16_t* prev_cb,
+                const uint16_t* succ_cb, int steps, const long long* anchor, float cap, int n_tok, Likeliest* out,
+                void* stream) {
+    if (rank > kD2MaxRank) throw std::logic_error("ds2_select: the selector's rank is more than it holds");
+    ds2_select_kernel<<<1, 512, 0, cs(stream)>>>(idx, val, gate, rank, prev_cb, succ_cb, steps, anchor, cap, n_tok, out);
+    launched("ds2_select");
+}
+
+namespace {
+__global__ void __launch_bounds__(256) ds_accept_embed_kernel(const Likeliest* __restrict__ picks,
+                                                              const int32_t* __restrict__ win_tok, int t,
+                                                              long long pos0, int max_rows, long long* __restrict__ ds_at,
+                                                              const uint8_t* __restrict__ tok_embd, uint32_t tok_type,
+                                                              int n_embd, int n_vocab, float* __restrict__ out_y) {
+    __shared__ int s_anchor;
+    const int tid = threadIdx.x;
+    if (tid == 0) {
+        int right = 0;
+        while (right < t - 1 && picks[right].token == win_tok[right + 1]) ++right;
+        int anchor = picks[right].token;
+        if (anchor < 0 || anchor >= n_vocab) anchor = 0;
+        const long long next_pos = pos0 + (long long) right + 1LL;
+        for (int j = 0; j < max_rows; ++j) ds_at[2 * j] = next_pos + j;
+        ds_at[2 * max_rows] = (long long) anchor;
+        s_anchor = anchor;
+    }
+    __syncthreads();
+    const int64_t anchor = (int64_t) s_anchor;
+    if (tok_type == 0u) {   // F32
+        const float* row = reinterpret_cast<const float*>(tok_embd) + anchor * n_embd;
+        for (int i = tid; i < n_embd; i += 256) out_y[i] = row[i];
+    } else if (tok_type == 1u) {   // F16
+        const __half* row = reinterpret_cast<const __half*>(tok_embd) + anchor * n_embd;
+        for (int i = tid; i < n_embd; i += 256) out_y[i] = __half2float(row[i]);
+    } else if (tok_type == 30u) {   // BF16
+        const uint16_t* row = reinterpret_cast<const uint16_t*>(tok_embd) + anchor * n_embd;
+        for (int i = tid; i < n_embd; i += 256) out_y[i] = d2_bf16(row[i]);
+    } else if (tok_type == 8u) {   // Q8_0
+        const uint8_t* row = tok_embd + anchor * (size_t) (n_embd / 32) * 34u;
+        for (int i = tid; i < n_embd; i += 256) {
+            const uint8_t* blk = row + (size_t) (i >> 5) * 34u;
+            out_y[i] = __half2float(*reinterpret_cast<const __half*>(blk)) * (float) (int8_t) blk[2 + (i & 31)];
+        }
+    } else if (tok_type == 12u) {   // Q4_K
+        const uint8_t* row = tok_embd + anchor * (size_t) (n_embd / 256) * 144u;
+        for (int i = tid; i < n_embd; i += 256) {
+            const int blk_idx = i >> 8, rem = i & 255, sb = rem >> 5, l = rem & 31;
+            const uint8_t* blk = row + (size_t) blk_idx * 144u;
+            const float d = __half2float(*reinterpret_cast<const __half*>(blk));
+            const float dmin = __half2float(*reinterpret_cast<const __half*>(blk + 2));
+            uint8_t s0, m0;
+            scr_k4_sc(sb, blk + 4, s0, m0);
+            const uint8_t* qs = blk + 16 + 32 * (sb >> 1);
+            const int qv = (sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F);
+            out_y[i] = d * (float) s0 * (float) qv - dmin * (float) m0;
+        }
+    } else if (tok_type == 13u) {   // Q5_K
+        const uint8_t* row = tok_embd + anchor * (size_t) (n_embd / 256) * 176u;
+        for (int i = tid; i < n_embd; i += 256) {
+            const int blk_idx = i >> 8, rem = i & 255, sb = rem >> 5, l = rem & 31;
+            const uint8_t* blk = row + (size_t) blk_idx * 176u;
+            const float d = __half2float(*reinterpret_cast<const __half*>(blk));
+            const float dmin = __half2float(*reinterpret_cast<const __half*>(blk + 2));
+            uint8_t s0, m0;
+            scr_k4_sc(sb, blk + 4, s0, m0);
+            const uint8_t* qh = blk + 16;
+            const uint8_t* qs = blk + 48 + 32 * (sb >> 1);
+            const int qv = ((sb & 1) ? (qs[l] >> 4) : (qs[l] & 0x0F)) + ((qh[l] & (1u << sb)) ? 16 : 0);
+            out_y[i] = d * (float) s0 * (float) qv - dmin * (float) m0;
+        }
+    }
+}
+}  // namespace
+
+void ds_accept_embed(const Likeliest* picks, const int32_t* win_tok, int t, int64_t pos0, int max_rows,
+                     long long* ds_at, const void* tok_embd, uint32_t tok_type, int n_embd, int n_vocab,
+                     float* out_y, void* stream) {
+    ds_accept_embed_kernel<<<1, 256, 0, cs(stream)>>>(picks, win_tok, t, (long long) pos0, max_rows, ds_at,
+                                                      (const uint8_t*) tok_embd, tok_type, n_embd, n_vocab, out_y);
+    launched("ds_accept_embed");
+}
 
 void ds_mix(const DsMix& m, int n, int rows, float eps, void* stream) {
     if (rows <= 0) return;
@@ -5595,9 +6232,15 @@ void ds_attend(const float* q, const uint16_t* keys, const uint16_t* vals, const
     const int grp = heads / kv_heads, R = rows * grp;
     if (heads % kv_heads || R < 1 || R > kDsRows)
         throw std::logic_error("ds_attend: more query rows a kv head than it holds");
-    ds_part_kernel<<<dim3(kv_heads, kDsSplits), dim3(32, R), 0, cs(stream)>>>(
-        q, (const __half*) keys, (const __half*) vals, tags, (long long) cap, p, rows, window, heads, kv_heads, scale,
-        part);
+    if (tags) {
+        ds_part_kernel<true><<<dim3(kv_heads, kDsSplits), dim3(32, R), 0, cs(stream)>>>(
+            q, (const __half*) keys, (const __half*) vals, tags, (long long) cap, p, rows, window, heads, kv_heads,
+            scale, part);
+    } else {
+        ds_part_kernel<false><<<dim3(kv_heads, kDsSplits), dim3(32, R), 0, cs(stream)>>>(
+            q, (const __half*) keys, (const __half*) vals, tags, (long long) cap, p, rows, window, heads, kv_heads,
+            scale, part);
+    }
     launched("ds_part");
     ds_join_kernel<<<dim3(rows, heads), kDsHead, 0, cs(stream)>>>(part, p, rows, window, heads, kv_heads, out,
                                                                   (QB*) q8);
@@ -5610,9 +6253,9 @@ void ds_swiglu(float* g, const float* u, size_t n, void* stream) {
 }
 
 void ds_block_in(float* x, const float* mask, int n, int rows, const DsPos& p, const long long* token, float* state,
-                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream) {
+                 int rank, int32_t* prev, const float* ring, int ring_rows, float* ctx, void* stream, bool multi_mask) {
     ds_block_in_kernel<<<grid((size_t) n, 256), 256, 0, cs(stream)>>>(x, mask, n, rows, p, token, state, rank, prev,
-                                                                       ring, ring_rows, ctx);
+                                                                       ring, ring_rows, ctx, multi_mask);
     launched("ds_block_in");
 }
 
@@ -5661,7 +6304,8 @@ int64_t ds_screen_rows(int64_t n_rows) { return scr_tiles(n_rows) * 32; }
 
 size_t ds_screen_scratch_bytes(int64_t n_rows) { return (size_t) scr_tiles(n_rows) * (kScrPer + 1) * sizeof(float2); }
 
-void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type) {
+void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* stream, uint32_t type,
+                    const int32_t* shortlist) {
     if (n_in != 2304 && n_in != 256) throw std::logic_error("ds_screen_pack: rows of 2,304 or 256");
     if (type != 8u && type != 12u && type != 13u) throw std::logic_error("ds_screen_pack: Q8_0, Q4_K or Q5_K");
     // the last tile's rows past n_rows score as zeros
@@ -5670,8 +6314,10 @@ void ds_screen_pack(const void* w, int n_in, int64_t n_rows, void* copy, void* s
     const unsigned blocks = (unsigned) ((total + 127) / 128);
     uint16_t* sc = scr_scales(copy, n_rows, n_in);
     const uint8_t* q = (const uint8_t*) w;
-    if (n_in == 2304) scr_pack_kernel<2304><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type);
-    else scr_pack_kernel<256><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type);
+    if (n_in == 2304)
+        scr_pack_kernel<2304><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type, shortlist);
+    else
+        scr_pack_kernel<256><<<blocks, 128, 0, cs(stream)>>>(q, n_rows, (uint4*) copy, sc, type, shortlist);
     launched("ds_screen_pack");
 }
 

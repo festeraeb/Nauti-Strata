@@ -322,7 +322,7 @@ class InklingCustomGgufTests(unittest.TestCase):
         """A file named as an offered size is that size, with no entry added."""
         family, model, sizes, _ = self._resolve("Inkling-2-Mini-UD-Q4_K_XL.gguf", "inkling2_loop", self.IQ4_NL)
         self.assertEqual((family, model), ("inkling", "UD-Q4_K_XL"))
-        self.assertEqual(sorted(sizes), ["UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_XL"])
+        self.assertEqual(sorted(sizes), ["IQ3_S", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_XL"])
 
     def test_a_name_inside_an_offered_one_is_its_own_size(self):
         """Q2_K is not UD-Q2_K_XL (its letters are inside that name): a size of its own, from its header."""
@@ -414,7 +414,7 @@ class InklingCustomGgufTests(unittest.TestCase):
             family, model, shards = setup.resolve_custom_gguf(str(d))
             self.assertEqual((family, model, shards), ("inkling", "IQ4_NL", [main_gguf]))
             self.assertEqual(setup.FAMILIES["inkling"]["models"]["IQ4_NL"]["draft_model"],
-                             "dspark-Inkling-2-Mini-Q8_0.gguf")
+                             "Inkling-2-Mini-DFlash2-mix.safetensors")
 
 
 if __name__ == "__main__":
