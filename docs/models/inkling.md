@@ -245,7 +245,8 @@ the bus once for the group instead of once for every call and every pass of the 
 a 32K context.
 `--kv fp8` needs an NVIDIA card from Ampere on. `--kv q8_0` saves about the same (Q8_0 blocks: 8-bit codes and a
 16-bit scale for every 32 values) without FP8 hardware: checked on Turing by its kernel test; ran on AMD Windows
-([#347](https://github.com/simplexai-labs/PolyStrata/issues/347), RX 9070 XT up to 256K/512K); a Mac refuses it. Both are opt-in and change the answers slightly.
+([#347](https://github.com/simplexai-labs/PolyStrata/issues/347), RX 9070 XT up to 256K/512K); a Mac refuses it. Both are opt-in and change the answers slightly. Setup takes both as `--kv q8_0` and `--kv fp8` and writes
+them into the model's run config; on a card without FP8 hardware (RTX 20, AMD) it says so and leaves `--kv fp8` out.
 With `--kv q8_0`, `STRATA_KV_INT8=1` (the name of Kolibri's opt-in) takes the attention scores of a written token that
 reads 32,768 keys or more (only the full-attention layers' tokens do) by `__dp4a`, with the queries quantized to Q8_0
 codes too. Written tokens are a token alone (the prompt's last token is read so too) or a window of guessed ones; the

@@ -10176,8 +10176,19 @@ def poly_verdict(d, ram, vram_gb, hip, windows=False) -> str:
 
 # --kv for a model of strata-poly (docs/Q8_KV.md): the formats its architecture's attention caches have beside
 # fp16, the default.  The other engine's own are STRATA_KV.
-POLY_KV = {"q8_0": ("qwen36", "ornith", "ornith122", "tiel", "minicpmv", "kolibri", "flint", "lfm25"),
-           "int8": ("gemma4",), "int8k": ("gemma4",)}
+POLY_KV = {"q8_0": ("qwen36", "ornith", "ornith122", "tiel", "minicpmv", "kolibri", "flint", "lfm25", "inkling"),
+           "fp8": ("inkling",), "int8": ("gemma4",), "int8k": ("gemma4",)}
+FP8_KV_MIN_ARCH = 80   # --kv fp8 needs an NVIDIA card from Ampere on (docs/models/inkling.md); it is not on AMD
+
+
+def poly_kv_card(kv, gpu, hip) -> bool:
+    """Whether this card can hold the attention caches as `kv`: all but fp8 can anywhere strata-poly runs them."""
+    if kv != "fp8":
+        return True
+    try:
+        return not hip and int(gpu["arch"]) >= FP8_KV_MIN_ARCH
+    except (KeyError, TypeError, ValueError):
+        return False
 STRATA_KV = ("int8", "q4_0", "k8v4")
 # the strata-poly families --kv-streaming on gives --kv-resident (their engine streams the attention caches from RAM)
 POLY_KV_STREAMING = ("ornith122", "ornith", "qwen36", "tiel")
@@ -10685,6 +10696,9 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
          (a.experimental_speed_projection or "off").strip().lower() not in ("off", "no", "n", "0"))) if given]
     if unused:
         warn(f"not used with {title} (its engine has no such setting): " + ", ".join(unused))
+    if a.kv == "fp8" and family in POLY_KV["fp8"] and not poly_kv_card("fp8", gpu, hip):
+        warn(f"--kv fp8 needs an NVIDIA card from Ampere on ({gpu_name(gpu)} is not one): the attention caches stay "
+             "fp16 (--kv q8_0 saves about the same without FP8 hardware)")
 
     sizes = family_models(family)
     names = list(sizes)
@@ -10789,7 +10803,7 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
     # the attention caches' format (issue 183): --kv when this model has that one, else what its run config had;
     # --kv fp16 goes back to the default
     kv = a.kv or poly_saved_kv([cfg_path, earlier])
-    if family not in POLY_KV.get(kv, ()):
+    if family not in POLY_KV.get(kv, ()) or not poly_kv_card(kv, gpu, hip):
         kv = None
     conv = poly_saved_conv([cfg_path, earlier])
     if conv is None:
@@ -12862,11 +12876,12 @@ def main() -> int:
     ap.add_argument("--rope-scale", type=float,
                     help="the extension factor, finite and >= 1 (default: the final context over the trained "
                          "262144, at least 1 - 1.5 for 384K, 2 for 512K, 1 inside the trained range)")
-    ap.add_argument("--kv", choices=["int8", "q4_0", "k8v4", "fp16", "q8_0", "int8k"],
+    ap.add_argument("--kv", choices=["int8", "q4_0", "k8v4", "fp16", "q8_0", "int8k", "fp8"],
                     help="KV cache precision above 8K context: int8 (default), q4_0 (half the memory, a little less "
                          "precise) k8v4 (hybrid: INT8 K + 4-bit V, 816 B/cell) or fp16 (16-bit, twice the memory of int8). "
                          "For a model of strata-poly (docs/Q8_KV.md): q8_0 (half the KV cache's VRAM: Qwen3.6, Ornith, "
-                         "Tiel Coder, MiniCPM-V, Kolibri, Flint, LFM2.5), int8 or int8k (Gemma 4), fp16 (the default)")
+                         "Tiel Coder, MiniCPM-V, Kolibri, Flint, LFM2.5, Inkling 2 Mini), fp8 (Inkling 2 Mini on an NVIDIA card from "
+                         "Ampere on), int8 or int8k (Gemma 4), fp16 (the default)")
     ap.add_argument("--vision", choices=["yes", "no", "none", "gpu", "cpu"],
                     help="let the model read images (on by default where the model can; yes = the best reader for this card: the CPU "
                          "under 24 GB of VRAM, the GPU from 24 GB, any make; gpu / cpu = that reader; no = text only)")
