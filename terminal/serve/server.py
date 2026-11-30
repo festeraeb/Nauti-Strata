@@ -5327,8 +5327,28 @@ class Service:
                 and not getattr(self.vision, "elastic", False))
 
     def _is_poly_engine(self) -> bool:
+        if poly_engine({"exe": getattr(self.engine, "exe", "")}):
+            return True
         info = getattr(self.engine, "info", None) or {}
-        return "batch_slots" in info
+        return "co_read" in info or "sessions" in info
+
+    def _poly_startup_reserve(self) -> int:
+        info = getattr(self.engine, "info", None) or {}
+        if info.get("reserve_mib") is not None:
+            return max(0, int(info["reserve_mib"]))
+        args = list(getattr(self.engine, "args", None) or ())
+        for i, tok in enumerate(args):
+            if tok == "--vram-reserve-mib" and i + 1 < len(args):
+                try:
+                    return max(0, int(args[i + 1]))
+                except ValueError:
+                    break
+            if isinstance(tok, str) and tok.startswith("--vram-reserve-mib="):
+                try:
+                    return max(0, int(tok.split("=", 1)[1]))
+                except ValueError:
+                    break
+        return 0
 
     def _engine_reserve(self) -> int | None:
         """The VRAM the engine keeps free for other programs outside an elastic encoder's turn: the last POST /v1/vram
@@ -5372,7 +5392,7 @@ class Service:
             try:
                 base_res = self._engine_reserve()
                 if base_res is None:
-                    base_res = int((getattr(self.engine, "info", None) or {}).get("vram_free_mib") or 256)
+                    base_res = self._poly_startup_reserve()
                 out = self.engine.vram(base_res + v.elastic_mib)
                 self.vision_held = True
                 print(f"[strata] images: the expert cache keeps {v.elastic_mib} MiB free for the image encoder "

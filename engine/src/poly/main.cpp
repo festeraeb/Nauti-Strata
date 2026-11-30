@@ -1029,12 +1029,12 @@ int serve(Session& ss) {
     if (!ss.pin_dir.empty()) load_pin_dir(ss);
     engine.trim();
     std::printf("INFO context=%d expert_slots=%d expert_cache_mib=%lld pool_workers=%d conversation_cache_mib=%lld "
-                "conversation_cache_slots=%d conversation_cache_min_free_mib=%lld vram_free_mib=%lld vram_elastic=1 "
+                "conversation_cache_slots=%d conversation_cache_min_free_mib=%lld reserve_mib=%d vram_free_mib=%lld vram_elastic=1 "
                 "batch_slots=%d co_read=%d sessions=1 pinned_tokens=%lld pinned_slots=%zu engine=" STRATA_VERSION "\n",
                 engine.max_context(), engine.cached_experts(), (long long) (engine.cached_gib() * 1024.0),
                 engine.threads(), (long long) ss.flags.o.park_mib, ss.flags.o.park_slots, ss.flags.min_free_mib,
-                (long long) engine.vram_free_mib(), (int) slots.size(), !slots.empty() && engine.co_reads() ? 1 : 0,
-                (long long) ss.kept.pinned_tokens(), ss.kept.pinned_count());
+                engine.reserve_mib(), (long long) engine.vram_free_mib(), (int) slots.size(),
+                !slots.empty() && engine.co_reads() ? 1 : 0, (long long) ss.kept.pinned_tokens(), ss.kept.pinned_count());
     std::printf("READY %d stop\n", engine.max_context());
     std::fflush(stdout);
     // READY goes to the server alone: without this line the log of an engine that waits for its first request ends

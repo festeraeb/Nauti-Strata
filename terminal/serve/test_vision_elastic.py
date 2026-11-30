@@ -435,5 +435,72 @@ class OnDemandByDefault(unittest.TestCase):
         self.assertEqual(apply_vision_defaults(c)["args"], self.BASE["args"])   # already asked for: untouched
 
 
+class PolyElasticVision(unittest.TestCase):
+    """strata-poly elastic vision uses startup reserve (not transient vram_free_mib), restores with None,
+    does not misclassify strata --batch as strata-poly, and drains active batch requests."""
+
+    def _make(self, info, exe="strata", args=(), batch=0):
+        d = tempfile.mkdtemp()
+        tok = ByteTokenizer()
+        eng = VramEngine(tok)
+        eng.loaded = True
+        eng.exe = exe
+        eng.args = list(args)
+        eng.batch = batch
+        eng.info = dict(info)
+        vis = ElasticVision(d)
+        svc = Service(eng, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"), vision=vis)
+        svc.free_vram_mib = lambda: None
+        return svc, eng, vis
+
+    def test_strata_batch_is_not_misclassified_as_poly(self):
+        svc, eng, _ = self._make({"vram_elastic": 1, "batch_slots": 4, "vram_free_mib": 4096}, exe="/e/strata", batch=4)
+        self.assertFalse(svc._is_poly_engine())
+        self.assertEqual(svc._engine_reserve(), 0)
+        svc._vision_up()
+        svc.last_image_at = 0
+        self.assertEqual(svc._vision_idle_down(), "down")
+        self.assertEqual(eng.calls, [2048, 0])
+
+    def test_poly_uses_info_reserve_mib_not_vram_free_mib_and_restores_none(self):
+        svc, eng, _ = self._make(
+            {"vram_elastic": 1, "batch_slots": 4, "co_read": 0, "sessions": 1, "reserve_mib": 512, "vram_free_mib": 6144},
+            exe="/e/strata-poly", batch=4,
+        )
+        self.assertTrue(svc._is_poly_engine())
+        self.assertIsNone(svc._engine_reserve())
+        svc._vision_up()
+        svc.last_image_at = 0
+        self.assertEqual(svc._vision_idle_down(), "down")
+        self.assertEqual(eng.calls, [2560, None])
+
+    def test_poly_falls_back_to_cli_reserve_arg_when_info_lacks_reserve_mib(self):
+        svc, eng, _ = self._make(
+            {"vram_elastic": 1, "co_read": 0, "sessions": 1, "vram_free_mib": 5000},
+            exe="/e/strata-poly", args=["--model", "m.gguf", "--vram-reserve-mib", "768"],
+        )
+        svc._vision_up()
+        self.assertEqual(eng.calls, [2816])
+
+    def test_batch_idle_down_waits_and_vision_up_respects_cancel(self):
+        import threading
+        from serve.server import ClientGone
+        svc, eng, _ = self._make(
+            {"vram_elastic": 1, "batch_slots": 4, "co_read": 0, "sessions": 1, "reserve_mib": 512},
+            exe="/e/strata-poly", batch=4,
+        )
+        svc._vision_up()
+        svc.last_image_at = 0
+        svc.live_reqs = 1
+        self.assertEqual(svc._vision_idle_down(), "busy")
+        svc.live_reqs = 0
+        self.assertEqual(svc._vision_idle_down(), "down")
+        svc.live_reqs = 1
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(ClientGone):
+            svc._vision_up(cancel)
+
+
 if __name__ == "__main__":
     unittest.main()
