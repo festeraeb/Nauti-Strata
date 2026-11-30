@@ -3471,7 +3471,7 @@ void Engine::follow(int written) {
         // the cache gave up was read from the files by the call that met it: the first answer after the load missed
         // 194 experts with every other one in RAM.
         const size_t xi = (size_t) in.il * ne + (size_t) in.e, xo = (size_t) out.il * ne + (size_t) out.e;
-        s->mapped = (!pool_ || kept_[xi]) && !cold_lut_active();
+        s->mapped = (!pool_ || kept_[xi]) && !has_cold_lut(in.il, in.e);
         s->takes = -1;
         s->gets = -1;
         // One that comes from a slot leaves it to the outgoing one, read into it once the upload has arrived.  With
@@ -5457,6 +5457,7 @@ void Engine::pool_take(const Layer& L, int il, CpuExpert* host, int n) {
     ++pool_now_;
     pool_reads_.clear();
     for (int i = 0; i < n; ++i) {
+        if (host[i].tmac_gate) continue;   // computed from the T-MAC cold LUT buffer, not pool_ or mmap
         const size_t e = (size_t) (host[i].gate - L.exp_gate) / L.gu_stride;
         if (kept_[(size_t) il * ne + e]) continue;   // through the mapping
         int32_t& s = pool_of_[(size_t) il * ne + e];
@@ -5682,7 +5683,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
             for (int i = 0; i < n_host; ++i)
                 if (attach_cold_lut(il, host_e[i], host[i])) ++stats_.tmac_cpu_experts;
         }
-        if (pool_ && !cold_lut_active()) pool_take(L, il, host, n_host);
+        if (pool_) pool_take(L, il, host, n_host);
         stats_.gpu_experts += n_cached;
 #if !defined(STRATA_GPU_METAL)
         if (n_far > 0) {   // on the second card while the first one and the CPU do theirs
@@ -6235,11 +6236,11 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
     bool any_imm = false;
     if (n_imm > 0) {
         any_imm = true;
-        if (pool_ && !cold_lut_active()) pool_take(L, il, host_imm.data(), n_imm);
+        if (pool_) pool_take(L, il, host_imm.data(), n_imm);
         t0 = Clock::now();
         std::vector<uint8_t> late((size_t) n_imm, 0);
         bool any_late = false;
-        if (pool_ && !cold_lut_active()) {
+        if (pool_) {
             for (const PoolRead& r : pool_reads_) pool_queue(L, r.e, r.s, true);
             for (int i = 0; i < n_imm; ++i) {
                 const size_t v = pool_slot_of(il, host_imm[(size_t) i].gate);
@@ -6287,7 +6288,7 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
 
     // Submit current layer's deferred CPU experts asynchronously into the alternate ping-pong buffer.
     if (n_def > 0) {
-        if (pool_ && !cold_lut_active()) {
+        if (pool_) {
             pool_take(L, il, host_def.data(), n_def);
             for (const PoolRead& r : pool_reads_) pool_queue(L, r.e, r.s, true);
             pool_reads_.clear();
@@ -6594,7 +6595,7 @@ void Engine::bell_job_defer(uint32_t seq) {
         CpuExpert imm[kBellJobs];
         for (int j = 0; j < n_imm; ++j) fill_job(j, imm[j]);
         const Clock::time_point t0 = Clock::now();
-        if (pool_ && !cold_lut_active()) pool_take(L, il, imm, n_imm);
+        if (pool_) pool_take(L, il, imm, n_imm);
         cpu_experts(*workers_, imm, n_imm, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
                     hx, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, nullptr, nullptr, situ_beta_, situ_lb_);
         stats_.cpu_ms += ms_since(t0);
@@ -6608,7 +6609,7 @@ void Engine::bell_job_defer(uint32_t seq) {
         CpuExpert def[kBellJobs];
         for (int j = 0; j < n_def; ++j) fill_job(n_imm + j, def[j]);
         const Clock::time_point t1 = Clock::now();
-        if (pool_ && !cold_lut_active()) pool_take(L, il, def, n_def);
+        if (pool_) pool_take(L, il, def, n_def);
         cpu_experts(*workers_, def, n_def, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
                     hx, clamp_exp_[(size_t) il], gelu_, h_cpu_def_[seq & 1u], nullptr, nullptr, nullptr, situ_beta_,
                     situ_lb_);
@@ -6665,7 +6666,7 @@ bool Engine::bell_job(uint32_t seq) {
 #endif
     const Clock::time_point t0 = Clock::now();
     if (n_host > 0) {
-        if (pool_ && !cold_lut_active()) pool_take(L, il, host, n_host);
+        if (pool_) pool_take(L, il, host, n_host);
         cpu_experts(*workers_, host, n_host, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
                     h_x_, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, nullptr, nullptr, situ_beta_, situ_lb_);
         stats_.cpu_ms += ms_since(t0);

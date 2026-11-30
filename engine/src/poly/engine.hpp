@@ -1506,6 +1506,10 @@ protected:
     size_t cold_lut_orig_bytes_ = 0;
     double cold_lut_repack_s_ = 0.0;
     void build_cold_lut();
+    bool has_cold_lut(int il, int e) const {
+        return !cold_lut_entries_.empty() &&
+               cold_lut_entries_[(size_t) il * (size_t) n_expert_ + (size_t) e].gate != nullptr;
+    }
     bool attach_cold_lut(int il, int e, CpuExpert& ce) const;
 };
 
