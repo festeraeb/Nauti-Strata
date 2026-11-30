@@ -96,6 +96,8 @@ public:
         if (ms > 0.0 && (!at_once_ || n == 0)) {
             ask_ms_ = fresh(asked_at_) ? ask_ms_ + 0.1 * (std::min(ms, 2.0 * ask_ms_) - ask_ms_) : ms;
             asked_at_ = round_;
+        } else if (ms == 0.0 && asked_at_) {
+            asked_at_ = round_;
         }
         ++asked_;
         sure_ *= p;
@@ -113,15 +115,17 @@ public:
         if (ask_ms > 0.0) {
             ask_ms_ = fresh(asked_at_) ? ask_ms_ + 0.1 * (std::min(ask_ms, 2.0 * ask_ms_) - ask_ms_) : ask_ms;
             asked_at_ = round_;
+        } else if (asked_at_) {
+            asked_at_ = round_;   // keep measured draft cost fresh across consecutive fused single-sync rounds
         }
         asked_ = n;
         for (int i = 0; i < n; ++i) last_p_[i] = p[i];
         last_n_ = n;
         if (n <= 0) return 0;
 
-        // Estimate marginal verify cost per extra token from fresh measured latencies (unclamped below 0.2, floor 0.01)
+        // Estimate marginal verify cost per extra token from fresh measured latencies
         const double step = estimate_step_ms(n + 1);
-        const double ask_base = (ask_ms > 0.0 && fresh(asked_at_)) ? ask_ms_ : 0.0;
+        const double ask_base = fresh(asked_at_) ? ask_ms_ : 0.0;
         auto cost_for = [&](int t) -> double {
             if (t <= 1) return ask_base + one_;
             if (knows(t)) return ask_base + ms_[t];
