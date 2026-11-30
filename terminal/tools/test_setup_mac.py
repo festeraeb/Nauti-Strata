@@ -831,7 +831,7 @@ class SmallerModelSetup(unittest.TestCase):
                     self.assertIn("--draft-model", cfg["args"])
                 self.assertNotIn("--pack", cfg["args"])
 
-    def test_inkling_takes_a_measured_size_that_fits_and_reads_pictures_on_the_cpu(self):
+    def test_inkling_takes_a_measured_size_that_fits_and_reads_pictures_with_metal(self):
         from contextlib import ExitStack
         family = "inkling"
         fam = setup.FAMILIES[family]
@@ -883,13 +883,15 @@ class SmallerModelSetup(unittest.TestCase):
                 if vision == "no":
                     self.assertNotIn("vision", cfg)
                     continue
-                # the inkling2v tower has no Metal kernels: the CPU tower, a prompt batch's 1,024 rows at most
-                self.assertEqual(cfg["vision"]["gpu"], False)
+                # inkling2v runs on Metal when vision is yes/gpu, and on CPU only when --vision cpu is requested
+                self.assertEqual(cfg["vision"]["gpu"], vision != "cpu")
                 self.assertEqual(cfg["vision"]["max_tokens"], 1024)
-                self.assertEqual(cfg["vision"]["threads"], 24)
+                if vision == "cpu":
+                    self.assertEqual(cfg["vision"]["threads"], 24)
+                else:
+                    self.assertNotIn("threads", cfg["vision"])
                 self.assertEqual(Path(cfg["vision"]["mmproj"]), root / mmproj_name)
-                if vision == "gpu":
-                    self.assertTrue(any("no Metal kernels" in str(c.args[0]) for c in warns.call_args_list))
+                self.assertFalse(any("no Metal kernels" in str(c.args[0]) for c in warns.call_args_list))
 
     def test_no_download_models_also_covers_missing_draft(self):
         import argparse

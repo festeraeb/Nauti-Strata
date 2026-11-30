@@ -520,3 +520,69 @@ kernel void vk_bias_gelu_erf_cast(device const float* y [[buffer(0)]], device co
         store_kind(out, base + i, 0.5f * x * (1.0f + erf_as(x * 0.70710678118654752f)), a.kind);
     }
 }
+
+// ---- Inkling 2 Mini's tower (inkling2v; vit_gpu.cu's k_ink_pos, k_ink_qkv, k_ls_res, one for one) ----
+struct InkPosArgs { int G, pw, ph, D; };
+// x[0] = cls; x[1 + t] += the position table (G x G) resized to pw x ph (bilinear, half-pixel centres), patches in reading order.
+kernel void vk_ink_pos(device float* x [[buffer(0)]], device const float* cls [[buffer(1)]], device const float* pos [[buffer(2)]],
+                       constant InkPosArgs& a [[buffer(15)]], uint grp [[threadgroup_position_in_grid]],
+                       ushort tid [[thread_index_in_threadgroup]], ushort nt [[threads_per_threadgroup]]) {
+    const int D = a.D;
+    if (grp == 0) {
+        for (int i = tid; i < D; i += nt) x[i] = cls[i];
+        return;
+    }
+    const int t = int(grp) - 1, pw = a.pw, ph = a.ph, G = a.G;
+    const int i0 = t % pw, i1 = t / pw;
+    device float* xr = x + ulong(1 + t) * ulong(D);
+    if (pw == G && ph == G) {
+        for (int i = tid; i < D; i += nt) xr[i] += pos[ulong(t) * ulong(D) + i];
+        return;
+    }
+    const float sf0 = float(pw) / float(G), sf1 = float(ph) / float(G);
+    const float y = (float(i1) + 0.5f) / sf1 - 0.5f, xx = (float(i0) + 0.5f) / sf0 - 0.5f;
+    int y0 = int(floor(y)), x0 = int(floor(xx)), y1 = y0 + 1, x1 = x0 + 1;
+    y0 = max(0, min(y0, G - 1)); y1 = max(0, min(y1, G - 1));
+    x0 = max(0, min(x0, G - 1)); x1 = max(0, min(x1, G - 1));
+    const float dy = fmax(0.0f, fmin(y - float(y0), 1.0f)), dx = fmax(0.0f, fmin(xx - float(x0), 1.0f));
+    device const float* pa = pos + (ulong(y0) * G + x0) * D;
+    device const float* pb = pos + (ulong(y0) * G + x1) * D;
+    device const float* pc = pos + (ulong(y1) * G + x0) * D;
+    device const float* pd = pos + (ulong(y1) * G + x1) * D;
+    for (int i = tid; i < D; i += nt)
+        xr[i] += pa[i] * (1.0f - dx) * (1.0f - dy) + pb[i] * dx * (1.0f - dy) + pc[i] * (1.0f - dx) * dy + pd[i] * dx * dy;
+}
+
+struct InkQkvArgs { int row0, pw, heads, hd; float theta_scale, qscale; };
+// Joined q, k, v product + bias -> F16 [N][D] each with 2D rotary (adjacent pairs; first half by col + 1, second by row + 1; 0 for CLS), q scaled.
+kernel void vk_ink_qkv(device const float* y [[buffer(0)]], device const float* bias [[buffer(1)]],
+                       device ushort* q [[buffer(2)]], device ushort* k [[buffer(3)]], device ushort* v [[buffer(4)]],
+                       constant InkQkvArgs& a [[buffer(15)]], uint gr [[threadgroup_position_in_grid]],
+                       ushort tid [[thread_index_in_threadgroup]], ushort nt [[threads_per_threadgroup]]) {
+    const int t = a.row0 + int(gr), D = a.heads * a.hd, half_ = a.hd / 2;
+    const int px = t == 0 ? 0 : (t - 1) % a.pw + 1, py = t == 0 ? 0 : (t - 1) / a.pw + 1;
+    device const float* yr = y + ulong(gr) * 3ul * ulong(D);
+    const ulong out = ulong(t) * ulong(D);
+    for (int i = tid; i < D; i += nt) {
+        const int j = i % a.hd, part = j / half_, jj = j % half_, pair = jj / 2, e0 = i - (jj & 1);
+        float th = float(part ? py : px);
+        for (int r = 0; r < pair; ++r) th *= a.theta_scale;
+        const float c = precise::cos(th), s = precise::sin(th);
+        const float q0 = yr[e0] + bias[e0], q1 = yr[e0 + 1] + bias[e0 + 1];
+        const float k0 = yr[D + e0] + bias[D + e0], k1 = yr[D + e0 + 1] + bias[D + e0 + 1];
+        const float qv = (jj & 1) ? q0 * s + q1 * c : q0 * c - q1 * s;
+        const float kv = (jj & 1) ? k0 * s + k1 * c : k0 * c - k1 * s;
+        q[out + i] = f_to_f16bits(qv * a.qscale);
+        k[out + i] = f_to_f16bits(kv);
+        v[out + i] = f_to_f16bits(yr[2 * D + i] + bias[2 * D + i]);
+    }
+}
+
+// x[r] += (y[r] + bias) * ls: layer scale residual add.  One group a row of D.
+kernel void vk_ls_res(device float* x [[buffer(0)]], device const float* y [[buffer(1)]],
+                      device const float* bias [[buffer(2)]], device const float* ls [[buffer(3)]],
+                      constant EltArgs& a [[buffer(15)]], uint row [[threadgroup_position_in_grid]],
+                      ushort tid [[thread_index_in_threadgroup]], ushort nt [[threads_per_threadgroup]]) {
+    const ulong base = ulong(row) * ulong(a.D);
+    for (int i = tid; i < a.D; i += nt) x[base + i] += (y[base + i] + bias[i]) * ls[i];
+}

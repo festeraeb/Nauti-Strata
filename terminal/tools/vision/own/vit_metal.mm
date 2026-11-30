@@ -79,6 +79,8 @@ struct MiniPosArgs { int32_t T, pw, ph, D; };
 struct MiniQkvArgs { int32_t row0, D; float qscale; };
 struct WindowArgs { int32_t pw, heads, hd; };
 struct Gather4Args { int32_t gw, D; };
+struct InkPosArgs { int32_t G, pw, ph, D; };
+struct InkQkvArgs { int32_t row0, pw, heads, hd; float theta_scale, qscale; };
 
 uint16_t host_f32_to_bf16(float f) {
     uint32_t u;
@@ -133,6 +135,9 @@ struct VitGpuImpl {
     DevLayer wm;
     id<MTLBuffer> ds_ln_w = nil, ds_ln_b = nil, ds_up_b = nil, ds_down_b = nil, mmn_w = nil, mmn_b = nil, mm_up_b = nil, mm_down_b = nil;
     DevW ds_up, ds_down, mm_up, mm_down;
+    // inkling2v: layers in `layers`, layer scales in ls1/ls2, CLS token row and pre-norm
+    id<MTLBuffer> cls = nil, pre_w = nil, pre_b = nil;
+    std::vector<id<MTLBuffer>> ls1, ls2;
     // the attention's scores in float32 and its probabilities in F16 (d_P): Gemma 4 (unscaled, large scores) and MiniCPM-V (as vit_gpu.cu); the Qwen
     // tower keeps F16 scores
     bool f32_scores() const { return gemma() || g.minicpmv(); }
@@ -385,10 +390,11 @@ struct VitGpuImpl {
         const size_t budget = scores_env ? kScoreElems : gemma() ? kScoreElemsF32 : N > 16384 ? kScoreElemsLarge : kScoreElems;
         sp_elems = std::min<size_t>((size_t) g.heads * N * Np, std::max<size_t>(budget, (size_t) g.heads * Np * 64));
         const size_t R = std::min<size_t>(N, (size_t) kRows);
+        const size_t x_elems = std::max(N * D, (N / 4) * (size_t) g.out_dim);
         const size_t ctx_elems = std::max({N * D, N * K0, (N / 4) * (size_t) g.out_dim});
         y_elems = R * std::max<size_t>(3 * D, gemma() ? 2 * F : F);     // Gemma 4: gate and up side by side
         f16_elems = R * F;
-        d_x = buf(N * D * 4, false, err);
+        d_x = buf(x_elems * 4, false, err);
         d_ctx = d_x ? buf(ctx_elems * 4, false, err) : nil;
         d_y = d_ctx ? buf(y_elems * 4, false, err) : nil;
         d_a = d_y ? buf(R * D * 2, false, err) : nil;
@@ -731,6 +737,185 @@ struct VitGpuImpl {
         return true;
     }
 
+    bool load_inkling(const Gguf& gg, std::string& err) {
+        auto host = [&](const char* name, std::vector<float>& h) {
+            const GgufTensorInfo* t = gg.tensor(name);
+            if (!t) { err = std::string("the mmproj file lacks the tensor ") + name; return false; }
+            h.resize((size_t) t->nelem());
+            return gg.read_f32(*t, h.data(), err);
+        };
+        std::vector<float> c, cp;
+        if (!host("v.class_embd", c) || !host("v.class_position_embd.weight", cp)) return false;
+        for (size_t i = 0; i < c.size(); ++i) c[i] += cp[i];
+        cls = buf_from(c.data(), c.size() * 4, err);
+        if (!cls || !upload_f32(patch_w, gg, "v.patch_embd.weight", err) || !upload_f32(pos, gg, "v.position_embd.weight", err) ||
+            !upload_f32(pre_w, gg, "v.pre_ln.weight", err) || !upload_f32(pre_b, gg, "v.pre_ln.bias", err) ||
+            !upload_matrix(mm0, gg, "mm.1.weight", err) || !upload_matrix(mm2, gg, "mm.2.weight", err))
+            return false;
+        if (g.post_ln && (!upload_f32(post_w, gg, "v.post_ln.weight", err) || !upload_f32(post_b, gg, "v.post_ln.bias", err))) return false;
+        if (g.mm_bias) {
+            if (!upload_f32(mm0_b, gg, "mm.1.bias", err) || !upload_f32(mm2_b, gg, "mm.2.bias", err)) return false;
+        } else {
+            std::vector<float> z0((size_t) g.merger_hidden, 0.0f), z2((size_t) g.out_dim, 0.0f);
+            mm0_b = buf_from(z0.data(), z0.size() * 4, err);
+            mm2_b = mm0_b ? buf_from(z2.data(), z2.size() * 4, err) : nil;
+            if (!mm2_b) return false;
+        }
+        layers.assign((size_t) g.layers, DevLayer{});
+        ls1.assign((size_t) g.layers, nil);
+        ls2.assign((size_t) g.layers, nil);
+        for (int il = 0; il < g.layers; ++il) {
+            DevLayer& L = layers[(size_t) il];
+            const std::string p = "v.blk." + std::to_string(il) + ".";
+            if (!upload_f32(L.ln1_w, gg, p + "ln1.weight", err) || !upload_f32(L.ln1_b, gg, p + "ln1.bias", err) ||
+                !upload_f32(L.ln2_w, gg, p + "ln2.weight", err) || !upload_f32(L.ln2_b, gg, p + "ln2.bias", err) ||
+                !upload_matrix(L.qkv, gg, std::vector<std::string>{p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"}, err) ||
+                !upload_f32(L.qkv_b, gg, std::vector<std::string>{p + "attn_q.bias", p + "attn_k.bias", p + "attn_v.bias"}, err) ||
+                !upload_matrix(L.o, gg, p + "attn_out.weight", err) || !upload_f32(L.o_b, gg, p + "attn_out.bias", err) ||
+                !upload_matrix(L.up, gg, p + "ffn_up.weight", err) || !upload_f32(L.up_b, gg, p + "ffn_up.bias", err) ||
+                !upload_matrix(L.down, gg, p + "ffn_down.weight", err) || !upload_f32(L.down_b, gg, p + "ffn_down.bias", err) ||
+                !upload_f32(ls1[(size_t) il], gg, p + "ls1.weight", err) || !upload_f32(ls2[(size_t) il], gg, p + "ls2.weight", err))
+                return false;
+        }
+        return true;
+    }
+
+    bool encode_inkling(const PreparedImage& img, std::vector<float>& rows, int& nx, int& ny, std::string& err) {
+        if (layers.empty()) { err = "the tower is not loaded"; return false; }
+        const int P = g.patch, D = g.width, H = g.heads, HD = g.head_dim, F = g.ffn, G = g.pos_grid, K = g.merge;
+        if (img.w <= 0 || img.h <= 0 || img.w % (P * K) != 0 || img.h % (P * K) != 0) {
+            err = "the picture size is not a multiple of patch * merge";
+            return false;
+        }
+        if (H > 32 || HD % 4 != 0 || HD > 128 || K != 2) {
+            err = "this tower's heads or merge are not handled by the GPU kernels";
+            return false;
+        }
+        const int pw = img.w / P, ph = img.h / P, N = pw * ph, N1 = N + 1;
+        if (!size_buffers(N1, err)) return false;
+        fail.clear();
+        const int K0 = 3 * P * P;
+        {   // patch matrix [N][K0] in reading order written into unified shared d_ctx
+            float* pm = (float*) [d_ctx contents];
+            const size_t plane = (size_t) img.w * img.h;
+            for (int t = 0; t < N; ++t) {
+                const int py = t / pw, px = t % pw;
+                float* a = pm + (size_t) t * K0;
+                for (int c = 0; c < 3; ++c)
+                    for (int ky = 0; ky < P; ++ky)
+                        std::memcpy(a + (size_t) c * P * P + (size_t) ky * P,
+                                    &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P],
+                                    (size_t) P * sizeof(float));
+            }
+        }
+        {
+            const GemmArgs a{(uint32_t) N, (uint32_t) K0, (uint32_t) D, (uint32_t) K0, (uint32_t) K0, (uint32_t) D, 0, 0, 0};
+            go("vk_gemm_seq_f32", {BO(d_ctx), BO(patch_w), BO(d_x, (size_t) D * 4)}, &a, sizeof a,
+               MTLSizeMake((D + 63) / 64, N, 1), 64);
+        }
+        {
+            const InkPosArgs pa{G, pw, ph, D};
+            go("vk_ink_pos", {BO(d_x), BO(cls), BO(pos)}, &pa, sizeof pa, MTLSizeMake(N1, 1, 1), 256);
+        }
+        {
+            const NormArgs na{D, (int32_t) K_F32, g.eps};
+            go("vk_layernorm", {BO(d_x), BO(pre_w), BO(pre_b), BO(d_x)}, &na, sizeof na, MTLSizeMake(N1, 1, 1), 256);
+        }
+
+        const float theta_scale = std::pow(g.rope_theta, -2.0f / (float) (HD / 2));
+        const float qscale = 1.0f / std::sqrt((float) HD);
+        const int R = kRows;
+        for (int il = 0; il < g.layers; ++il) {
+            const DevLayer& L = layers[(size_t) il];
+            for (int r0 = 0; r0 < N1; r0 += R) {
+                const int rn = std::min(R, N1 - r0);
+                const NormArgs na{D, (int32_t) L.qkv.kind, g.eps};
+                go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln1_w), BO(L.ln1_b), BO(d_a)}, &na, sizeof na,
+                   MTLSizeMake(rn, 1, 1), 256);
+                wgemm(L.qkv, BO(d_a), rn, BO(d_y));
+                const InkQkvArgs qa{r0, pw, H, HD, theta_scale, qscale};
+                go("vk_ink_qkv", {BO(d_y), BO(L.qkv_b), BO(d_q16), BO(d_k16), BO(d_v16)}, &qa, sizeof qa,
+                   MTLSizeMake(rn, 1, 1), 256);
+            }
+            const int Np = (int) padded((size_t) N1);
+            int QC = (int) std::max<size_t>(1, std::min<size_t>((size_t) N1, sp_elems / ((size_t) H * Np)));
+            const int qa_align = align_for((size_t) N1);
+            if (qa_align > 1 && QC < N1 && QC >= qa_align) QC -= QC % qa_align;
+            for (int q0 = 0; q0 < N1; q0 += QC) {
+                const int qc = std::min(QC, N1 - q0);
+                gemm("vk_gemm_s", mpp_s ? "vm_gemm_s" : nullptr, BO(d_q16, (size_t) q0 * D * 2), BO(d_k16), BO(d_S),
+                     qc, HD, N1, D, D, Np, (size_t) HD, (size_t) HD, (size_t) qc * Np, H);
+                const SoftmaxArgs sa{N1, Np};
+                const char* sm = nullptr;
+                NSUInteger st = 256;
+                if (N1 <= 128) { sm = "vk_softmax_rows_2"; st = 64; }
+                else if (N1 <= 512) { sm = "vk_softmax_rows_8"; st = 64; }
+                else if (N1 <= 1024) { sm = "vk_softmax_rows_8"; st = 128; }
+                else if (N1 <= 4096) { sm = "vk_softmax_rows_16"; st = 256; }
+                else if (N1 <= 16384) { sm = "vk_softmax_rows_64"; st = 256; }
+                if (sm && [pipe(sm) maxTotalThreadsPerThreadgroup] < st) sm = nullptr;
+                if (sm) go(sm, {BO(d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), st);
+                else go("vk_softmax_rows_long", {BO(d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), 256);
+                gemm("vk_gemm_pv", mpp_pv ? "vm_gemm_pv" : nullptr, BO(d_S), BO(d_v16), BO(d_ctx, (size_t) q0 * D * 4),
+                     qc, N1, HD, Np, D, D, (size_t) qc * Np, (size_t) HD, (size_t) HD, H);
+            }
+            for (int r0 = 0; r0 < N1; r0 += R) {
+                const int rn = std::min(R, N1 - r0);
+                const EltArgs ca{(uint64_t) rn * D, (int32_t) L.o.kind, D};
+                go("vk_cast", {BO(d_ctx, (size_t) r0 * D * 4), BO(d_a)}, &ca, sizeof ca,
+                   MTLSizeMake(blocks_for(ca.n), 1, 1), 256);
+                wgemm(L.o, BO(d_a), rn, BO(d_y));
+                const EltArgs lsa{0, 0, D};
+                go("vk_ls_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.o_b), BO(ls1[(size_t) il])},
+                   &lsa, sizeof lsa, MTLSizeMake(rn, 1, 1), 256);
+                const NormArgs na{D, (int32_t) L.up.kind, g.eps};
+                go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln2_w), BO(L.ln2_b), BO(d_a)}, &na, sizeof na,
+                   MTLSizeMake(rn, 1, 1), 256);
+                wgemm(L.up, BO(d_a), rn, BO(d_y));
+                const EltArgs ga{0, (int32_t) L.down.kind, F};
+                go("vk_bias_gelu_erf_cast", {BO(d_y), BO(L.up_b), BO(d_f16)}, &ga, sizeof ga,
+                   MTLSizeMake(rn, 1, 1), 256);
+                wgemm(L.down, BO(d_f16), rn, BO(d_y));
+                go("vk_ls_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.down_b), BO(ls2[(size_t) il])},
+                   &lsa, sizeof lsa, MTLSizeMake(rn, 1, 1), 256);
+            }
+            split();
+        }
+        if (g.post_ln) {
+            const NormArgs na{D, (int32_t) K_F32, g.eps};
+            go("vk_layernorm", {BO(d_x), BO(post_w), BO(post_b), BO(d_x)}, &na, sizeof na, MTLSizeMake(N1, 1, 1), 256);
+        }
+        // 2x2 merge of patches (skipping CLS row 0) into d_ctx [M][4*D], then mm.1 -> erf GELU -> mm.2 into d_x [M][out_dim]
+        const int ox = pw / 2, oy = ph / 2, M = ox * oy, D4 = 4 * D, RC = std::max(1, R / 4);
+        {
+            const Gather4Args g4{pw, D};
+            go("vk_gather4", {BO(d_x, (size_t) D * 4), BO(d_ctx)}, &g4, sizeof g4, MTLSizeMake(M, 1, 1), 256);
+        }
+        for (int r0 = 0; r0 < M; r0 += RC) {
+            const int rn = std::min(RC, M - r0);
+            const EltArgs ca{(uint64_t) rn * D4, (int32_t) mm0.kind, D4};
+            go("vk_cast", {BO(d_ctx, (size_t) r0 * D4 * 4), BO(d_a)}, &ca, sizeof ca,
+               MTLSizeMake(blocks_for(ca.n), 1, 1), 256);
+            wgemm(mm0, BO(d_a), rn, BO(d_y));
+            const EltArgs ga{0, (int32_t) mm2.kind, g.merger_hidden};
+            go("vk_bias_gelu_erf_cast", {BO(d_y), BO(mm0_b), BO(d_f16)}, &ga, sizeof ga, MTLSizeMake(rn, 1, 1), 256);
+            wgemm(mm2, BO(d_f16), rn, BO(d_x, (size_t) r0 * g.out_dim * 4));
+            const EltArgs ba{0, 0, g.out_dim};
+            go("vk_add_bias", {BO(d_x, (size_t) r0 * g.out_dim * 4), BO(mm2_b)}, &ba, sizeof ba,
+               MTLSizeMake(rn, 1, 1), 256);
+        }
+        std::string ferr;
+        const bool ok = finish(&ferr);
+        if (!fail.empty()) { err = fail; fail.clear(); return false; }
+        if (!ok) { err = ferr; return false; }
+        rows.resize((size_t) M * g.out_dim);
+        std::memcpy(rows.data(), [d_x contents], rows.size() * 4);
+        malloc_zone_pressure_relief(nullptr, 0);
+        nx = ox;
+        ny = oy;
+        return true;
+    }
+
     // The tensor-op products against the plain kernel on small odd sizes (a batch of 2, strides wider than the rows): true when every value agrees within
     // float32 rounding of a different summation order.  One check per product kind.  ti 0: float32 inputs, held to float32 products (a tensor op that
     // rounds its inputs, to TF32 or F16, fails it).
@@ -825,8 +1010,9 @@ bool VitGpu::load(const Gguf& gg, const VitGeometry& g, int device, int max_patc
         VitGpuImpl& m = *impl_;
         (void) device;      // one GPU on a Mac
         std::string why;
-        // the Qwen family, Gemma 4 and MiniCPM-V 4.7 (vit_geometry_qwen refuses the other two, which this tower reads as vit_gpu.cu does)
-        if (!vit_geometry_supported(g, why) || (g.projector != "gemma4v" && !g.minicpmv() && !vit_geometry_qwen(g, why))) {
+        // the Qwen family, Gemma 4, MiniCPM-V 4.7, and Inkling 2 Mini (vit_geometry_qwen refuses the others)
+        if (!vit_geometry_supported(g, why) ||
+            (g.projector != "gemma4v" && !g.minicpmv() && !g.inkling() && !vit_geometry_qwen(g, why))) {
             err = "this tower is not supported: " + why;
             return false;
         }
@@ -903,8 +1089,11 @@ bool VitGpu::load(const Gguf& gg, const VitGeometry& g, int device, int max_patc
         if (const char* e = std::getenv("STRATA_VIT_NPAD")) { const int v = std::atoi(e); if (v >= 8 && v % 8 == 0) m.n_pad = v; }
         if (const char* e = std::getenv("STRATA_VIT_QALIGN")) { const int v = std::atoi(e); if (v >= 1) m.q_align = v; }
         m.map_file(gg);
-        if (m.gemma() || g.minicpmv()) {
-            if (!(m.gemma() ? m.load_gemma(gg, err) : m.load_minicpm(gg, err))) return false;
+        if (m.gemma() || g.minicpmv() || g.inkling()) {
+            const bool loaded = m.gemma() ? m.load_gemma(gg, err)
+                              : g.minicpmv() ? m.load_minicpm(gg, err)
+                                             : m.load_inkling(gg, err);
+            if (!loaded) return false;
             footprint_note("weights uploaded");
             const bool okg = m.size_buffers(std::max(max_patches, 16), err);
             malloc_zone_pressure_relief(nullptr, 0);
@@ -957,6 +1146,7 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
         const VitGeometry& g = m.g;
         if (m.gemma()) return m.encode_gemma(img, rows, nx, ny, err);
         if (g.minicpmv()) return m.encode_minicpm(img, rows, nx, ny, err);
+        if (g.inkling()) return m.encode_inkling(img, rows, nx, ny, err);
         if (m.layers.empty()) { err = "the tower is not loaded"; return false; }
         if (img.w <= 0 || img.h <= 0 || img.w % g.align() != 0 || img.h % g.align() != 0) { err = "the picture size is not a multiple of patch * merge"; return false; }
         if (g.head_dim > 96 || g.head_dim % 4 != 0) { err = "this head size is not handled by the GPU attention kernel"; return false; }

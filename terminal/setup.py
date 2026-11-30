@@ -949,10 +949,10 @@ FAMILIES = {
                 # the engine's layer split is not built for Inkling 2 yet: it exits with "Inkling 2 runs on one
                 # card (--layer-split is not supported for it yet)", so setup never offers a pair to this family
                 "one_card": True,
-                # the DSpark draft model and the picture reader sit at the top of the repository (no Mainline_Support/,
-                # no _file suffix).  On a Mac the picture tower has no Metal kernels: setup_mac.py runs it on the CPU
+                # the drafter and the picture reader sit at the top of the repository (no Mainline_Support/,
+                # no _file suffix).  The inkling2v picture tower runs on Metal on Apple Silicon as well as CUDA.
                 "draft_hf": hf("unsloth/Inkling-2-Mini-GGUF"),
-                "mmproj_hf": hf("unsloth/Inkling-2-Mini-GGUF"), "mmproj": "mmproj-F16.gguf", "mac_vision_cpu": True,
+                "mmproj_hf": hf("unsloth/Inkling-2-Mini-GGUF"), "mmproj": "mmproj-F16.gguf",
                 # the sizes run on a Mac (an M5 Ultra, 256 GB): setup_mac.py takes the first that fits the Mac's memory
                 "mac_measured": ("IQ3_S", "UD-Q3_K_XL", "UD-Q2_K_XL"),
                 "vision_gb": 0.7, "vision_vram_gb": 1.3,
