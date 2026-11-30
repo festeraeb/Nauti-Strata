@@ -86,6 +86,41 @@ int main(int argc, char** argv) {
     // offsets of a single buffer too (--factor 0.9, no PR code involved), so it is reported, not counted.
     std::printf("note run_icb(): %d of %zu offsets read wrong%s\n", bad_icb, starts.size(), split ? "" : " (single buffer)");
     cx.free(W);
+
+    // wrap_ranges() with a non-page-aligned excluded middle span (e.g. per_layer_token_embd.weight):
+    // rounding inward to [ceil(ple_off), floor(ple_end)) keeps tensors immediately before and after it inside the ranges.
+    {
+        const size_t total_r = 16 * pg;
+        const size_t ple_off = 3 * pg + 4096;
+        const size_t ple_end = 10 * pg + 4096;
+        const size_t head = (ple_off + pg - 1) / pg * pg;
+        const size_t tail = ple_end / pg * pg;
+        check(head < tail && head >= ple_off && tail <= ple_end, "wrap_ranges rounds excluded PLE span inward");
+        mtl::Buffer wr = cx.wrap_ranges(map, {{0, head}, {tail, total_r}});
+        const uint32_t m = 256;
+        auto* P2 = par.as<uint32_t>();
+        P2[0] = m; P2[1] = m;
+        int bad_ranges = 0;
+        for (size_t off : {ple_off - 2 * m * 4, ple_end}) {
+            auto* f = reinterpret_cast<float*>(static_cast<uint8_t*>(map) + off);
+            for (uint32_t i = 0; i < m; ++i) {
+                f[i] = 100.0f + (float) (off & 0xFFFu) + (float) i;
+                f[m + i] = -200.0f - (float) i;
+            }
+            std::memset(dst.ptr, 0, dst.bytes);
+            mtl::Dispatch d;
+            d.p = &pipe;
+            d.args = {mtl::Arg::B(wr, off), mtl::Arg::B(dst), mtl::Arg::B(par)};
+            d.grid[0] = m / 64; d.tg[0] = 64;
+            cx.run({d});
+            const float* o = dst.as<float>();
+            for (uint32_t i = 0; i < m; ++i)
+                bad_ranges += o[i] != f[i] || o[m + i] != f[m + i];
+        }
+        check(bad_ranges == 0, "wrap_ranges(): tensors touching an unaligned excluded span read right");
+        cx.free(wr);
+    }
+
     cx.free(dst);
     cx.free(par);
     munmap(map, bytes);

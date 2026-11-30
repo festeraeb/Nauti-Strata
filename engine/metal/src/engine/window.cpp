@@ -761,10 +761,14 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
         std::vector<std::pair<size_t, size_t>> ranges;
         size_t head = 0, tail = 0;
         if (ple && ple->bytes > 0) {
-            head = std::min<size_t>(ple->offset / pg * pg, f_.map_bytes);
-            tail = std::min<size_t>((ple->offset + ple->bytes + pg - 1) / pg * pg, f_.map_bytes);
-            if (head > 0) ranges.push_back({0, head});
-            if (tail < f_.map_bytes) ranges.push_back({tail, f_.map_bytes});
+            // Round inward so only pages strictly inside per_layer_token_embd.weight are excluded;
+            // rounding outward clips neighboring tensors (such as token_embd.weight) off the wrapped ranges.
+            head = std::min<size_t>((ple->offset + pg - 1) / pg * pg, f_.map_bytes);
+            tail = std::min<size_t>((ple->offset + ple->bytes) / pg * pg, f_.map_bytes);
+            if (head < tail) {
+                if (head > 0) ranges.push_back({0, head});
+                if (tail < f_.map_bytes) ranges.push_back({tail, f_.map_bytes});
+            }
         }
         bool split = !ranges.empty() && !(std::getenv("STRATA_METAL_WRAP_PLE") && std::string(std::getenv("STRATA_METAL_WRAP_PLE")) == "1");
         for (const auto& rg : ranges)
