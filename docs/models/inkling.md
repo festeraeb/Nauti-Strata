@@ -246,6 +246,12 @@ a 32K context.
 `--kv fp8` needs an NVIDIA card from Ampere on. `--kv q8_0` saves about the same (Q8_0 blocks: 8-bit codes and a
 16-bit scale for every 32 values) without FP8 hardware: checked on Turing by its kernel test; ran on AMD Windows
 ([#347](https://github.com/simplexai-labs/PolyStrata/issues/347), RX 9070 XT up to 256K/512K); a Mac refuses it. Both are opt-in and change the answers slightly.
+`--kv q4_0` keeps them in 4 bits (Q4_0 blocks: 4-bit codes and a 16-bit scale for every 32 values), 576 bytes a row
+where fp8 takes 1,056. Like `--kv fp8` it needs an NVIDIA card from Ampere on, since only the flash kernel reads a
+prompt from it; AMD and Mac refuse it. Measured on an RTX 5050 8 GB (PCIe 3.0 x8, Ryzen 5 5500, 32 GB) with the
+IQ4_NL file at a 200K context: 1,144 experts in VRAM at load where fp8 had 1,100, writing 40.1 tok/s in a short chat
+(fp8 39.5) and 26.1 after a 73,625-token prompt (fp8 25.1), reading that prompt at 884 tok/s (fp8 886). The gain grows
+with the context, as the caches take more VRAM. Opt-in; its codes round the keys and values more than fp8 or q8_0.
 With `--kv q8_0`, `STRATA_KV_INT8=1` (the name of Kolibri's opt-in) takes the attention scores of a written token that
 reads 32,768 keys or more (only the full-attention layers' tokens do) by `__dp4a`, with the queries quantized to Q8_0
 codes too. Written tokens are a token alone (the prompt's last token is read so too) or a window of guessed ones; the

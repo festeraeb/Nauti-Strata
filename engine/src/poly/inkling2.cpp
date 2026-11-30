@@ -139,10 +139,11 @@ void Inkling2::load_geometry() {
     // The drafter's three taps cross to the next card beside the residual streams (carry_rows(), carried()).
     // --batch with --layer-split has not been run
     one_sequence(!split_, "on several cards (--layer-split)");
-    need(opt_.kv_format == KvFmt::kFp16 || opt_.kv_format == KvFmt::kFp8 || opt_.kv_format == KvFmt::kQ8_0,
-         "Inkling 2's attention caches are fp16, fp8 or q8_0");
+    need(opt_.kv_format == KvFmt::kFp16 || opt_.kv_format == KvFmt::kFp8 || opt_.kv_format == KvFmt::kQ8_0 ||
+             opt_.kv_format == KvFmt::kQ4_0,
+         "Inkling 2's attention caches are fp16, fp8, q8_0 or q4_0");
     // --batch's _rows kernels read fp16 and FP8 caches only
-    one_sequence(opt_.kv_format != KvFmt::kQ8_0, "with --kv q8_0");
+    one_sequence(opt_.kv_format != KvFmt::kQ8_0 && opt_.kv_format != KvFmt::kQ4_0, "with --kv q8_0 or q4_0");
     unsloth_ = gg_->get("general.architecture")->s == "inkling2";
     load_shape();
     if (unsloth_) {
@@ -301,6 +302,17 @@ void Inkling2::load_geometry() {
     need(!kvq8_ || head_dim_ % 32 == 0, "--kv q8_0 needs heads of a multiple of 32 values");
 #if defined(STRATA_GPU_METAL)
     need(!kvq8_, "--kv q8_0 has no Metal kernels for Inkling 2 yet");
+#endif
+    // --kv q4_0: the caches in Q4_0, a half scale for each block of 32 values and the codes packed as ggml's
+    // block_q4_0 packs them (ink_kvq4_row()): 576 bytes a row for Inkling 2 Mini's 8 heads of 128, where fp8 takes
+    // 1,056.  As --kv fp8, the token kernels and the flash kernel read it; prompt batches go to ink_attend_batch()
+    // only (attend_batch() has no Q4_0 dequantize), so it needs the same cards.
+    kvq4_ = opt_.kv_format == KvFmt::kQ4_0;
+    need(!kvq4_ || head_dim_ % 32 == 0, "--kv q4_0 needs heads of a multiple of 32 values");
+    need(!kvq4_ || (ink_kv8_ok() && head_dim_ == 128 && n_rel_ == 16),
+         "--kv q4_0 needs ink_attend_batch(): an NVIDIA card from Ampere on, STRATA_INK_FLASH not 0");
+#if defined(STRATA_GPU_METAL) || defined(__HIPCC__)
+    need(!kvq4_, "--kv q4_0 has no Metal or HIP kernels for Inkling 2 yet");
 #endif
     // STRATA_KV_INT8=1 (the name of Kolibri's opt-in and of our first engine's), with --kv q8_0: a decoded token (a
     // call of one row, or a window's guesses; never a prompt's rows) of a full layer that reads 32,768 keys or more
@@ -1833,6 +1845,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             c.ring = B.swa ? ring_ : 0;
             c.kv8 = kv8_;
             c.kvq8 = kvq8_;
+            c.kvq4 = kvq4_;
 #if !defined(STRATA_GPU_METAL)
             if (rows_launch) {   // all of step()'s rows in one launch, from row 0's, positions from at_
                 InkQkvRows r;
@@ -1883,6 +1896,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         c.ring = B.swa ? ring_ : 0;
         c.kv8 = kv8_;
         c.kvq8 = kvq8_;
+        c.kvq4 = kvq4_;
         ink_qkv_win(c, n, snap_bits_ ? snap_of(past_k(S)) : nullptr, snap_bits_ ? snap_of(past_v(S)) : nullptr, rec_n_,
                     snap_bits_, st_);
     } else {
@@ -1923,6 +1937,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         c.ring = B.swa ? ring_ : 0;
         c.kv8 = kv8_;
         c.kvq8 = kvq8_;
+        c.kvq4 = kvq4_;
         ink_clips(c, st_);
     }
     InkAttn a;
@@ -1950,6 +1965,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
     a.gate = gate_;   // the output gate in the join's launch, or the flash kernel's
     a.kv8 = kv8_;
     a.kvq8 = kvq8_;
+    a.kvq4 = kvq4_;
     // STRATA_KV_INT8 for decode only: a token alone or a window's (guessed tokens checked), not a prompt's rows,
     // which a chunk of fewer than kStageRows also brings here (a short turn, the end of a long prompt)
     a.int8_dot = int8_dot_ && (n == 1 || windowed_);
@@ -2003,7 +2019,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
     } else if (n >= kStageRows) {
         // a prompt batch: the engine's products on the tensor cores, which round the queries and the softmax's
         // weights to halves; the sink's own term of the softmax has score 0 (zeros_)
-        if (kv8_) throw std::logic_error("Inkling 2: FP8 caches need ink_attend_batch()");
+        if (kv8_ || kvq4_) throw std::logic_error("Inkling 2: FP8 and Q4_0 caches need ink_attend_batch()");
         AttnBias bias;
         bias.r = rr_;
         bias.sink = sink_;

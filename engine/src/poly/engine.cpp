@@ -2182,9 +2182,11 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         name != "inkling2")
         throw std::runtime_error("--kv q8_0 is supported for qwen35moe, kolibri1, flint, lfm2moe, laguna and "
                                  "Inkling 2 models in v1; this is a '" + name + "' model");
-    // q4_0 is Qwen35's (the other architectures read a q8_0 cache, not this one, and would run fp16 without a word)
-    if (o.kv_format == KvFmt::kQ4_0 && !qwen35)
-        throw std::runtime_error("--kv q4_0 is supported for qwen35moe models in v1; this is a '" + name + "' model");
+    // q4_0 is Qwen35's and Inkling 2's (the other architectures read a q8_0 cache, not this one, and would run fp16
+    // without a word)
+    if (o.kv_format == KvFmt::kQ4_0 && !qwen35 && name != "inkling2_loop" && name != "inkling2")
+        throw std::runtime_error("--kv q4_0 is supported for qwen35moe and Inkling 2 models in v1; this is a '" + name +
+                                 "' model");
     // --kv-resident streams the attention caches from host RAM: Qwen35's (kv_stage_, the pinned rows)
     if (o.kv_resident > 0 && !qwen35)
         throw std::runtime_error("--kv-resident is supported for qwen35moe models in v1; this is a '" + name + "' model");
