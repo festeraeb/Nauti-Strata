@@ -21,6 +21,7 @@ namespace strata::poly {
 
 class Inkling2 final : public Engine {
 public:
+    Inkling2();
     ~Inkling2() override;
     size_t card_row_bytes() const override;
     void save_card_rows(int64_t first, int64_t n, uint8_t* dst) override;

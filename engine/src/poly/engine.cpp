@@ -3838,7 +3838,7 @@ void Engine::load(const Options& o) {
             size_t c = 0;
             while (c < pool_sizes_.size() && pool_sizes_[c].bytes != b) ++c;
             if (c == pool_sizes_.size()) {
-                pool_sizes_.push_back({b, 0, 0, 0, 0});
+                pool_sizes_.push_back({b, 0, 0, 0, 0, 0});
                 outside.push_back(0);
             }
             pool_size_of_[il] = (uint8_t) c;

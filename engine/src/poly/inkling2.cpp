@@ -835,24 +835,24 @@ void Inkling2::ds_load2() {
             if (!e) throw std::runtime_error(opt_.draft_model + ": " + name + " is missing");
             return *e;
         };
-        const auto f32 = [&](const std::string& name, uint64_t count) -> const float* {
+        const auto f32 = [&](const std::string& name, uint64_t count) -> float* {
             const auto& e = req(name);
             if (e.elements() != count || (e.dtype != "F32" && e.dtype != "BF16"))
                 throw std::runtime_error(opt_.draft_model + ": bad F32/BF16 tensor " + name);
             const auto raw = st.read(e);
-            if (e.dtype == "F32") return (const float*) up_bytes(raw.data(), raw.size());
+            if (e.dtype == "F32") return (float*) up_bytes(raw.data(), raw.size());
             std::vector<float> v((size_t) count);
             const uint16_t* w = reinterpret_cast<const uint16_t*>(raw.data());
             for (size_t i = 0; i < (size_t) count; ++i) v[i] = ds_bf16_to_f32(w[i]);
-            return (const float*) up_bytes(v.data(), v.size() * 4);
+            return (float*) up_bytes(v.data(), v.size() * 4);
         };
         const auto mat_bf16_or_q = [&](const std::string& name, uint64_t n_in, uint64_t n_out) -> Dev {
             if (const auto* q = st.find(name + ".q")) {
                 const auto& s = req(name + ".s");
                 if (const auto* o = st.find(name + ".o")) {
                     // SF4 (U8 nibbles + U8 UE4M3 scales + F32 w_outer) -> ggml block_nvfp4 (type 40) + Dev.scale
-                    if (q->dtype != "U8" || s->dtype != "U8" || o->dtype != "F32" ||
-                        q->elements() != n_out * n_in / 2 || s->elements() != n_out * n_in / 16 || o->elements() != 1 ||
+                    if (q->dtype != "U8" || s.dtype != "U8" || o->dtype != "F32" ||
+                        q->elements() != n_out * n_in / 2 || s.elements() != n_out * n_in / 16 || o->elements() != 1 ||
                         n_in % 64 != 0)
                         throw std::runtime_error(opt_.draft_model + ": bad SF4 tensor " + name);
                     const auto qraw = st.read(*q), sraw = st.read(s), oraw = st.read(*o);
@@ -862,7 +862,7 @@ void Inkling2::ds_load2() {
                     return Dev{up_bytes(nv.data(), nv.size()), 40u, (int) n_in, (int) n_out, w_outer};
                 }
                 // I8 + per-row F32 scale -> ggml Q8_0 (type 8)
-                if (q->dtype != "I8" || s->dtype != "F32" || q->elements() != n_out * n_in || s->elements() != n_out ||
+                if (q->dtype != "I8" || s.dtype != "F32" || q->elements() != n_out * n_in || s.elements() != n_out ||
                     n_in % 32 != 0)
                     throw std::runtime_error(opt_.draft_model + ": bad I8 tensor " + name);
                 const auto qraw = st.read(*q), sraw = st.read(s);
@@ -943,11 +943,11 @@ void Inkling2::ds_load2() {
                 t->elements() != n_in * n_out)
                 throw bad(name, t);
             f.payload(*t);
-            if (t->type == kTypeF32) return (const float*) up_bytes(f.data(*t), (size_t) (n_in * n_out) * 4);
+            if (t->type == kTypeF32) return (float*) up_bytes(f.data(*t), (size_t) (n_in * n_out) * 4);
             std::vector<float> v((size_t) (n_in * n_out));
             const uint16_t* w = (const uint16_t*) f.data(*t);
             for (size_t i = 0; i < v.size(); ++i) v[i] = ds_bf16_to_f32(w[i]);
-            return (const float*) up_bytes(v.data(), v.size() * 4);
+            return (float*) up_bytes(v.data(), v.size() * 4);
         };
         const auto f32 = [&](const std::string& name, uint64_t n) { return f32_or_bf16(name, n, 1); };
         const auto mat = [&](const std::string& name, uint64_t n_in, uint64_t n_out) {
@@ -1049,7 +1049,7 @@ void Inkling2::ds_load_single_sync() {
     const char* env = std::getenv("STRATA_SINGLE_SYNC");
     if (env && env[0] == '0') return;
     if (next_ || !tok_embd_ || tok_row_ == 0) return;
-    const bool type_ok = tok_type_ == kTypeF32 || tok_type_ == kTypeF16 || tok_type_ == kTypeBF16 ||
+    const bool type_ok = tok_type_ == kTypeF32 || tok_type_ == 1u || tok_type_ == kTypeBF16 ||
                          tok_type_ == 8u || tok_type_ == 12u || tok_type_ == 13u;
     if (!type_ok) return;
     const size_t bytes = (size_t) n_unpadded_ * tok_row_;
@@ -2086,6 +2086,8 @@ void Inkling2::assign_scratch() {
         side_done_ = done;
     }
 }
+
+Inkling2::Inkling2() = default;
 
 Inkling2::~Inkling2() {
     if (side_) cudaStreamSynchronize(cs(side_));
