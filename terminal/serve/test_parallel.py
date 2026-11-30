@@ -115,10 +115,12 @@ SLOW_PREFILL = "--slow-prefill" in args
 pins = {}            # name -> list[int]
 pin_last = []        # sequence 0 prompt tokens from the last solo/prefill read
 def reused(ids):              # token (the request's own output included), a fresh one the first 3 tokens
-    iids = [int(x) for x in ids]
-    pin_hit = max((len(p) for p in pins.values() if len(iids) > len(p) and iids[:len(p)] == p), default=0) if PINS_ON else 0
-    base = 0 if not REUSE else len(ids) - 1 if continued(ids)[1] else 3
-    return max(base, pin_hit)
+    if PINS_ON:
+        iids = [int(x) for x in ids]
+        pin_hit = max((len(p) for p in pins.values() if len(iids) > len(p) and iids[:len(p)] == p), default=0)
+        if pin_hit:
+            return pin_hit
+    return 0 if not REUSE else len(ids) - 1 if continued(ids)[1] else 3
 while True:
     try:
         line = lines.get(timeout=STEP if active else None)
@@ -216,7 +218,9 @@ while True:
         # the prompt read: CH tokens a chunk, a PP line each; a BYIELD <s> gives way at a chunk boundary
         given = None
         for q in range(CH, len(ids) - 1, CH):
-            time.sleep(STEP * 2.5 if (prefill_only and SLOW_PREFILL) else STEP / 2)
+            time.sleep(STEP / 2)
+            if prefill_only and SLOW_PREFILL:
+                time.sleep(STEP * 2)
             if (q // CH) % PPK:   # --pp-every K: a PP line and a boundary every K chunks (the pipelined groups' pieces)
                 continue
             print(f"PP {q} {len(ids)} 1 1", flush=True)
