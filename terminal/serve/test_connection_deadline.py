@@ -71,7 +71,7 @@ class PeerStall(unittest.TestCase):
         try:
             slow.sendall(wire({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 20000, "stream": True}))
             slow.settimeout(10.0)
-            self.assertTrue(slow.recv(256).startswith(b"HTTP/1.0 200"), "the stream has to open")
+            self.assertTrue(slow.recv(256).startswith(b"HTTP/1.1 200"), "the stream has to open")
             # from here the client reads nothing, so the server's write blocks with the turn held
             time.sleep(0.5)
             other = socket.create_connection(("127.0.0.1", port), timeout=30)
@@ -80,7 +80,7 @@ class PeerStall(unittest.TestCase):
             t0 = time.monotonic()
             answer = other.recv(256)
             took = time.monotonic() - t0
-            self.assertTrue(answer.startswith(b"HTTP/1.0 200"), answer)
+            self.assertTrue(answer.startswith(b"HTTP/1.1 200"), answer)
             self.assertLess(took, 15, "the second client waited for the turn a stalled stream was holding")
         finally:
             # closing them releases the server side whatever state it is in, so a failing run cannot park a thread
@@ -120,7 +120,7 @@ class PeerStall(unittest.TestCase):
             try:
                 s.sendall(wire({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}))
                 s.settimeout(20.0)
-                self.assertTrue(s.recv(256).startswith(b"HTTP/1.0 200"))
+                self.assertTrue(s.recv(256).startswith(b"HTTP/1.1 200"))
             finally:
                 s.close()
         finally:

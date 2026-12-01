@@ -642,6 +642,10 @@ class PromptEncoder:
         plain = tuple(sorted(plain))
         with self.lock:
             entries = self.entries                      # replaced, never changed in place
+        for e in entries:
+            if text == e[0] and plain == e[1]:
+                self.last_reused = len(text)
+                return list(e[2])
         margin = self.tok.max_special_len - 1
         src, cut_k = None, -1
         for e in entries:
@@ -666,6 +670,39 @@ class PromptEncoder:
         # every rendered prompt starts with the template's header, so sharing a special boundary does not make two
         # prompts one conversation: only the entry whose text is mostly reused is replaced
         old = src if src is not None and 2 * src[3][cut_k] > len(src[0]) else None
+        with self.lock:
+            self.entries = [(text, plain, ids, ends, counts)] + [e for e in self.entries if e is not old][:self.keep - 1]
+        return list(ids)
+
+    def encode_known_prefix(self, text: str, shared_chars: int, plain=(), store: bool = True) -> list[int]:
+        """Encode `text` reusing an entry known to share at least `shared_chars` characters and plain spans."""
+        plain = tuple(sorted(plain))
+        with self.lock:
+            entries = self.entries
+        for e in entries:
+            if text == e[0] and plain == e[1]:
+                self.last_reused = len(text)
+                return list(e[2])
+        margin = self.tok.max_special_len - 1
+        src, cut_k = None, -1
+        for e in entries:
+            if len(e[0]) >= shared_chars and e[0][:shared_chars] == text[:shared_chars]:
+                same = plain_agree_until(e[1], plain, shared_chars)
+                k = bisect.bisect_right(e[3], same - margin) - 1
+                if k >= 0 and (src is None or e[3][k] > src[3][cut_k]):
+                    src, cut_k = e, k
+        if src is None:
+            return self.encode(text, plain, store=store)
+        c, n = src[3][cut_k], src[4][cut_k]
+        rest = tuple((max(x - c, 0), y - c) for x, y in plain if y > c)
+        tail, marks = self.tok.encode_marked(text[c:], parse_special=True, plain=rest)
+        ids = src[2][:n] + tail
+        ends = src[3][:cut_k + 1] + [c + m[0] for m in marks]
+        counts = src[4][:cut_k + 1] + [n + m[1] for m in marks]
+        self.last_reused = c
+        if not store:
+            return ids
+        old = src if 2 * src[3][cut_k] > len(src[0]) else None
         with self.lock:
             self.entries = [(text, plain, ids, ends, counts)] + [e for e in self.entries if e is not old][:self.keep - 1]
         return list(ids)

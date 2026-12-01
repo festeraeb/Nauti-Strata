@@ -2,6 +2,7 @@
 #include "own_reader.h"
 
 #include "cpu_caps.h"
+#include "strata/core/vision_shm.hpp"
 #include "vit_cpu.h"
 #include "vit_ref.h"
 #ifdef STRATA_VIT_GPU
@@ -14,38 +15,71 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <thread>
+#include <unordered_map>
 
 namespace strata_vit {
 
 namespace {
 
-// "ENC <image> <out>": the image path ends at the last space before the output path (a path of the image may hold spaces)
-bool parse_enc(const std::string& line, std::string& img, std::string& out) {
-    if (line.rfind("ENC ", 0) != 0) return false;
-    const std::string rest = line.substr(4);
+// "ENC <image> <out>" or "ENCS <in_spec> <out_spec>": split at the last space before the output spec
+bool parse_two_after(const std::string& line, const char* prefix, std::string& a, std::string& b) {
+    if (line.rfind(prefix, 0) != 0) return false;
+    const std::string rest = line.substr(std::strlen(prefix));
     const size_t sp = rest.rfind(' ');
     if (sp == std::string::npos || sp == 0) return false;
-    img = rest.substr(0, sp);
-    out = rest.substr(sp + 1);
-    return !img.empty() && !out.empty();
+    a = rest.substr(0, sp);
+    b = rest.substr(sp + 1);
+    return !a.empty() && !b.empty();
 }
+
+bool parse_inshm(const std::string& line, std::string& name, size_t& bytes) {
+    if (line.rfind("INSHM ", 0) != 0) return false;
+    const std::string rest = line.substr(6);
+    const size_t sp = rest.rfind(' ');
+    if (sp == std::string::npos || sp == 0) return false;
+    name = rest.substr(0, sp);
+    const std::string bstr = rest.substr(sp + 1);
+    if (name.empty() || bstr.empty()) return false;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(bstr.c_str(), &end, 10);
+    if (end == bstr.c_str() || *end != '\0' || v == 0 || v > (1ULL << 31)) return false;
+    bytes = (size_t) v;
+    return true;
+}
+
+bool parse_shm_in_spec(const std::string& spec, std::string& name, size_t& bytes) {
+    if (spec.rfind("shm:", 0) != 0) return false;
+    const std::string body = spec.substr(4);
+    const size_t col = body.rfind(':');
+    if (col == std::string::npos || col == 0) return false;
+    name = body.substr(0, col);
+    const std::string bstr = body.substr(col + 1);
+    if (name.empty() || bstr.empty()) return false;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(bstr.c_str(), &end, 10);
+    if (end == bstr.c_str() || *end != '\0' || v == 0 || v > (1ULL << 31)) return false;
+    bytes = (size_t) v;
+    return true;
+}
+
+struct SveRec {
+    int nx, ny;
+    std::vector<float> rows;
+};
 
 // MiniCPM-V 4.7: the overview and the slices through the tower one at a time, written as poly.10's reader wrote mtmd's canvas chunk: one record
 // per tile, and after each tile but the last one 1x1 record per text separator (</image><slice> after the overview, </slice><slice> between two
 // slices of a row, </slice>\n<slice> at the end of a row), each a row of v.tok_embd_sep.  No token limit applies: the tiling bounds a picture.
 template <class Enc>
-bool encode_tiles(const ImageU8& src, const VitGeometry& g, const std::vector<float>& seps, const std::string& path, Enc& encode, int& n_all, int& nx0, int& ny0,
-                  std::string& err) {
+bool encode_tiles_recs(const ImageU8& src, const VitGeometry& g, const std::vector<float>& seps, Enc& encode, std::vector<SveRec>& recs, int& n_all,
+                       int& nx0, int& ny0, std::string& err) {
     TiledImage ti;
     if (!prepare_tiles(src, g, ti, err)) { err = "the image could not be preprocessed (" + err + ")"; return false; }
-    struct Rec {
-        int nx, ny;
-        std::vector<float> rows;
-    };
-    std::vector<Rec> recs;
+    recs.clear();
     auto sep = [&](const std::vector<int>& idx) {
         for (int i : idx) recs.push_back({1, 1, std::vector<float>(seps.begin() + (ptrdiff_t) i * g.out_dim, seps.begin() + (ptrdiff_t) (i + 1) * g.out_dim)});
     };
@@ -53,24 +87,52 @@ bool encode_tiles(const ImageU8& src, const VitGeometry& g, const std::vector<fl
     for (int k = 0; k < tiles; ++k) {
         if (k == 1) sep({0, 1});
         else if (k > 1) sep((k - 2) % ti.grid_x == ti.grid_x - 1 ? std::vector<int>{2, 3, 1} : std::vector<int>{2, 1});
-        Rec r;
+        SveRec r;
         if (!encode(k == 0 ? ti.overview : ti.slices[(size_t) k - 1], r.rows, r.nx, r.ny, err)) { err = "the vision encoder failed (" + err + ")"; return false; }
         recs.push_back(std::move(r));
     }
+    n_all = 0;
+    for (const SveRec& r : recs) n_all += r.nx * r.ny;
+    nx0 = recs[0].nx;
+    ny0 = recs[0].ny;
+    return true;
+}
+
+bool write_recs_to_file(const std::string& path, int out_dim, const std::vector<SveRec>& recs, std::string& err) {
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) { err = "cannot write " + path; return false; }
     bool ok = true;
-    n_all = 0;
-    for (const Rec& r : recs) {
+    for (const SveRec& r : recs) {
         const int n = r.nx * r.ny;
-        const int32_t hdr[5] = {0x31455653, n, r.nx, r.ny, g.out_dim};
-        ok = ok && std::fwrite(hdr, sizeof hdr, 1, f) == 1 && std::fwrite(r.rows.data(), sizeof(float) * (size_t) g.out_dim, (size_t) n, f) == (size_t) n;
-        n_all += n;
+        const int32_t hdr[5] = {0x31455653, n, r.nx, r.ny, out_dim};
+        ok = ok && std::fwrite(hdr, sizeof hdr, 1, f) == 1 && std::fwrite(r.rows.data(), sizeof(float) * (size_t) out_dim, (size_t) n, f) == (size_t) n;
     }
     std::fclose(f);
     if (!ok) { err = "short write to " + path; return false; }
-    nx0 = recs[0].nx;
-    ny0 = recs[0].ny;
+    return true;
+}
+
+bool write_recs_to_shm(const std::string& out_name, int out_dim, const std::vector<SveRec>& recs, size_t total_bytes,
+                       std::unordered_map<std::string, strata::vision_shm::ShmRegion>& held, std::string& err) {
+    strata::vision_shm::ShmRegion reg;
+    if (!reg.create(out_name, total_bytes, false, err)) return false;
+    uint8_t* dst = (uint8_t*) reg.ptr;
+    size_t off = 0;
+    for (const SveRec& r : recs) {
+        const int n = r.nx * r.ny;
+        const int32_t hdr[5] = {0x31455653, n, r.nx, r.ny, out_dim};
+        std::memcpy(dst + off, hdr, sizeof hdr);
+        off += sizeof hdr;
+        const size_t fbytes = sizeof(float) * (size_t) out_dim * (size_t) n;
+        std::memcpy(dst + off, r.rows.data(), fbytes);
+        off += fbytes;
+    }
+    reg.unmap_view();
+#if defined(_WIN32)
+    held[out_name] = std::move(reg);
+#else
+    (void) held;
+#endif
     return true;
 }
 
@@ -170,25 +232,107 @@ int own_reader_run(const OwnReaderOptions& o) {
             return fail("the vision encoder failed its warm-up (" + err + ")", 1);
     }
 #endif
-    std::printf("READY %d own\n", geo.out_dim);   // the third word names the reader (a server reads only the start: "READY")
+    std::printf("READY %d own shm=1\n", geo.out_dim);   // the third word names the reader (a server reads only the start: "READY")
     std::fflush(stdout);
+
+    strata::vision_shm::ShmRegion in_shm;
+    std::unordered_map<std::string, strata::vision_shm::ShmRegion> held_handles;
 
     std::string line;
     while (std::getline(std::cin, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
         if (line == "QUIT") break;
+        if (line.rfind("REL ", 0) == 0) {
+            const std::string out_name = line.substr(4);
+            held_handles.erase(out_name);
+            continue;
+        }
+        if (line.rfind("INSHM ", 0) == 0) {
+            std::string shm_name;
+            size_t shm_bytes = 0;
+            if (!parse_inshm(line, shm_name, shm_bytes)) {
+                std::printf("ERR expected: INSHM <name> <bytes>\n");
+                std::fflush(stdout);
+                continue;
+            }
+            if (!in_shm.create(shm_name, shm_bytes, true, err)) {
+                std::printf("ERR %s\n", err.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+            std::printf("OK %zu\n", shm_bytes);
+            std::fflush(stdout);
+            continue;
+        }
         std::string img, out;
-        if (!parse_enc(line, img, out)) { std::printf("ERR expected: ENC <image> <output>\n"); std::fflush(stdout); continue; }
+        const bool is_encs = parse_two_after(line, "ENCS ", img, out);
+        if (!is_encs && !parse_two_after(line, "ENC ", img, out)) {
+            std::printf("ERR expected: ENC <image> <output> or ENCS <in_spec> <out_spec>\n");
+            std::fflush(stdout);
+            continue;
+        }
         const auto t0 = clock::now();
         ImageU8 src;
         PreparedImage prep;
-        if (!image_load_file(img, src, err)) { std::printf("ERR cannot read the image %s\n", img.c_str()); std::fflush(stdout); continue; }
+        bool decoded = false;
+        if (is_encs && img.rfind("shm:", 0) == 0) {
+            std::string in_name;
+            size_t in_bytes = 0;
+            if (!parse_shm_in_spec(img, in_name, in_bytes)) {
+                std::printf("ERR bad input shm spec %s\n", img.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+            if (in_shm.ptr && in_shm.name == in_name) {
+                if (in_bytes > in_shm.size) {
+                    std::printf("ERR input shm %s smaller than %zu bytes\n", in_name.c_str(), in_bytes);
+                    std::fflush(stdout);
+                    continue;
+                }
+                decoded = image_decode((const uint8_t*) in_shm.ptr, in_bytes, src, err);
+            } else {
+                strata::vision_shm::ShmView tmp_view;
+                if (!strata::vision_shm::ShmView::open(in_name, in_bytes, tmp_view, err)) {
+                    std::printf("ERR %s\n", err.c_str());
+                    std::fflush(stdout);
+                    continue;
+                }
+                decoded = image_decode((const uint8_t*) tmp_view.ptr, in_bytes, src, err);
+            }
+            if (!decoded) {
+                std::printf("ERR cannot decode the image (%s)\n", err.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+        } else {
+            if (!image_load_file(img, src, err)) {
+                std::printf("ERR cannot read the image %s\n", img.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+        }
+        const bool out_is_shm = is_encs && out.rfind("shm:", 0) == 0;
+        const std::string out_target = out_is_shm ? out.substr(4) : out;
         if (geo.minicpmv()) {
+            std::vector<SveRec> recs;
             int n = 0, nx0 = 0, ny0 = 0;
-            if (encode_tiles(src, geo, seps, out, encode, n, nx0, ny0, err))
-                std::printf("OK %d %d %d %.0f\n", n, nx0, ny0, std::chrono::duration<double, std::milli>(clock::now() - t0).count());
-            else
+            if (!encode_tiles_recs(src, geo, seps, encode, recs, n, nx0, ny0, err)) {
                 std::printf("ERR %s\n", err.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+            const size_t total_bytes = recs.size() * 20 + (size_t) n * (size_t) geo.out_dim * sizeof(float);
+            const bool wrote = out_is_shm
+                ? write_recs_to_shm(out_target, geo.out_dim, recs, total_bytes, held_handles, err)
+                : write_recs_to_file(out_target, geo.out_dim, recs, err);
+            if (!wrote) {
+                std::printf("ERR %s\n", err.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+            const double ms = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+            if (is_encs) std::printf("OK %d %d %d %.0f %zu\n", n, nx0, ny0, ms, total_bytes);
+            else std::printf("OK %d %d %d %.0f\n", n, nx0, ny0, ms);
             std::fflush(stdout);
             continue;
         }
@@ -207,16 +351,37 @@ int own_reader_run(const OwnReaderOptions& o) {
             std::fprintf(stderr, "vit-prof: read + decode + prepare %.2f ms\n", std::chrono::duration<double, std::milli>(clock::now() - t0).count());
         if (!encode(prep, rows, nx, ny, err)) { std::printf("ERR the vision encoder failed (%s)\n", err.c_str()); std::fflush(stdout); continue; }
         const int n = nx * ny;
-        FILE* f = std::fopen(out.c_str(), "wb");
-        if (!f) { std::printf("ERR cannot write %s\n", out.c_str()); std::fflush(stdout); continue; }
-        const int32_t hdr[5] = {0x31455653, n, nx, ny, geo.out_dim};
-        const bool ok = std::fwrite(hdr, sizeof hdr, 1, f) == 1 && std::fwrite(rows.data(), sizeof(float) * (size_t) geo.out_dim, (size_t) n, f) == (size_t) n;
-        std::fclose(f);
-        if (!ok) { std::printf("ERR short write to %s\n", out.c_str()); std::fflush(stdout); continue; }
+        const size_t total_bytes = 20 + sizeof(float) * (size_t) geo.out_dim * (size_t) n;
+        if (out_is_shm) {
+            strata::vision_shm::ShmRegion reg;
+            if (!reg.create(out_target, total_bytes, false, err)) {
+                std::printf("ERR %s\n", err.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+            const int32_t hdr[5] = {0x31455653, n, nx, ny, geo.out_dim};
+            uint8_t* dst = (uint8_t*) reg.ptr;
+            std::memcpy(dst, hdr, sizeof hdr);
+            std::memcpy(dst + sizeof hdr, rows.data(), total_bytes - sizeof hdr);
+            reg.unmap_view();
+#if defined(_WIN32)
+            held_handles[out_target] = std::move(reg);
+#endif
+        } else {
+            FILE* f = std::fopen(out_target.c_str(), "wb");
+            if (!f) { std::printf("ERR cannot write %s\n", out_target.c_str()); std::fflush(stdout); continue; }
+            const int32_t hdr[5] = {0x31455653, n, nx, ny, geo.out_dim};
+            const bool ok = std::fwrite(hdr, sizeof hdr, 1, f) == 1 && std::fwrite(rows.data(), sizeof(float) * (size_t) geo.out_dim, (size_t) n, f) == (size_t) n;
+            std::fclose(f);
+            if (!ok) { std::printf("ERR short write to %s\n", out_target.c_str()); std::fflush(stdout); continue; }
+        }
         const double ms = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
-        std::printf("OK %d %d %d %.0f\n", n, nx, ny, ms);
+        if (is_encs) std::printf("OK %d %d %d %.0f %zu\n", n, nx, ny, ms, total_bytes);
+        else std::printf("OK %d %d %d %.0f\n", n, nx, ny, ms);
         std::fflush(stdout);
     }
+    held_handles.clear();
+    in_shm.close();
     return 0;
 }
 

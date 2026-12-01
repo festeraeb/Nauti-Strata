@@ -141,6 +141,25 @@ static void test_gelu(const CpuOps& o) {
     check(worst <= 3e-6, "gelu", o.name, worst, 3e-6);
 }
 
+static void test_gelu_erf(const CpuOps& o) {
+    const int rows = 3, n = 203, ld = 211;
+    std::vector<float> x((size_t) rows * ld), y;
+    for (auto& v : x) v = rnd(-12, 12);
+    y = x;
+    o.gelu_erf(y.data(), (size_t) ld, rows, n);
+    double worst = 0;
+    for (int r = 0; r < rows; ++r)
+        for (int i = 0; i < n; ++i) {
+            const double v = x[(size_t) r * ld + i];
+            const double want = 0.5 * v * (1.0 + std::erf(v * 0.70710678118654752));
+            worst = std::max(worst, std::fabs(want - y[(size_t) r * ld + i]) / std::max(1.0, std::fabs(v)));
+        }
+    for (int r = 0; r < rows; ++r)
+        for (int i = n; i < ld; ++i)
+            if (y[(size_t) r * ld + i] != x[(size_t) r * ld + i]) worst = 1e9;
+    check(worst <= 2e-6, "gelu_erf", o.name, worst, 2e-6);
+}
+
 static void test_layernorm(const CpuOps& o) {
     for (int D : {1152, 7, 72, 4608}) {
         std::vector<float> x((size_t) D), w((size_t) D), b((size_t) D), y((size_t) D);
@@ -372,6 +391,7 @@ int main(int argc, char** argv) {
         test_conv(*o);
         test_round(*o);
         test_gelu(*o);
+        test_gelu_erf(*o);
         test_layernorm(*o);
         test_add(*o);
         test_attention(*o);

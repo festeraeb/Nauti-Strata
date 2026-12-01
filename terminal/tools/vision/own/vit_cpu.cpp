@@ -1,6 +1,10 @@
 // tools/vision/own/vit_cpu.cpp - see vit_cpu.h
 #include "vit_cpu.h"
 
+#ifdef STRATA_VIT_ACCELERATE
+#include <Accelerate/Accelerate.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -48,14 +52,6 @@ struct InkLayer {     // inkling2v: LayerNorms, q / k / v / o with biases, layer
     Mat q, k, v, o, up, down;
 };
 
-// ggml's erf GELU (FFN_GELU_ERF): 0.5 x (1 + erf(x / sqrt 2))
-void gelu_erf_rows(float* x, size_t ld, int rows, int n) {
-    for (int r = 0; r < rows; ++r) {
-        float* p = x + (size_t) r * ld;
-        for (int i = 0; i < n; ++i) p[i] = 0.5f * p[i] * (1.0f + std::erf(p[i] * 0.70710678118654752f));
-    }
-}
-
 // y = x / sqrt(mean(x^2) + eps) (* w), ggml_rms_norm's order: the sum in double, the scale in float
 void rms_row(const float* x, float* y, int n, const float* w, float eps) {
     double s = 0.0;
@@ -86,6 +82,8 @@ struct VitCpu::Impl {
     std::vector<float> cls, pre_w, pre_b;     // inkling2v: the CLS row (its embedding plus its position) and the first norm
     std::unique_ptr<Team> team;
     int team_threads = 0;
+    bool use_accel = false;
+    std::vector<float> a_pack_buf, b_pack_buf;
 
     bool read_f(const Gguf& gg, const std::string& name, std::vector<float>& dst, std::string& err) {
         const GgufTensorInfo* t = gg.tensor(name);
@@ -99,7 +97,7 @@ struct VitCpu::Impl {
         m.cols = (int) t->ne[0];
         m.rows = (int) t->ne[1];
         const size_t n = (size_t) t->nelem();
-        if (t->type == GT_F16 || t->type == GT_BF16) {
+        if (!use_accel && (t->type == GT_F16 || t->type == GT_BF16)) {
             m.kind = t->type == GT_BF16 ? 1 : 2;
             std::vector<uint16_t> raw(n);
             if (!gg.read_raw(*t, raw.data(), err)) return false;
@@ -145,34 +143,108 @@ struct VitCpu::Impl {
     // C[M][w.rows] (init-mode, see CpuOps::gemm) = A[M][w.cols] * w^T (+ bias), optionally GELU on the result
     void linear(const Mat& w, const float* A, size_t lda, int M, float* C, size_t ldc, int init, const float* bias, bool gelu, std::vector<std::vector<float>>& scratch) {
         const int NR = ops->NR, PW = 2 * NR, K = w.cols, N = w.rows;
+        if (M <= 0 || K <= 0 || N <= 0) return;
+#ifdef STRATA_VIT_ACCELERATE
+        if (use_accel && w.kind == 0) {
+            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, M, N, K, 1.0f,
+                        A, (int) lda, w.f32.data(), K, init == 0 ? 0.0f : 1.0f, C, (int) ldc);
+            if ((init != 1 && bias) || gelu) {
+                rows_par(M, [&](int r) {
+                    float* row = C + (size_t) r * ldc;
+                    if (init != 1 && bias) ops->add(row, bias, (size_t) N);
+                    if (gelu) ops->gelu(row, (size_t) N, 1, N);
+                });
+            }
+            return;
+        }
+#endif
         const int npan = (N + PW - 1) / PW;
         const int target = 4 * team->size();
         int mslabs = std::max(1, std::min((target + npan - 1) / npan, (M + 47) / 48));
         const int slab = (((M + mslabs - 1) / mslabs) + ops->MR - 1) / ops->MR * ops->MR;
         mslabs = (M + slab - 1) / slab;
-        team->run(npan * mslabs, [&](int task, int thr) {
-            const int p = task % npan, s = task / npan;
-            const int m0 = s * slab, mr = std::min(slab, M - m0);
-            const int n0 = p * PW, nv = std::min(PW, N - n0);
-            float* buf = scratch[(size_t) thr].data();
-            for (int k0 = 0; k0 < K; k0 += kKC) {
-                const int kc = std::min(kKC, K - k0);
-                for (int t = 0; t < 2; ++t) {
-                    const int tv = std::max(0, std::min(NR, nv - t * NR));
-                    if (tv <= 0) continue;
-                    if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) K, n0 + t * NR, tv, k0, kc, buf + (size_t) t * kKC * NR);
-                    else ops->conv(&w.pk[((size_t) (p * 2 + t) * K + (size_t) k0) * NR], w.kind, (size_t) kc * NR, buf + (size_t) t * kKC * NR);
+        if (mslabs == 1 && lda <= (size_t) kKC) {
+            team->run(npan, [&](int p, int thr) {
+                const int n0 = p * PW, nv = std::min(PW, N - n0);
+                float* buf = scratch[(size_t) thr].data();
+                for (int k0 = 0; k0 < K; k0 += kKC) {
+                    const int kc = std::min(kKC, K - k0);
+                    for (int t = 0; t < 2; ++t) {
+                        const int tv = std::max(0, std::min(NR, nv - t * NR));
+                        if (tv <= 0) continue;
+                        if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) K, n0 + t * NR, tv, k0, kc, buf + (size_t) t * kKC * NR);
+                        else ops->conv(&w.pk[((size_t) (p * 2 + t) * K + (size_t) k0) * NR], w.kind, (size_t) kc * NR, buf + (size_t) t * kKC * NR);
+                    }
+                    for (int t = 0; t < 2; ++t) {
+                        const int tv = std::max(0, std::min(NR, nv - t * NR));
+                        if (tv <= 0) continue;
+                        const int col = n0 + t * NR;
+                        ops->gemm(A + k0, lda, M, buf + (size_t) t * kKC * NR, (size_t) NR, kc, tv, C + col, ldc,
+                                  k0 == 0 ? init : 1, bias ? bias + col : nullptr);
+                    }
                 }
-                for (int t = 0; t < 2; ++t) {
-                    const int tv = std::max(0, std::min(NR, nv - t * NR));
-                    if (tv <= 0) continue;
-                    const int col = n0 + t * NR;
-                    ops->gemm(A + (size_t) m0 * lda + k0, lda, mr, buf + (size_t) t * kKC * NR, (size_t) NR, kc, tv, C + (size_t) m0 * ldc + col, ldc,
-                              k0 == 0 ? init : 1, bias ? bias + col : nullptr);
-                }
+                if (gelu) ops->gelu(C + n0, ldc, M, nv);
+            });
+            return;
+        }
+        const size_t panel_floats = (size_t) kKC * 2 * NR;
+        if (mslabs > 1 && b_pack_buf.size() < (size_t) npan * panel_floats) b_pack_buf.resize((size_t) npan * panel_floats);
+        for (int k0 = 0; k0 < K; k0 += kKC) {
+            const int kc = std::min(kKC, K - k0);
+            const bool last_k = k0 + kc >= K;
+            const bool pack_a = lda > (size_t) kc;
+            if (pack_a) {
+                if (a_pack_buf.size() < (size_t) M * kc) a_pack_buf.resize((size_t) M * kc);
+                rows_par(M, [&](int r) { std::memcpy(a_pack_buf.data() + (size_t) r * kc, A + (size_t) r * lda + k0, sizeof(float) * (size_t) kc); });
             }
-            if (gelu) ops->gelu(C + (size_t) m0 * ldc + n0, ldc, mr, nv);
-        });
+            const float* Ap = pack_a ? a_pack_buf.data() : (A + k0);
+            const size_t ap_ld = pack_a ? (size_t) kc : lda;
+            if (mslabs > 1) {
+                team->run(npan, [&](int p, int) {
+                    const int n0 = p * PW, nv = std::min(PW, N - n0);
+                    float* pbuf = b_pack_buf.data() + (size_t) p * panel_floats;
+                    for (int t = 0; t < 2; ++t) {
+                        const int tv = std::max(0, std::min(NR, nv - t * NR));
+                        if (tv <= 0) continue;
+                        if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) K, n0 + t * NR, tv, k0, kc, pbuf + (size_t) t * kKC * NR);
+                        else ops->conv(&w.pk[((size_t) (p * 2 + t) * K + (size_t) k0) * NR], w.kind, (size_t) kc * NR, pbuf + (size_t) t * kKC * NR);
+                    }
+                });
+                team->run(npan * mslabs, [&](int task, int) {
+                    const int p = task % npan, s = task / npan;
+                    const int m0 = s * slab, mr = std::min(slab, M - m0);
+                    const int n0 = p * PW, nv = std::min(PW, N - n0);
+                    const float* pbuf = b_pack_buf.data() + (size_t) p * panel_floats;
+                    for (int t = 0; t < 2; ++t) {
+                        const int tv = std::max(0, std::min(NR, nv - t * NR));
+                        if (tv <= 0) continue;
+                        const int col = n0 + t * NR;
+                        ops->gemm(Ap + (size_t) m0 * ap_ld, ap_ld, mr, pbuf + (size_t) t * kKC * NR, (size_t) NR, kc, tv,
+                                  C + (size_t) m0 * ldc + col, ldc, k0 == 0 ? init : 1, bias ? bias + col : nullptr);
+                    }
+                    if (last_k && gelu) ops->gelu(C + (size_t) m0 * ldc + n0, ldc, mr, nv);
+                });
+            } else {
+                team->run(npan, [&](int p, int thr) {
+                    const int n0 = p * PW, nv = std::min(PW, N - n0);
+                    float* buf = scratch[(size_t) thr].data();
+                    for (int t = 0; t < 2; ++t) {
+                        const int tv = std::max(0, std::min(NR, nv - t * NR));
+                        if (tv <= 0) continue;
+                        if (w.kind == 0) ops->pack_w(w.data(), 0, (size_t) K, n0 + t * NR, tv, k0, kc, buf + (size_t) t * kKC * NR);
+                        else ops->conv(&w.pk[((size_t) (p * 2 + t) * K + (size_t) k0) * NR], w.kind, (size_t) kc * NR, buf + (size_t) t * kKC * NR);
+                    }
+                    for (int t = 0; t < 2; ++t) {
+                        const int tv = std::max(0, std::min(NR, nv - t * NR));
+                        if (tv <= 0) continue;
+                        const int col = n0 + t * NR;
+                        ops->gemm(Ap, ap_ld, M, buf + (size_t) t * kKC * NR, (size_t) NR, kc, tv, C + col, ldc,
+                                  k0 == 0 ? init : 1, bias ? bias + col : nullptr);
+                    }
+                    if (last_k && gelu) ops->gelu(C + n0, ldc, M, nv);
+                });
+            }
+        }
     }
 
     // softmax(q k^T) v of every head over N tokens, the scale already in q: qkv rows [q | k | v] of 3 D floats (and a tile of slack after the
@@ -237,6 +309,12 @@ bool VitCpu::load(const Gguf& gg, const VitGeometry& g, std::string& err) {
     if (!vit_geometry_supported(g, why)) { err = "this tower is not supported: " + why; return false; }
     m.g = g;
     m.ops = &cpu_ops(quant::best_isa());
+#ifdef STRATA_VIT_ACCELERATE
+    {
+        const char* e = std::getenv("STRATA_VIT_NO_ACCEL");
+        m.use_accel = !(e && std::atoi(e) != 0);
+    }
+#endif
     if (g.projector == "gemma4v") return m.load_gemma4(gg, err);
     if (g.minicpmv()) return m.load_minicpmv(gg, err);
     if (g.inkling()) return m.load_inkling(gg, err);
@@ -813,7 +891,7 @@ bool VitCpu::Impl::encode_minicpmv(const PreparedImage& img, std::vector<float>&
             rows_par(rn, [&](int i) { o.layernorm(&cat[(size_t) (r0 + i) * D4], &nb[(size_t) i * D4], D4, lw.data(), lb.data(), eps); });
             linear(wu, nb.data(), (size_t) D4, rn, ub.data(), (size_t) wu.rows, 0, bu.data(), !erf, scratch);
             if (erf)
-                rows_par(rn, [&](int i) { gelu_erf_rows(&ub[(size_t) i * wu.rows], (size_t) wu.rows, 1, wu.rows); });
+                rows_par(rn, [&](int i) { o.gelu_erf(&ub[(size_t) i * wu.rows], (size_t) wu.rows, 1, wu.rows); });
             linear(wd, ub.data(), (size_t) wu.rows, rn, out + (size_t) r0 * od, (size_t) od, 0, bd.data(), false, scratch);
         }
     };
@@ -987,9 +1065,8 @@ bool VitCpu::Impl::encode_inkling(const PreparedImage& img, std::vector<float>& 
             for (int d = 0; d < D; ++d) r[d] += p[d];
         });
     }
-    rows_par(N1, [&](int t) {   // the first norm
-        std::vector<float> row(x.begin() + (ptrdiff_t) t * D, x.begin() + (ptrdiff_t) (t + 1) * D);
-        o.layernorm(row.data(), &x[(size_t) t * D], D, pre_w.data(), pre_b.data(), g.eps);
+    rows_par(N1, [&](int t) {   // the first norm (in-place safe: mean+var read x before writing y)
+        o.layernorm(&x[(size_t) t * D], &x[(size_t) t * D], D, pre_w.data(), pre_b.data(), g.eps);
     });
 
     // the rotary: pair i of a half head (elements 2 i and 2 i + 1 of the half) turns by p * theta^(-2 i / half), grown by multiplication as
@@ -1060,7 +1137,7 @@ bool VitCpu::Impl::encode_inkling(const PreparedImage& img, std::vector<float>& 
                 o.layernorm(xr, &hbuf[(size_t) i * D], D, L.ln2_w.data(), L.ln2_b.data(), eps);
             });
             linear(L.up, hbuf.data(), (size_t) D, rn, up.data(), (size_t) F, 0, L.up_b.data(), false, scratch);
-            rows_par(rn, [&](int i) { gelu_erf_rows(&up[(size_t) i * F], (size_t) F, 1, F); });
+            rows_par(rn, [&](int i) { o.gelu_erf(&up[(size_t) i * F], (size_t) F, 1, F); });
             linear(L.down, up.data(), (size_t) F, rn, tmp.data(), (size_t) D, 0, L.down_b.data(), false, scratch);
             rows_par(rn, [&](int i) {
                 const float* t = &tmp[(size_t) i * D];
@@ -1071,8 +1148,7 @@ bool VitCpu::Impl::encode_inkling(const PreparedImage& img, std::vector<float>& 
     }
     if (g.post_ln)
         rows_par(N1, [&](int t) {
-            std::vector<float> row(x.begin() + (ptrdiff_t) t * D, x.begin() + (ptrdiff_t) (t + 1) * D);
-            o.layernorm(row.data(), &x[(size_t) t * D], D, post_w.data(), post_b.data(), eps);
+            o.layernorm(&x[(size_t) t * D], &x[(size_t) t * D], D, post_w.data(), post_b.data(), eps);
         });
 
     // the merge: merged row (bx, by) is the patches (2 bx, 2 by), (2 bx + 1, 2 by), (2 bx, 2 by + 1), (2 bx + 1, 2 by + 1) side by side (K = 2)
@@ -1093,7 +1169,7 @@ bool VitCpu::Impl::encode_inkling(const PreparedImage& img, std::vector<float>& 
     for (int r0 = 0; r0 < M; r0 += RM) {
         const int rn = std::min(RM, M - r0);
         linear(mm0, merged.data() + (size_t) r0 * Kin, (size_t) Kin, rn, m1.data(), (size_t) Hid, 0, g.mm_bias ? mm0_b.data() : nullptr, false, scratch);
-        rows_par(rn, [&](int i) { gelu_erf_rows(&m1[(size_t) i * Hid], (size_t) Hid, 1, Hid); });
+        rows_par(rn, [&](int i) { o.gelu_erf(&m1[(size_t) i * Hid], (size_t) Hid, 1, Hid); });
         linear(mm2, m1.data(), (size_t) Hid, rn, rows.data() + (size_t) r0 * O, (size_t) O, 0, g.mm_bias ? mm2_b.data() : nullptr, false, scratch);
     }
     nx = ox;

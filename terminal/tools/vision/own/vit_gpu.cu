@@ -31,6 +31,9 @@
 #define cudaSetDevice hipSetDevice
 #define cudaMalloc hipMalloc
 #define cudaFree hipFree
+#define cudaHostAlloc hipHostMalloc
+#define cudaFreeHost hipHostFree
+#define cudaHostAllocDefault hipHostMallocDefault
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyHostToDevice hipMemcpyHostToDevice
 #define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
@@ -140,16 +143,166 @@ __global__ void k_patch_post(float* __restrict__ x, const float* __restrict__ bi
         xr[i] += bias[i] + (a[i] * (1 - dx) * (1 - dy) + bb[i] * dx * (1 - dy) + c[i] * (1 - dx) * dy + d[i] * dx * dy);
 }
 
-// out = LayerNorm(x) * w + b, into `kind`
+// out = LayerNorm(x) * w + b, into `kind` (vectorized float4 single-pass register cache for D <= 6144 && D % 4 == 0)
 __global__ void k_layernorm(const float* __restrict__ x, const float* __restrict__ w, const float* __restrict__ b, float eps, int D, void* out, int kind) {
     const float* xr = x + (size_t) blockIdx.x * D;
+    const size_t base = (size_t) blockIdx.x * D;
+    if ((D & 3) == 0 && D <= 6144) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        const float4* xr4 = (const float4*) xr;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = xr4[i];
+            reg[idx++] = v;
+            s += v.x + v.y + v.z + v.w;
+        }
+        const float mean = block_sum(s) / (float) D;
+        float vv = 0.0f;
+        for (int j = 0; j < idx; ++j) {
+            const float d0 = reg[j].x - mean, d1 = reg[j].y - mean, d2 = reg[j].z - mean, d3 = reg[j].w - mean;
+            vv += d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3;
+        }
+        const float scale = rsqrtf(block_sum(vv) / (float) D + eps);
+        const float4* w4 = (const float4*) w;
+        const float4* b4 = (const float4*) b;
+        idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = reg[idx++], ww = w4[i], bb = b4[i];
+            const size_t o = base + (size_t) i * 4;
+            store_kind(out, o + 0, (v.x - mean) * scale * ww.x + bb.x, kind);
+            store_kind(out, o + 1, (v.y - mean) * scale * ww.y + bb.y, kind);
+            store_kind(out, o + 2, (v.z - mean) * scale * ww.z + bb.z, kind);
+            store_kind(out, o + 3, (v.w - mean) * scale * ww.w + bb.w, kind);
+        }
+        return;
+    }
     float s = 0.0f;
     for (int i = threadIdx.x; i < D; i += blockDim.x) s += xr[i];
     const float mean = block_sum(s) / (float) D;
     float v = 0.0f;
     for (int i = threadIdx.x; i < D; i += blockDim.x) { const float d = xr[i] - mean; v += d * d; }
     const float scale = rsqrtf(block_sum(v) / (float) D + eps);
-    for (int i = threadIdx.x; i < D; i += blockDim.x) store_kind(out, (size_t) blockIdx.x * D + i, (xr[i] - mean) * scale * w[i] + b[i], kind);
+    for (int i = threadIdx.x; i < D; i += blockDim.x) store_kind(out, base + i, (xr[i] - mean) * scale * w[i] + b[i], kind);
+}
+
+// Fused x[r] += y[r] + rbias; out[r] = LayerNorm(x[r]) * w + b (into `kind`).
+__global__ void k_res_layernorm(float* __restrict__ x, const float* __restrict__ y, const float* __restrict__ rbias,
+                                const float* __restrict__ w, const float* __restrict__ b, float eps, int D, void* out, int kind) {
+    const size_t base = (size_t) blockIdx.x * D;
+    float* xr = x + base;
+    const float* yr = y + base;
+    if ((D & 3) == 0 && D <= 6144) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        float4* xr4 = (float4*) xr;
+        const float4* yr4 = (const float4*) yr;
+        const float4* rb4 = (const float4*) rbias;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            float4 v = xr4[i];
+            const float4 yv = yr4[i], rb = rb4[i];
+            v.x += yv.x + rb.x;
+            v.y += yv.y + rb.y;
+            v.z += yv.z + rb.z;
+            v.w += yv.w + rb.w;
+            xr4[i] = v;
+            reg[idx++] = v;
+            s += v.x + v.y + v.z + v.w;
+        }
+        const float mean = block_sum(s) / (float) D;
+        float vv = 0.0f;
+        for (int j = 0; j < idx; ++j) {
+            const float d0 = reg[j].x - mean, d1 = reg[j].y - mean, d2 = reg[j].z - mean, d3 = reg[j].w - mean;
+            vv += d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3;
+        }
+        const float scale = rsqrtf(block_sum(vv) / (float) D + eps);
+        const float4* w4 = (const float4*) w;
+        const float4* b4 = (const float4*) b;
+        idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = reg[idx++], ww = w4[i], bb = b4[i];
+            const size_t o = base + (size_t) i * 4;
+            store_kind(out, o + 0, (v.x - mean) * scale * ww.x + bb.x, kind);
+            store_kind(out, o + 1, (v.y - mean) * scale * ww.y + bb.y, kind);
+            store_kind(out, o + 2, (v.z - mean) * scale * ww.z + bb.z, kind);
+            store_kind(out, o + 3, (v.w - mean) * scale * ww.w + bb.w, kind);
+        }
+        return;
+    }
+    float s = 0.0f;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) {
+        const float v = xr[i] + (yr[i] + rbias[i]);
+        xr[i] = v;
+        s += v;
+    }
+    const float mean = block_sum(s) / (float) D;
+    float vv = 0.0f;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) { const float d = xr[i] - mean; vv += d * d; }
+    const float scale = rsqrtf(block_sum(vv) / (float) D + eps);
+    for (int i = threadIdx.x; i < D; i += blockDim.x) store_kind(out, base + i, (xr[i] - mean) * scale * w[i] + b[i], kind);
+}
+
+// Fused x[r] += (y[r] + rbias) * ls; out[r] = LayerNorm(x[r]) * w + b (into `kind`).
+__global__ void k_ls_res_layernorm(float* __restrict__ x, const float* __restrict__ y, const float* __restrict__ rbias,
+                                   const float* __restrict__ ls, const float* __restrict__ w, const float* __restrict__ b,
+                                   float eps, int D, void* out, int kind) {
+    const size_t base = (size_t) blockIdx.x * D;
+    float* xr = x + base;
+    const float* yr = y + base;
+    if ((D & 3) == 0 && D <= 6144) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        float4* xr4 = (float4*) xr;
+        const float4* yr4 = (const float4*) yr;
+        const float4* rb4 = (const float4*) rbias;
+        const float4* ls4 = (const float4*) ls;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            float4 v = xr4[i];
+            const float4 yv = yr4[i], rb = rb4[i], lsv = ls4[i];
+            v.x += (yv.x + rb.x) * lsv.x;
+            v.y += (yv.y + rb.y) * lsv.y;
+            v.z += (yv.z + rb.z) * lsv.z;
+            v.w += (yv.w + rb.w) * lsv.w;
+            xr4[i] = v;
+            reg[idx++] = v;
+            s += v.x + v.y + v.z + v.w;
+        }
+        const float mean = block_sum(s) / (float) D;
+        float vv = 0.0f;
+        for (int j = 0; j < idx; ++j) {
+            const float d0 = reg[j].x - mean, d1 = reg[j].y - mean, d2 = reg[j].z - mean, d3 = reg[j].w - mean;
+            vv += d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3;
+        }
+        const float scale = rsqrtf(block_sum(vv) / (float) D + eps);
+        const float4* w4 = (const float4*) w;
+        const float4* b4 = (const float4*) b;
+        idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = reg[idx++], ww = w4[i], bb = b4[i];
+            const size_t o = base + (size_t) i * 4;
+            store_kind(out, o + 0, (v.x - mean) * scale * ww.x + bb.x, kind);
+            store_kind(out, o + 1, (v.y - mean) * scale * ww.y + bb.y, kind);
+            store_kind(out, o + 2, (v.z - mean) * scale * ww.z + bb.z, kind);
+            store_kind(out, o + 3, (v.w - mean) * scale * ww.w + bb.w, kind);
+        }
+        return;
+    }
+    float s = 0.0f;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) {
+        const float v = xr[i] + (yr[i] + rbias[i]) * ls[i];
+        xr[i] = v;
+        s += v;
+    }
+    const float mean = block_sum(s) / (float) D;
+    float vv = 0.0f;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) { const float d = xr[i] - mean; vv += d * d; }
+    const float scale = rsqrtf(block_sum(vv) / (float) D + eps);
+    for (int i = threadIdx.x; i < D; i += blockDim.x) store_kind(out, base + i, (xr[i] - mean) * scale * w[i] + b[i], kind);
 }
 
 // y [rows][3D] (the fused qkv product of the tokens row0 ..) + bias -> q, k (rotary applied), v, each [N][D] in F16 (as ggml's flash attention holds
@@ -159,14 +312,30 @@ __global__ void k_qkv_rope(const float* __restrict__ y, const float* __restrict_
     const int t = row0 + blockIdx.x, D = heads * hd, half = hd / 2, quarter = hd / 4;
     const int b = t / 4, r = t % 4;
     const int ty = 2 * (b / nbx) + r / 2, tx = 2 * (b % nbx) + r % 2;
+    __shared__ float sc_cs[64], sc_sn[64];
+    if (half <= 64) {
+        for (int j = threadIdx.x; j < half; j += blockDim.x) {
+            const float freq = powf(theta_scale, (float) (j % quarter));
+            float sn, cs;
+            sincosf((float) (j < quarter ? ty : tx) * freq, &sn, &cs);
+            sc_cs[j] = cs;
+            sc_sn[j] = sn;
+        }
+        __syncthreads();
+    }
     const float* yr = y + (size_t) blockIdx.x * 3 * D;
     for (int i = threadIdx.x; i < 2 * heads * half; i += blockDim.x) {
         const int part = i / (heads * half), rem = i % (heads * half), h = rem / half, j = rem % half;
         const int base = part * D + h * hd;
         const float a = yr[base + j] + bias[base + j], c = yr[base + j + half] + bias[base + j + half];
-        const float freq = powf(theta_scale, (float) (j % quarter));
         float sn, cs;
-        sincosf((float) (j < quarter ? ty : tx) * freq, &sn, &cs);
+        if (half <= 64) {
+            cs = sc_cs[j];
+            sn = sc_sn[j];
+        } else {
+            const float freq = powf(theta_scale, (float) (j % quarter));
+            sincosf((float) (j < quarter ? ty : tx) * freq, &sn, &cs);
+        }
         uint16_t* dst = (part == 0 ? q : k) + (size_t) t * D + h * hd;
         const float sc = part == 0 ? qscale : 1.0f;        // the attention's 1/sqrt(head size) goes into q: the scores are then smaller, and an F16 score keeps more digits
         dst[j] = f_to_f16bits((a * cs - c * sn) * sc);
@@ -459,11 +628,17 @@ __device__ __forceinline__ uint32_t fa_pack(float x, float y) {
     return *(const uint32_t*) &h;
 }
 
+__device__ __forceinline__ void fa_cp_async16(void* smem_dst, const void* gmem_src, int cp_bytes) {
+    const uint32_t addr = (uint32_t) __cvta_generic_to_shared(smem_dst);
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" :: "r"(addr), "l"(gmem_src), "r"(cp_bytes));
+}
+
 constexpr int kFaMmaBK = 64;
 
 template <int HDP>
 constexpr size_t fa_mma_smem() {
-    return (size_t) 2 * kFaMmaBK * (HDP + 8) * 2;
+    // Double-buffer Ks and Vs when HDP <= 80 (44 KiB <= 48 KiB default SMEM); single-buffer for HDP > 80.
+    return (size_t) (HDP <= 80 ? 4 : 2) * kFaMmaBK * (HDP + 8) * 2;
 }
 
 template <int HDP>
@@ -471,50 +646,82 @@ __global__ void __launch_bounds__(32 * kFaWarps) k_attn_fa_mma(const __half* __r
                                                                 float* __restrict__ out, int N, int D, int hd) {
 #if __CUDA_ARCH__ >= 800
     constexpr int BK = kFaMmaBK, HDS = HDP + 8, PIECES = HDS / 8, KS = HDP / 16, NT = HDP / 8;
+    constexpr bool kDbl = (HDP <= 80);
     static_assert(kFaBQ == BK, "the query tile goes through the key buffer");
     extern __shared__ __align__(16) unsigned char fa_sm[];
-    __half* Ks = (__half*) fa_sm;     // [BK][HDS]: the query tile first
-    __half* Vs = Ks + BK * HDS;       // [BK][HDS]
+    __half* Ks0 = (__half*) fa_sm;              // [BK][HDS] (also used for Q staging)
+    __half* Vs0 = Ks0 + BK * HDS;               // [BK][HDS]
+    __half* Ks1 = kDbl ? (Vs0 + BK * HDS) : Ks0;
+    __half* Vs1 = kDbl ? (Ks1 + BK * HDS) : Vs0;
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, g = lane / 4, t4 = lane % 4, h = blockIdx.y, q0 = blockIdx.x * kFaBQ, vec = hd / 8;
     const uint4 zero4 = make_uint4(0u, 0u, 0u, 0u);
     // the padding columns are zero here for q and stay zero for k and v: the tiles below only write the first vec pieces of a row
     for (int i = threadIdx.x; i < BK * PIECES; i += blockDim.x) {
         const int r = i / PIECES, c = i % PIECES;
-        *(uint4*) (Ks + r * HDS + c * 8) = c < vec && q0 + r < N ? *(const uint4*) (q + (size_t) (q0 + r) * D + (size_t) h * hd + c * 8) : zero4;
-        if (c >= vec) *(uint4*) (Vs + r * HDS + c * 8) = zero4;
+        *(uint4*) (Ks0 + r * HDS + c * 8) = c < vec && q0 + r < N ? *(const uint4*) (q + (size_t) (q0 + r) * D + (size_t) h * hd + c * 8) : zero4;
+        if (c >= vec) {
+            *(uint4*) (Vs0 + r * HDS + c * 8) = zero4;
+            if (kDbl) {
+                *(uint4*) (Ks1 + r * HDS + c * 8) = zero4;
+                *(uint4*) (Vs1 + r * HDS + c * 8) = zero4;
+            }
+        }
     }
     __syncthreads();
     uint32_t qf[KS][4];
 #pragma unroll
     for (int kk = 0; kk < KS; ++kk)
-        fa_ldsm_x4(qf[kk], Ks + (warp * 16 + (lane & 7) + ((lane >> 3) & 1) * 8) * HDS + kk * 16 + (lane >> 4) * 8);
+        fa_ldsm_x4(qf[kk], Ks0 + (warp * 16 + (lane & 7) + ((lane >> 3) & 1) * 8) * HDS + kk * 16 + (lane >> 4) * 8);
     float o[NT][4];
 #pragma unroll
     for (int n = 0; n < NT; ++n) o[n][0] = o[n][1] = o[n][2] = o[n][3] = 0.0f;
     float m1 = -FLT_MAX, m2 = -FLT_MAX, l1 = 0.0f, l2 = 0.0f;   // rows g and g + 8 of the warp: running max (base 2), sum
-    for (int k0 = 0; k0 < N; k0 += BK) {
-        __syncthreads();      // every warp is done with the tile before (the first time: with its query fragments)
+
+    auto issue_tile = [&](int k0, __half* Kdst, __half* Vdst) {
         for (int i = threadIdx.x; i < BK * vec; i += blockDim.x) {
             const int r = i / vec, c = i % vec;
-            uint4 kx = zero4, vx = zero4;
-            if (k0 + r < N) {
-                const size_t at = (size_t) (k0 + r) * D + (size_t) h * hd + c * 8;
-                kx = *(const uint4*) (k + at);
-                vx = *(const uint4*) (v + at);
-            }
-            *(uint4*) (Ks + r * HDS + c * 8) = kx;
-            *(uint4*) (Vs + r * HDS + c * 8) = vx;
+            const bool valid = k0 + r < N;
+            const size_t at = valid ? (size_t) (k0 + r) * D + (size_t) h * hd + c * 8 : 0;
+            fa_cp_async16(Kdst + r * HDS + c * 8, k + at, valid ? 16 : 0);
+            fa_cp_async16(Vdst + r * HDS + c * 8, v + at, valid ? 16 : 0);
         }
-        __syncthreads();
+        asm volatile("cp.async.commit_group;\n" ::);
+    };
+
+    if (kDbl) {
+        __syncthreads();      // wait for all warps to finish fa_ldsm_x4 on Ks0
+        if (N > 0) {
+            issue_tile(0, Ks0, Vs0);
+            asm volatile("cp.async.wait_group 0;\n" ::);
+            __syncthreads();
+        }
+    }
+    for (int k0 = 0, step = 0; k0 < N; k0 += BK, ++step) {
+        __half* Kcur = (kDbl && (step & 1)) ? Ks1 : Ks0;
+        __half* Vcur = (kDbl && (step & 1)) ? Vs1 : Vs0;
+        if (kDbl) {
+            if (k0 + BK < N) {
+                __half* Knxt = (step & 1) ? Ks0 : Ks1;
+                __half* Vnxt = (step & 1) ? Vs0 : Vs1;
+                issue_tile(k0 + BK, Knxt, Vnxt);
+            }
+        } else {
+            __syncthreads();
+            issue_tile(k0, Kcur, Vcur);
+            asm volatile("cp.async.wait_group 0;\n" ::);
+            __syncthreads();
+        }
         float s[BK / 8][4];
 #pragma unroll
-        for (int nt = 0; nt < BK / 8; ++nt) {     // S = Q K^T, 8 keys a tile
-            s[nt][0] = s[nt][1] = s[nt][2] = s[nt][3] = 0.0f;
+        for (int kt = 0; kt < BK / 16; ++kt) {     // S = Q K^T, 16 keys a tile via fa_ldsm_x4
+            s[2 * kt][0] = s[2 * kt][1] = s[2 * kt][2] = s[2 * kt][3] = 0.0f;
+            s[2 * kt + 1][0] = s[2 * kt + 1][1] = s[2 * kt + 1][2] = s[2 * kt + 1][3] = 0.0f;
 #pragma unroll
             for (int kk = 0; kk < KS; ++kk) {
-                uint32_t b[2];
-                fa_ldsm_x2(b, Ks + (nt * 8 + (lane & 7)) * HDS + kk * 16 + ((lane >> 3) & 1) * 8);
-                fa_mma(s[nt], qf[kk], b[0], b[1]);
+                uint32_t b[4];
+                fa_ldsm_x4(b, Kcur + (kt * 16 + (lane & 7) + ((lane >> 4) & 1) * 8) * HDS + kk * 16 + ((lane >> 3) & 1) * 8);
+                fa_mma(s[2 * kt], qf[kk], b[0], b[1]);
+                fa_mma(s[2 * kt + 1], qf[kk], b[2], b[3]);
             }
         }
         float mx1 = -FLT_MAX, mx2 = -FLT_MAX;
@@ -565,10 +772,14 @@ __global__ void __launch_bounds__(32 * kFaWarps) k_attn_fa_mma(const __half* __r
 #pragma unroll
             for (int np = 0; np < NT / 2; ++np) {
                 uint32_t b[4];
-                fa_ldsm_x4_t(b, Vs + (kk * 16 + (lane & 7) + ((lane >> 3) & 1) * 8) * HDS + np * 16 + (lane >> 4) * 8);
+                fa_ldsm_x4_t(b, Vcur + (kk * 16 + (lane & 7) + ((lane >> 3) & 1) * 8) * HDS + np * 16 + (lane >> 4) * 8);
                 fa_mma(o[2 * np], pa, b[0], b[1]);
                 fa_mma(o[2 * np + 1], pa, b[2], b[3]);
             }
+        }
+        if (kDbl && k0 + BK < N) {
+            asm volatile("cp.async.wait_group 0;\n" ::);
+            __syncthreads();
         }
     }
     const int r1 = q0 + warp * 16 + g, r2 = r1 + 8;
@@ -628,8 +839,33 @@ __global__ void k_bf16_to_f16(uint16_t* __restrict__ p, size_t n) {
         p[i] = f_to_f16bits(__uint_as_float((uint32_t) p[i] << 16));
 }
 
-// n floats to the 16-bit kind
+// n floats to the 16-bit kind (float4 vectorized fast path when aligned)
 __global__ void k_cast(const float* __restrict__ in, size_t n, void* out, int kind) {
+    if ((n & 3) == 0 && (((uintptr_t) in) & 15) == 0 &&
+        ((kind == K_F32 && (((uintptr_t) out) & 15) == 0) || (kind != K_F32 && (((uintptr_t) out) & 7) == 0))) {
+        const size_t n4 = n >> 2;
+        const float4* in4 = (const float4*) in;
+        for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (size_t) gridDim.x * blockDim.x) {
+            const float4 v = in4[i];
+            if (kind == K_F16 || kind == K_HF) {
+                uint2 u;
+                const uint32_t h0 = (uint32_t) f_to_f16bits(v.x), h1 = (uint32_t) f_to_f16bits(v.y);
+                const uint32_t h2 = (uint32_t) f_to_f16bits(v.z), h3 = (uint32_t) f_to_f16bits(v.w);
+                u.x = h0 | (h1 << 16);
+                u.y = h2 | (h3 << 16);
+                ((uint2*) out)[i] = u;
+            } else if (kind == K_F32) {
+                ((float4*) out)[i] = v;
+            } else {
+                const size_t base = i << 2;
+                store_kind(out, base + 0, v.x, kind);
+                store_kind(out, base + 1, v.y, kind);
+                store_kind(out, base + 2, v.z, kind);
+                store_kind(out, base + 3, v.w, kind);
+            }
+        }
+        return;
+    }
     for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t) gridDim.x * blockDim.x) store_kind(out, i, in[i], kind);
 }
 
@@ -763,17 +999,51 @@ __global__ void __launch_bounds__(128) k_attn_fa_gfx11(const uint16_t* __restric
 // x[r] += y[r] + bias
 __global__ void k_add_bias_res(float* __restrict__ x, const float* __restrict__ y, const float* __restrict__ bias, int D) {
     const size_t base = (size_t) blockIdx.x * D;
+    if ((D & 3) == 0) {
+        const int D4 = D >> 2;
+        float4* x4 = (float4*) (x + base);
+        const float4* y4 = (const float4*) (y + base);
+        const float4* b4 = (const float4*) bias;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            float4 xv = x4[i];
+            const float4 yv = y4[i], bv = b4[i];
+            xv.x += yv.x + bv.x; xv.y += yv.y + bv.y; xv.z += yv.z + bv.z; xv.w += yv.w + bv.w;
+            x4[i] = xv;
+        }
+        return;
+    }
     for (int i = threadIdx.x; i < D; i += blockDim.x) x[base + i] += y[base + i] + bias[i];
+}
+
+__device__ __forceinline__ float d_gelu_tanh(float x) {
+    return 0.5f * x * (1.0f + tanhf(0.79788456080286535587989211986876f * x * (1.0f + 0.044715f * x * x)));
 }
 
 // out = gelu_tanh(y + bias) into `kind`
 __global__ void k_bias_gelu_cast(const float* __restrict__ y, const float* __restrict__ bias, int n, void* out, int kind) {
     const size_t base = (size_t) blockIdx.x * n;
-    for (int i = threadIdx.x; i < n; i += blockDim.x) {
-        const float x = y[base + i] + bias[i];
-        const float g = 0.5f * x * (1.0f + tanhf(0.79788456080286535587989211986876f * x * (1.0f + 0.044715f * x * x)));
-        store_kind(out, base + i, g, kind);
+    if ((n & 3) == 0) {
+        const int n4 = n >> 2;
+        const float4* y4 = (const float4*) (y + base);
+        const float4* b4 = (const float4*) bias;
+        for (int i = threadIdx.x; i < n4; i += blockDim.x) {
+            const float4 yv = y4[i], bv = b4[i];
+            const float g0 = d_gelu_tanh(yv.x + bv.x), g1 = d_gelu_tanh(yv.y + bv.y);
+            const float g2 = d_gelu_tanh(yv.z + bv.z), g3 = d_gelu_tanh(yv.w + bv.w);
+            if (kind == K_F16 || kind == K_HF) {
+                uint2 u;
+                u.x = (uint32_t) f_to_f16bits(g0) | ((uint32_t) f_to_f16bits(g1) << 16);
+                u.y = (uint32_t) f_to_f16bits(g2) | ((uint32_t) f_to_f16bits(g3) << 16);
+                ((uint2*) out)[(base >> 2) + i] = u;
+            } else {
+                const size_t o = base + (size_t) i * 4;
+                store_kind(out, o + 0, g0, kind); store_kind(out, o + 1, g1, kind);
+                store_kind(out, o + 2, g2, kind); store_kind(out, o + 3, g3, kind);
+            }
+        }
+        return;
     }
+    for (int i = threadIdx.x; i < n; i += blockDim.x) store_kind(out, base + i, d_gelu_tanh(y[base + i] + bias[i]), kind);
 }
 
 // y[r] += bias
@@ -784,12 +1054,22 @@ __global__ void k_add_bias(float* __restrict__ y, const float* __restrict__ bias
 
 // ---- Gemma 4's tower (gemma4v; the CPU tower's encode_gemma4 has the maths step by step) ----
 
-// the patch matrix [N][3 P P] of a planar picture (w wide), patches in reading order, the pixels as mul v + add (Gemma 4: 2 v - 1)
-__global__ void k_patches(const float* __restrict__ chw, int w, int h, int P, int pw, float mul, float add, float* __restrict__ out) {
-    const int t = blockIdx.x, py = t / pw, px = t % pw, K0 = 3 * P * P;
+// the patch matrix [N][3 P P] of a planar picture (w wide), reading order or 2x2-merge order (merge2x2 != 0), pixels as mul * v + add
+__global__ void k_patches(const float* __restrict__ chw, int w, int h, int P, int pw, int merge2x2, int nbx, float mul, float add, float* __restrict__ out) {
+    const int t = blockIdx.x;
+    int py, px;
+    if (merge2x2) {
+        const int b = t >> 2, r = t & 3;
+        py = 2 * (b / nbx) + (r >> 1);
+        px = 2 * (b % nbx) + (r & 1);
+    } else {
+        py = t / pw;
+        px = t % pw;
+    }
+    const int PP = P * P, K0 = 3 * PP;
     const size_t plane = (size_t) w * h;
     for (int e = threadIdx.x; e < K0; e += blockDim.x) {
-        const int c = e / (P * P), ky = (e / P) % P, kx = e % P;
+        const int c = e / PP, rem = e - c * PP, ky = rem / P, kx = rem % P;
         out[(size_t) t * K0 + e] = chw[c * plane + (size_t) (py * P + ky) * w + (size_t) px * P + kx] * mul + add;
     }
 }
@@ -805,11 +1085,37 @@ __global__ void k_gemma_pos(float* __restrict__ x, const float* __restrict__ pos
 
 // out = x / sqrt(mean(x^2) + eps) * w (w may be null), into `kind`
 __global__ void k_rms_cast(const float* __restrict__ x, const float* __restrict__ w, float eps, int D, void* out, int kind) {
-    const float* xr = x + (size_t) blockIdx.x * D;
+    const size_t base = (size_t) blockIdx.x * D;
+    const float* xr = x + base;
+    if ((D & 3) == 0 && D <= 6144) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        const float4* x4 = (const float4*) xr;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = x4[i];
+            reg[idx++] = v;
+            s += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+        }
+        const float scale = rsqrtf(block_sum(s) / (float) D + eps);
+        const float4* w4 = (const float4*) w;
+        idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = reg[idx++];
+            const float4 ww = w4 ? w4[i] : make_float4(1.0f, 1.0f, 1.0f, 1.0f);
+            const size_t o = base + (size_t) i * 4;
+            store_kind(out, o + 0, v.x * scale * ww.x, kind);
+            store_kind(out, o + 1, v.y * scale * ww.y, kind);
+            store_kind(out, o + 2, v.z * scale * ww.z, kind);
+            store_kind(out, o + 3, v.w * scale * ww.w, kind);
+        }
+        return;
+    }
     float s = 0.0f;
     for (int i = threadIdx.x; i < D; i += blockDim.x) s += xr[i] * xr[i];
     const float scale = rsqrtf(block_sum(s) / (float) D + eps);
-    for (int i = threadIdx.x; i < D; i += blockDim.x) store_kind(out, (size_t) blockIdx.x * D + i, w ? xr[i] * scale * w[i] : xr[i] * scale, kind);
+    for (int i = threadIdx.x; i < D; i += blockDim.x) store_kind(out, base + i, w ? xr[i] * scale * w[i] : xr[i] * scale, kind);
 }
 
 // the joined q, k, v product of the tokens row0 .. (a row [q | k | v], 3D) -> per head: RMS norm (q and k weighted, v not), the rotary on q and k (the
@@ -844,10 +1150,94 @@ __global__ void k_gemma_qkv(const float* __restrict__ y, const float* __restrict
 // x[r] += RMS norm of y[r] * w
 __global__ void k_rms_add(float* __restrict__ x, const float* __restrict__ y, const float* __restrict__ w, float eps, int D) {
     const size_t base = (size_t) blockIdx.x * D;
+    if ((D & 3) == 0 && D <= 6144) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        float4* x4 = (float4*) (x + base);
+        const float4* y4 = (const float4*) (y + base);
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = y4[i];
+            reg[idx++] = v;
+            s += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+        }
+        const float scale = rsqrtf(block_sum(s) / (float) D + eps);
+        const float4* w4 = (const float4*) w;
+        idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = reg[idx++], ww = w4[i];
+            float4 xv = x4[i];
+            xv.x += v.x * scale * ww.x;
+            xv.y += v.y * scale * ww.y;
+            xv.z += v.z * scale * ww.z;
+            xv.w += v.w * scale * ww.w;
+            x4[i] = xv;
+        }
+        return;
+    }
     float s = 0.0f;
     for (int i = threadIdx.x; i < D; i += blockDim.x) s += y[base + i] * y[base + i];
     const float scale = rsqrtf(block_sum(s) / (float) D + eps);
     for (int i = threadIdx.x; i < D; i += blockDim.x) x[base + i] += y[base + i] * scale * w[i];
+}
+
+// Fused x[r] += RMS(y[r]) * post_w; out[r] = RMS(x[r]) * ln_w (into `kind`).
+__global__ void k_rms_add_norm(float* __restrict__ x, const float* __restrict__ y, const float* __restrict__ post_w,
+                               const float* __restrict__ ln_w, float eps, int D, void* out, int kind) {
+    const size_t base = (size_t) blockIdx.x * D;
+    if ((D & 3) == 0 && D <= 6144) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        float4* x4 = (float4*) (x + base);
+        const float4* y4 = (const float4*) (y + base);
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 v = y4[i];
+            reg[idx++] = v;
+            s += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+        }
+        const float scale_y = rsqrtf(block_sum(s) / (float) D + eps);
+        const float4* pw4 = (const float4*) post_w;
+        float sx = 0.0f;
+        idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 yv = reg[idx], pw = pw4[i];
+            float4 xv = x4[i];
+            xv.x += yv.x * scale_y * pw.x;
+            xv.y += yv.y * scale_y * pw.y;
+            xv.z += yv.z * scale_y * pw.z;
+            xv.w += yv.w * scale_y * pw.w;
+            x4[i] = xv;
+            reg[idx++] = xv;
+            sx += xv.x * xv.x + xv.y * xv.y + xv.z * xv.z + xv.w * xv.w;
+        }
+        const float scale_x = rsqrtf(block_sum(sx) / (float) D + eps);
+        const float4* lw4 = (const float4*) ln_w;
+        idx = 0;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            const float4 xv = reg[idx++];
+            const float4 lw = lw4 ? lw4[i] : make_float4(1.0f, 1.0f, 1.0f, 1.0f);
+            const size_t o = base + (size_t) i * 4;
+            store_kind(out, o + 0, xv.x * scale_x * lw.x, kind);
+            store_kind(out, o + 1, xv.y * scale_x * lw.y, kind);
+            store_kind(out, o + 2, xv.z * scale_x * lw.z, kind);
+            store_kind(out, o + 3, xv.w * scale_x * lw.w, kind);
+        }
+        return;
+    }
+    float s = 0.0f;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) s += y[base + i] * y[base + i];
+    const float scale_y = rsqrtf(block_sum(s) / (float) D + eps);
+    float sx = 0.0f;
+    for (int i = threadIdx.x; i < D; i += blockDim.x) {
+        const float v = x[base + i] + y[base + i] * scale_y * post_w[i];
+        x[base + i] = v;
+        sx += v * v;
+    }
+    const float scale_x = rsqrtf(block_sum(sx) / (float) D + eps);
+    for (int i = threadIdx.x; i < D; i += blockDim.x) store_kind(out, base + i, ln_w ? x[base + i] * scale_x * ln_w[i] : x[base + i] * scale_x, kind);
 }
 
 // out = quick_gelu(gate) * up into `kind` (ggml's geglu_quick: x * sigmoid(1.702 x)), from the joined product's row [gate | up] (2n)
@@ -948,13 +1338,35 @@ __global__ void k_ds_out(float* __restrict__ x, const float* __restrict__ y, con
     for (int i = threadIdx.x; i < D; i += blockDim.x) x[r * D + i] = (y[r * D + i] + bias[i]) + (((c[i] + c[D + i]) + c[2 * D + i]) + c[3 * D + i]) * 0.25f;
 }
 
+__device__ __forceinline__ float d_gelu_erf(float x) {
+    return 0.5f * x * (1.0f + erff(x * 0.70710678118654752f));
+}
+
 // out = gelu_erf(y + bias) into `kind` (ggml's FFN_GELU_ERF: 0.5 x (1 + erf(x / sqrt 2)))
 __global__ void k_bias_gelu_erf_cast(const float* __restrict__ y, const float* __restrict__ bias, int n, void* out, int kind) {
     const size_t base = (size_t) blockIdx.x * n;
-    for (int i = threadIdx.x; i < n; i += blockDim.x) {
-        const float x = y[base + i] + bias[i];
-        store_kind(out, base + i, 0.5f * x * (1.0f + erff(x * 0.70710678118654752f)), kind);
+    if ((n & 3) == 0) {
+        const int n4 = n >> 2;
+        const float4* y4 = (const float4*) (y + base);
+        const float4* b4 = (const float4*) bias;
+        for (int i = threadIdx.x; i < n4; i += blockDim.x) {
+            const float4 yv = y4[i], bv = b4[i];
+            const float g0 = d_gelu_erf(yv.x + bv.x), g1 = d_gelu_erf(yv.y + bv.y);
+            const float g2 = d_gelu_erf(yv.z + bv.z), g3 = d_gelu_erf(yv.w + bv.w);
+            if (kind == K_F16 || kind == K_HF) {
+                uint2 u;
+                u.x = (uint32_t) f_to_f16bits(g0) | ((uint32_t) f_to_f16bits(g1) << 16);
+                u.y = (uint32_t) f_to_f16bits(g2) | ((uint32_t) f_to_f16bits(g3) << 16);
+                ((uint2*) out)[(base >> 2) + i] = u;
+            } else {
+                const size_t o = base + (size_t) i * 4;
+                store_kind(out, o + 0, g0, kind); store_kind(out, o + 1, g1, kind);
+                store_kind(out, o + 2, g2, kind); store_kind(out, o + 3, g3, kind);
+            }
+        }
+        return;
     }
+    for (int i = threadIdx.x; i < n; i += blockDim.x) store_kind(out, base + i, d_gelu_erf(y[base + i] + bias[i]), kind);
 }
 
 // ---- Inkling 2 Mini's tower (inkling2v; the CPU tower's encode_inkling has the maths step by step) ----
@@ -990,15 +1402,21 @@ __global__ void k_ink_pos(float* __restrict__ x, const float* __restrict__ cls, 
 // head by the column + 1, the second by the row + 1, both 0 for the CLS row 0; the angle p * theta_scale^i grown by multiplication as ggml's), q times qscale
 __global__ void k_ink_qkv(const float* __restrict__ y, const float* __restrict__ bias, int row0, int pw, int heads, int hd, float theta_scale, float qscale,
                           uint16_t* __restrict__ q, uint16_t* __restrict__ k, uint16_t* __restrict__ v) {
-    const int t = row0 + blockIdx.x, D = heads * hd, half = hd / 2;
+    const int t = row0 + blockIdx.x, D = heads * hd, half = hd / 2, pairs = half / 2;
     const int px = t == 0 ? 0 : (t - 1) % pw + 1, py = t == 0 ? 0 : (t - 1) / pw + 1;
+    __shared__ float sc_c0[64], sc_s0[64], sc_c1[64], sc_s1[64];
+    for (int p = threadIdx.x; p < pairs; p += blockDim.x) {
+        const float f = powf(theta_scale, (float) p);
+        sincosf((float) px * f, &sc_s0[p], &sc_c0[p]);
+        sincosf((float) py * f, &sc_s1[p], &sc_c1[p]);
+    }
+    __syncthreads();
     const float* yr = y + (size_t) blockIdx.x * 3 * D;
     const size_t out = (size_t) t * D;
     for (int i = threadIdx.x; i < D; i += blockDim.x) {
-        const int j = i % hd, part = j / half, jj = j % half, pair = jj / 2, e0 = i - (jj & 1);
-        float th = (float) (part ? py : px);
-        for (int r = 0; r < pair; ++r) th *= theta_scale;
-        const float c = cosf(th), s = sinf(th);
+        const int j = i % hd, part = j / half, jj = j % half, pair = jj >> 1, e0 = i - (jj & 1);
+        const float c = part ? sc_c1[pair] : sc_c0[pair];
+        const float s = part ? sc_s1[pair] : sc_s0[pair];
         const float q0 = yr[e0] + bias[e0], q1 = yr[e0 + 1] + bias[e0 + 1];
         const float k0 = yr[D + e0] + bias[D + e0], k1 = yr[D + e0 + 1] + bias[D + e0 + 1];
         const float qv = (jj & 1) ? q0 * s + q1 * c : q0 * c - q1 * s;
@@ -1012,6 +1430,23 @@ __global__ void k_ink_qkv(const float* __restrict__ y, const float* __restrict__
 // x[r] += (y[r] + bias) * ls: a layer scale on the output before the residual
 __global__ void k_ls_res(float* __restrict__ x, const float* __restrict__ y, const float* __restrict__ bias, const float* __restrict__ ls, int D) {
     const size_t base = (size_t) blockIdx.x * D;
+    if ((D & 3) == 0) {
+        const int D4 = D >> 2;
+        float4* x4 = (float4*) (x + base);
+        const float4* y4 = (const float4*) (y + base);
+        const float4* b4 = (const float4*) bias;
+        const float4* l4 = (const float4*) ls;
+        for (int i = threadIdx.x; i < D4; i += blockDim.x) {
+            float4 xv = x4[i];
+            const float4 yv = y4[i], bv = b4[i], lv = l4[i];
+            xv.x += (yv.x + bv.x) * lv.x;
+            xv.y += (yv.y + bv.y) * lv.y;
+            xv.z += (yv.z + bv.z) * lv.z;
+            xv.w += (yv.w + bv.w) * lv.w;
+            x4[i] = xv;
+        }
+        return;
+    }
     for (int i = threadIdx.x; i < D; i += blockDim.x) x[base + i] += (y[base + i] + bias[i]) * ls[i];
 }
 
@@ -1360,8 +1795,23 @@ struct VitGpuImpl {
 #if defined(STRATA_VIT_HIPBLASLT)
         lt_close();
 #endif
+        if (h_pin) { (void) cudaFreeHost(h_pin); h_pin = nullptr; h_pin_elems = 0; }
         for (void* p : allocs) (void) cudaFree(p);
         if (blas) cublasDestroy(blas);
+    }
+    float* h_pin = nullptr;
+    size_t h_pin_elems = 0;
+    float* ensure_pin(size_t elems) {
+        if (elems <= h_pin_elems) return h_pin;
+        if (h_pin) { (void) cudaFreeHost(h_pin); h_pin = nullptr; h_pin_elems = 0; }
+        void* p = nullptr;
+        if (cudaHostAlloc(&p, elems * sizeof(float), cudaHostAllocDefault) == cudaSuccess) {
+            h_pin = (float*) p;
+            h_pin_elems = elems;
+        } else {
+            (void) cudaGetLastError();
+        }
+        return h_pin;
     }
     template <class T> bool alloc(T*& p, size_t n, std::string& err, bool weight) {
         void* q = nullptr;
@@ -1574,7 +2024,7 @@ struct VitGpuImpl {
         const size_t ctx_elems = std::max({N * D, N * K0, (N / 4) * (size_t) g.out_dim});
         // (Gemma 4: gate and up in one product, 2 ffn a row)
         y_elems = R * std::max<size_t>(3 * D, gemma() ? 2 * F : F);
-        if (g.inkling()) y_elems = std::max(y_elems, N * K0);   // the picture goes up into d_y whole (3 P P floats a patch): 4,096 tokens are 16,384 patches
+        y_elems = std::max(y_elems, N * K0);   // the picture goes up into d_y whole (3 P P floats a patch) for GPU k_patches
         bool ok = alloc(d_x, N * D, err, false) && alloc(d_ctx, ctx_elems, err, false) && alloc(d_y, y_elems, err, false) &&
                   alloc(d_a, R * D, err, false) && alloc(d_f16, R * F, err, false) &&
                   alloc(d_q16, N * D, err, false) && alloc(d_k16, N * D, err, false) && alloc(d_v16, N * D, err, false);
@@ -1812,17 +2262,15 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
         pmark = now;
     };
     const int K0 = 3 * P * P;
-    {   // the patch matrix [N][K0], channel-major per patch, tokens in 2x2-merge order, built on the host; it lives in the context buffer (free until the first attention)
-        std::vector<float> pm((size_t) N * K0);
-        const size_t plane = (size_t) img.w * img.h;
-        for (int t = 0; t < N; ++t) {
-            const int b = t / 4, r = t % 4, py = 2 * (b / nbx) + r / 2, px = 2 * (b % nbx) + r % 2;
-            float* a = &pm[(size_t) t * K0];
-            for (int c = 0; c < 3; ++c)
-                for (int ky = 0; ky < P; ++ky)
-                    std::memcpy(a + (size_t) c * P * P + (size_t) ky * P, &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P], (size_t) P * sizeof(float));
+    {   // upload planar img.chw (via pinned staging when available) -> GPU k_patches into d_ctx (free until the first attention)
+        const size_t n_chw = img.chw.size();
+        const float* src_chw = img.chw.data();
+        if (float* pin = m.ensure_pin(n_chw)) {
+            std::memcpy(pin, src_chw, n_chw * sizeof(float));
+            src_chw = pin;
         }
-        if (cudaMemcpy(m.d_ctx, pm.data(), pm.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
+        if (cudaMemcpy(m.d_y, src_chw, n_chw * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
+        k_patches<<<N, 256>>>(m.d_y, img.w, img.h, P, pw, 1, nbx, 1.0f, 0.0f, m.d_ctx);
     }
     stage(0);
     // patch embedding (float32 GEMM), then bias + position
@@ -1836,11 +2284,14 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
     const float theta_scale = powf(g.rope_theta, -2.0f / (float) (HD / 2));
     const float kq_scale = 1.0f / sqrtf((float) HD);
     const int R = m.kRows;
+    const bool fuse_single = !prof && N <= R;
     uint16_t* const a16 = m.d_a;
-    for (const DevLayer& L : m.layers) {
+    for (size_t il = 0; il < m.layers.size(); ++il) {
+        const DevLayer& L = m.layers[il];
         for (int r0 = 0; r0 < N; r0 += R) {      // the fused projection in chunks of rows (norm, product); q and k get their rotary, all three go to F16
             const int rows = std::min(R, N - r0);
-            k_layernorm<<<rows, 256>>>(m.d_x + (size_t) r0 * D, L.ln1_w, L.ln1_b, g.eps, D, a16, (int) L.qkv.kind);
+            if (!(fuse_single && il > 0))
+                k_layernorm<<<rows, 256>>>(m.d_x + (size_t) r0 * D, L.ln1_w, L.ln1_b, g.eps, D, a16, (int) L.qkv.kind);
             if (!m.gemm(L.qkv, a16, rows, m.d_y, VitGpuImpl::dtype(L.qkv.kind), err)) return false;
             k_qkv_rope<<<rows, 256>>>(m.d_y, L.qkv_b, r0, nbx, H, HD, theta_scale, kq_scale, m.d_q16, m.d_k16, m.d_v16);
         }
@@ -1898,16 +2349,25 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
             const int rows = std::min(R, N - r0);
             k_cast<<<VitGpuImpl::blocks_for((size_t) rows * D), 256>>>(m.d_ctx + (size_t) r0 * D, (size_t) rows * D, a16, (int) L.o.kind);
             if (!m.gemm(L.o, a16, rows, m.d_y, VitGpuImpl::dtype(L.o.kind), err)) return false;
-            k_add_bias_res<<<rows, 256>>>(m.d_x + (size_t) r0 * D, m.d_y, L.o_b, D);
+            if (fuse_single)
+                k_res_layernorm<<<rows, 256>>>(m.d_x + (size_t) r0 * D, m.d_y, L.o_b, L.ln2_w, L.ln2_b, g.eps, D, a16, (int) L.up.kind);
+            else
+                k_add_bias_res<<<rows, 256>>>(m.d_x + (size_t) r0 * D, m.d_y, L.o_b, D);
         }
         stage(4);
         for (int r0 = 0; r0 < N; r0 += R) {      // the feed-forward block in chunks: norm, up, GELU, down, added to the residual
             const int rows = std::min(R, N - r0);
-            k_layernorm<<<rows, 256>>>(m.d_x + (size_t) r0 * D, L.ln2_w, L.ln2_b, g.eps, D, a16, (int) L.up.kind);
+            if (!fuse_single)
+                k_layernorm<<<rows, 256>>>(m.d_x + (size_t) r0 * D, L.ln2_w, L.ln2_b, g.eps, D, a16, (int) L.up.kind);
             if (!m.gemm(L.up, a16, rows, m.d_y, VitGpuImpl::dtype(L.up.kind), err)) return false;
             k_bias_gelu_cast<<<rows, 256>>>(m.d_y, L.up_b, F, m.d_f16, (int) L.down.kind);
             if (!m.gemm(L.down, m.d_f16, rows, m.d_y, VitGpuImpl::dtype(L.down.kind), err)) return false;
-            k_add_bias_res<<<rows, 256>>>(m.d_x + (size_t) r0 * D, m.d_y, L.down_b, D);
+            if (fuse_single && il + 1 < m.layers.size()) {
+                const DevLayer& Ln = m.layers[il + 1];
+                k_res_layernorm<<<rows, 256>>>(m.d_x + (size_t) r0 * D, m.d_y, L.down_b, Ln.ln1_w, Ln.ln1_b, g.eps, D, a16, (int) Ln.qkv.kind);
+            } else {
+                k_add_bias_res<<<rows, 256>>>(m.d_x + (size_t) r0 * D, m.d_y, L.down_b, D);
+            }
         }
         stage(5);
     }
@@ -1925,7 +2385,12 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
     if (!sync_err("the projector")) return false;
     stage(6);
     rows.resize((size_t) M * g.out_dim);
-    if (cudaMemcpy(rows.data(), m.d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (float* pin = m.ensure_pin(rows.size())) {
+        if (cudaMemcpy(pin, m.d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+        std::memcpy(rows.data(), pin, rows.size() * 4);
+    } else {
+        if (cudaMemcpy(rows.data(), m.d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    }
     stage(7);
     if (prof)
         std::fprintf(stderr, "vit-prof N=%d: patch-matrix %.2f, patch-embed %.2f, ln+qkv %.2f, attention %.2f (S product %.2f, softmax %.2f), o-proj %.2f, ffn %.2f, merger %.2f, copy-out %.2f ms\n", N, pt[0], pt[1], pt[2],
@@ -2022,14 +2487,19 @@ bool VitGpuImpl::encode_gemma4(const PreparedImage& img, std::vector<float>& row
         pmark = now;
     };
     const int K0 = 3 * P * P;
-    {   // the picture goes up as it is (into the products' buffer, as many floats as the patch matrix: 3 P P a patch), the patch matrix [N][K0] is made
-        // on the GPU into the context buffer (free until the first attention)
-        if ((size_t) 3 * img.w * img.h > (size_t) std::min(N, kRows) * std::max<size_t>(3 * (size_t) D, 2 * (size_t) F)) {
+    {   // the picture goes up as it is (into d_y via pinned staging), the patch matrix [N][K0] is made on the GPU into d_ctx
+        if ((size_t) 3 * img.w * img.h > y_elems) {
             err = "the picture is larger than the work buffers";
             return false;
         }
-        if (cudaMemcpy(d_y, img.chw.data(), img.chw.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
-        k_patches<<<N, 256>>>(d_y, img.w, img.h, P, pw, 2.0f, -1.0f, d_ctx);
+        const size_t n_chw = img.chw.size();
+        const float* src_chw = img.chw.data();
+        if (float* pin = ensure_pin(n_chw)) {
+            std::memcpy(pin, src_chw, n_chw * sizeof(float));
+            src_chw = pin;
+        }
+        if (cudaMemcpy(d_y, src_chw, n_chw * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
+        k_patches<<<N, 256>>>(d_y, img.w, img.h, P, pw, 0, 0, 2.0f, -1.0f, d_ctx);
     }
     DevW pw_w;
     pw_w.p = patch_w; pw_w.kind = K_F32; pw_w.rows = D; pw_w.cols = K0;
@@ -2040,11 +2510,14 @@ bool VitGpuImpl::encode_gemma4(const PreparedImage& img, std::vector<float>& row
 
     const float theta_scale = powf(g.rope_theta, -2.0f / (float) (HD / 2));
     const int R = kRows;
+    const bool fuse_single = N <= R;
     uint16_t* const a16 = d_a;
-    for (const DevGemma& L : glayers) {
+    for (size_t il = 0; il < glayers.size(); ++il) {
+        const DevGemma& L = glayers[il];
         for (int r0 = 0; r0 < N; r0 += R) {      // norm, the joined q, k, v product, the per-head norms and the rotary, into F16
             const int rn = std::min(R, N - r0);
-            k_rms_cast<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln1, g.eps, D, a16, (int) L.qkv.kind);
+            if (!(fuse_single && il > 0))
+                k_rms_cast<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln1, g.eps, D, a16, (int) L.qkv.kind);
             if (!gemm(L.qkv, a16, rn, d_y, dtype(L.qkv.kind), err)) return false;
             k_gemma_qkv<<<rn, 32 * H>>>(d_y, L.q_norm, L.k_norm, r0, pw, H, HD, theta_scale, g.eps, d_q16, d_k16, d_v16);
         }
@@ -2055,12 +2528,21 @@ bool VitGpuImpl::encode_gemma4(const PreparedImage& img, std::vector<float>& row
             const int rn = std::min(R, N - r0);
             k_cast<<<blocks_for((size_t) rn * D), 256>>>(d_ctx + (size_t) r0 * D, (size_t) rn * D, a16, (int) L.o.kind);
             if (!gemm(L.o, a16, rn, d_y, dtype(L.o.kind), err)) return false;
-            k_rms_add<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.attn_post, g.eps, D);
-            k_rms_cast<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln2, g.eps, D, a16, (int) L.gu.kind);
+            if (fuse_single) {
+                k_rms_add_norm<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.attn_post, L.ln2, g.eps, D, a16, (int) L.gu.kind);
+            } else {
+                k_rms_add<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.attn_post, g.eps, D);
+                k_rms_cast<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln2, g.eps, D, a16, (int) L.gu.kind);
+            }
             if (!gemm(L.gu, a16, rn, d_y, dtype(L.gu.kind), err)) return false;
             k_geglu_quick_cast<<<rn, 256>>>(d_y, F, d_f16, (int) L.down.kind);
             if (!gemm(L.down, d_f16, rn, d_y, dtype(L.down.kind), err)) return false;
-            k_rms_add<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.ffn_post, g.eps, D);
+            if (fuse_single && il + 1 < glayers.size()) {
+                const DevGemma& Ln = glayers[il + 1];
+                k_rms_add_norm<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.ffn_post, Ln.ln1, g.eps, D, a16, (int) Ln.qkv.kind);
+            } else {
+                k_rms_add<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.ffn_post, g.eps, D);
+            }
         }
         stage(3);
     }
@@ -2076,7 +2558,12 @@ bool VitGpuImpl::encode_gemma4(const PreparedImage& img, std::vector<float>& row
     if (!sync_err("the projection")) return false;
     stage(4);
     rows.resize((size_t) M * g.out_dim);
-    if (cudaMemcpy(rows.data(), d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (float* pin = ensure_pin(rows.size())) {
+        if (cudaMemcpy(pin, d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+        std::memcpy(rows.data(), pin, rows.size() * 4);
+    } else {
+        if (cudaMemcpy(rows.data(), d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    }
     stage(5);
     if (prof)
         std::fprintf(stderr, "vit-prof gemma4 N=%d: patches %.2f, norm+qkv %.2f, attention %.2f, o-proj+ffn %.2f, pool+projection %.2f, copy-out %.2f ms\n", N,
@@ -2148,8 +2635,16 @@ bool VitGpuImpl::encode_minicpmv(const PreparedImage& img, std::vector<float>& r
         pmark = now;
     };
     const int K0 = 3 * P * P;
-    if (cudaMemcpy(d_y, img.chw.data(), img.chw.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
-    k_patches<<<N, 256>>>(d_y, img.w, img.h, P, pw, 1.0f, 0.0f, d_ctx);
+    {
+        const size_t n_chw = img.chw.size();
+        const float* src_chw = img.chw.data();
+        if (float* pin = ensure_pin(n_chw)) {
+            std::memcpy(pin, src_chw, n_chw * sizeof(float));
+            src_chw = pin;
+        }
+        if (cudaMemcpy(d_y, src_chw, n_chw * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
+    }
+    k_patches<<<N, 256>>>(d_y, img.w, img.h, P, pw, 0, 0, 1.0f, 0.0f, d_ctx);
     DevW pw_w;
     pw_w.p = patch_w; pw_w.kind = K_F32; pw_w.rows = D; pw_w.cols = K0;
     if (!gemm(pw_w, d_ctx, N, d_x, CUDA_R_32F, err)) return false;
@@ -2227,7 +2722,12 @@ bool VitGpuImpl::encode_minicpmv(const PreparedImage& img, std::vector<float>& r
     }
     if (!sync_err("the merger")) return false;
     rows.resize((size_t) M * g.out_dim);
-    if (cudaMemcpy(rows.data(), d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (float* pin = ensure_pin(rows.size())) {
+        if (cudaMemcpy(pin, d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+        std::memcpy(rows.data(), pin, rows.size() * 4);
+    } else {
+        if (cudaMemcpy(rows.data(), d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    }
     stage(5);
     if (prof)
         std::fprintf(stderr, "vit-prof minicpmv N=%d: patches %.2f, norm+qkv %.2f, attention %.2f, o-proj+ffn %.2f, window merger %.2f, merger+copy-out %.2f ms\n", N,
@@ -2298,8 +2798,16 @@ bool VitGpuImpl::encode_inkling(const PreparedImage& img, std::vector<float>& ro
         return true;
     };
     const int K0 = 3 * P * P;
-    if (cudaMemcpy(d_y, img.chw.data(), img.chw.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
-    k_patches<<<N, 256>>>(d_y, img.w, img.h, P, pw, 1.0f, 0.0f, d_ctx);
+    {
+        const size_t n_chw = img.chw.size();
+        const float* src_chw = img.chw.data();
+        if (float* pin = ensure_pin(n_chw)) {
+            std::memcpy(pin, src_chw, n_chw * sizeof(float));
+            src_chw = pin;
+        }
+        if (cudaMemcpy(d_y, src_chw, n_chw * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
+    }
+    k_patches<<<N, 256>>>(d_y, img.w, img.h, P, pw, 0, 0, 1.0f, 0.0f, d_ctx);
     DevW pw_w;
     pw_w.p = patch_w; pw_w.kind = K_F32; pw_w.rows = D; pw_w.cols = K0;
     if (!gemm(pw_w, d_ctx, N, d_x + D, CUDA_R_32F, err)) return false;
@@ -2309,12 +2817,14 @@ bool VitGpuImpl::encode_inkling(const PreparedImage& img, std::vector<float>& ro
 
     const float theta_scale = powf(g.rope_theta, -2.0f / (float) (HD / 2));
     const float qscale = 1.0f / sqrtf((float) HD);
+    const bool fuse_single = N1 <= R;
     uint16_t* const a16 = d_a;
     for (int il = 0; il < g.layers; ++il) {
         const DevLayer& L = layers[(size_t) il];
         for (int r0 = 0; r0 < N1; r0 += R) {      // norm, the joined q, k, v product, the biases and the rotary, into F16
             const int rn = std::min(R, N1 - r0);
-            k_layernorm<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln1_w, L.ln1_b, g.eps, D, a16, (int) L.qkv.kind);
+            if (!(fuse_single && il > 0))
+                k_layernorm<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln1_w, L.ln1_b, g.eps, D, a16, (int) L.qkv.kind);
             if (!gemm(L.qkv, a16, rn, d_y, dtype(L.qkv.kind), err)) return false;
             k_ink_qkv<<<rn, 256>>>(d_y, L.qkv_b, r0, pw, H, HD, theta_scale, qscale, d_q16, d_k16, d_v16);
         }
@@ -2323,12 +2833,21 @@ bool VitGpuImpl::encode_inkling(const PreparedImage& img, std::vector<float>& ro
             const int rn = std::min(R, N1 - r0);
             k_cast<<<blocks_for((size_t) rn * D), 256>>>(d_ctx + (size_t) r0 * D, (size_t) rn * D, a16, (int) L.o.kind);
             if (!gemm(L.o, a16, rn, d_y, dtype(L.o.kind), err)) return false;
-            k_ls_res<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.o_b, ls1[(size_t) il], D);
-            k_layernorm<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln2_w, L.ln2_b, g.eps, D, a16, (int) L.up.kind);
+            if (fuse_single) {
+                k_ls_res_layernorm<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.o_b, ls1[(size_t) il], L.ln2_w, L.ln2_b, g.eps, D, a16, (int) L.up.kind);
+            } else {
+                k_ls_res<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.o_b, ls1[(size_t) il], D);
+                k_layernorm<<<rn, 256>>>(d_x + (size_t) r0 * D, L.ln2_w, L.ln2_b, g.eps, D, a16, (int) L.up.kind);
+            }
             if (!gemm(L.up, a16, rn, d_y, dtype(L.up.kind), err)) return false;
             k_bias_gelu_erf_cast<<<rn, 256>>>(d_y, L.up_b, F, d_f16, (int) L.down.kind);
             if (!gemm(L.down, d_f16, rn, d_y, dtype(L.down.kind), err)) return false;
-            k_ls_res<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.down_b, ls2[(size_t) il], D);
+            if (fuse_single && il + 1 < g.layers) {
+                const DevLayer& Ln = layers[(size_t) il + 1];
+                k_ls_res_layernorm<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.down_b, ls2[(size_t) il], Ln.ln1_w, Ln.ln1_b, g.eps, D, a16, (int) Ln.qkv.kind);
+            } else {
+                k_ls_res<<<rn, 256>>>(d_x + (size_t) r0 * D, d_y, L.down_b, ls2[(size_t) il], D);
+            }
         }
     }
     if (g.post_ln) k_layernorm<<<N1, 256>>>(d_x, post_w, post_b, g.eps, D, d_x, (int) K_F32);
@@ -2346,7 +2865,12 @@ bool VitGpuImpl::encode_inkling(const PreparedImage& img, std::vector<float>& ro
     }
     if (!sync_err("the merger")) return false;
     rows.resize((size_t) M * g.out_dim);
-    if (cudaMemcpy(rows.data(), d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    if (float* pin = ensure_pin(rows.size())) {
+        if (cudaMemcpy(pin, d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+        std::memcpy(rows.data(), pin, rows.size() * 4);
+    } else {
+        if (cudaMemcpy(rows.data(), d_out, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = std::string("GPU copy failed: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    }
     nx = ox;
     ny = oy;
     return true;

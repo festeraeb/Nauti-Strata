@@ -30,6 +30,8 @@ struct CpuOps {
 
     // x = gelu_tanh(x) on rows x n of a matrix with row stride ldx
     void (*gelu)(float* x, size_t ldx, int rows, int n);
+    // x = gelu_erf(x) on rows x n of a matrix with row stride ldx
+    void (*gelu_erf)(float* x, size_t ldx, int rows, int n);
     // y = LayerNorm(x) * w + b for one row of D
     void (*layernorm)(const float* x, float* y, int D, const float* w, const float* b, float eps);
     // x[i] += y[i], i < n

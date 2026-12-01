@@ -29,6 +29,20 @@ inline void store_kind(device void* out, ulong i, float v, int kind) {
     else ((device ushort*) out)[i] = f_to_bf16(v);
 }
 
+inline ushort f16_clamp_bits(float x) { return f_to_f16bits(x > 65504.0f ? 65504.0f : x < -65504.0f ? -65504.0f : x); }
+
+inline void store_kind4(device void* out, ulong idx4, float4 v, int kind) {
+    if (kind == K_F32) {
+        ((device float4*) out)[idx4] = v;
+    } else if (kind == K_F16) {
+        ((device ushort4*) out)[idx4] = ushort4(f_to_f16bits(v.x), f_to_f16bits(v.y), f_to_f16bits(v.z), f_to_f16bits(v.w));
+    } else if (kind == K_HF) {
+        ((device ushort4*) out)[idx4] = ushort4(f16_clamp_bits(v.x), f16_clamp_bits(v.y), f16_clamp_bits(v.z), f16_clamp_bits(v.w));
+    } else {
+        ((device ushort4*) out)[idx4] = ushort4(f_to_bf16(v.x), f_to_bf16(v.y), f_to_bf16(v.z), f_to_bf16(v.w));
+    }
+}
+
 // threadgroup-wide sum / max of one float per thread (threads a multiple of 32, at most 1024)
 inline float tg_sum(float v, threadgroup float* red, ushort tid, ushort nt) {
     v = simd_sum(v);
@@ -82,6 +96,33 @@ kernel void vk_layernorm(device const float* x [[buffer(0)]], device const float
     threadgroup float red[32];
     const int D = a.D;
     device const float* xr = x + (ulong) row * D;
+    if ((D & 3) == 0 && D <= 6144 && nt >= 256) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        device const float4* x4 = (device const float4*) xr;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = x4[i];
+            reg[idx++] = v;
+            s += v.x + v.y + v.z + v.w;
+        }
+        const float mean = tg_sum(s, red, tid, nt) / (float) D;
+        float vv = 0.0f;
+        for (int j = 0; j < idx; ++j) {
+            const float4 d = reg[j] - mean;
+            vv += dot(d, d);
+        }
+        const float scale = rsqrt(tg_sum(vv, red, tid, nt) / (float) D + a.eps);
+        device const float4* w4 = (device const float4*) w;
+        device const float4* b4 = (device const float4*) b;
+        idx = 0;
+        const ulong base4 = ((ulong) row * D) >> 2;
+        for (int i = tid; i < D4; i += nt) {
+            store_kind4(out, base4 + i, (reg[idx++] - mean) * scale * w4[i] + b4[i], a.kind);
+        }
+        return;
+    }
     float s = 0.0f;
     for (int i = tid; i < D; i += nt) s += xr[i];
     const float mean = tg_sum(s, red, tid, nt) / (float) D;
@@ -89,6 +130,113 @@ kernel void vk_layernorm(device const float* x [[buffer(0)]], device const float
     for (int i = tid; i < D; i += nt) { const float d = xr[i] - mean; v += d * d; }
     const float scale = rsqrt(tg_sum(v, red, tid, nt) / (float) D + a.eps);
     for (int i = tid; i < D; i += nt) store_kind(out, (ulong) row * D + i, (xr[i] - mean) * scale * w[i] + b[i], a.kind);
+}
+
+// Fused x[r] += y[r] + rbias; out[r] = LayerNorm(x[r]) * w + b (into `kind`).
+kernel void vk_res_layernorm(device float* x [[buffer(0)]], device const float* y [[buffer(1)]], device const float* rbias [[buffer(2)]],
+                             device const float* w [[buffer(3)]], device const float* b [[buffer(4)]], device void* out [[buffer(5)]],
+                             constant NormArgs& a [[buffer(15)]], uint row [[threadgroup_position_in_grid]],
+                             ushort tid [[thread_index_in_threadgroup]], ushort nt [[threads_per_threadgroup]]) {
+    threadgroup float red[32];
+    const int D = a.D;
+    const ulong base = (ulong) row * D;
+    device float* xr = x + base;
+    device const float* yr = y + base;
+    if ((D & 3) == 0 && D <= 6144 && nt >= 256) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        device float4* x4 = (device float4*) xr;
+        device const float4* y4 = (device const float4*) yr;
+        device const float4* rb4 = (device const float4*) rbias;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = x4[i] + (y4[i] + rb4[i]);
+            x4[i] = v;
+            reg[idx++] = v;
+            s += v.x + v.y + v.z + v.w;
+        }
+        const float mean = tg_sum(s, red, tid, nt) / (float) D;
+        float vv = 0.0f;
+        for (int j = 0; j < idx; ++j) {
+            const float4 d = reg[j] - mean;
+            vv += dot(d, d);
+        }
+        const float scale = rsqrt(tg_sum(vv, red, tid, nt) / (float) D + a.eps);
+        device const float4* w4 = (device const float4*) w;
+        device const float4* b4 = (device const float4*) b;
+        idx = 0;
+        const ulong base4 = base >> 2;
+        for (int i = tid; i < D4; i += nt) {
+            store_kind4(out, base4 + i, (reg[idx++] - mean) * scale * w4[i] + b4[i], a.kind);
+        }
+        return;
+    }
+    float s = 0.0f;
+    for (int i = tid; i < D; i += nt) {
+        const float v = xr[i] + (yr[i] + rbias[i]);
+        xr[i] = v;
+        s += v;
+    }
+    const float mean = tg_sum(s, red, tid, nt) / (float) D;
+    float vv = 0.0f;
+    for (int i = tid; i < D; i += nt) { const float d = xr[i] - mean; vv += d * d; }
+    const float scale = rsqrt(tg_sum(vv, red, tid, nt) / (float) D + a.eps);
+    for (int i = tid; i < D; i += nt) store_kind(out, base + i, (xr[i] - mean) * scale * w[i] + b[i], a.kind);
+}
+
+// Fused x[r] += (y[r] + rbias) * ls; out[r] = LayerNorm(x[r]) * w + b (into `kind`).
+kernel void vk_ls_res_layernorm(device float* x [[buffer(0)]], device const float* y [[buffer(1)]], device const float* rbias [[buffer(2)]],
+                                device const float* ls [[buffer(3)]], device const float* w [[buffer(4)]], device const float* b [[buffer(5)]],
+                                device void* out [[buffer(6)]], constant NormArgs& a [[buffer(15)]], uint row [[threadgroup_position_in_grid]],
+                                ushort tid [[thread_index_in_threadgroup]], ushort nt [[threads_per_threadgroup]]) {
+    threadgroup float red[32];
+    const int D = a.D;
+    const ulong base = (ulong) row * D;
+    device float* xr = x + base;
+    device const float* yr = y + base;
+    if ((D & 3) == 0 && D <= 6144 && nt >= 256) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        device float4* x4 = (device float4*) xr;
+        device const float4* y4 = (device const float4*) yr;
+        device const float4* rb4 = (device const float4*) rbias;
+        device const float4* ls4 = (device const float4*) ls;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = x4[i] + (y4[i] + rb4[i]) * ls4[i];
+            x4[i] = v;
+            reg[idx++] = v;
+            s += v.x + v.y + v.z + v.w;
+        }
+        const float mean = tg_sum(s, red, tid, nt) / (float) D;
+        float vv = 0.0f;
+        for (int j = 0; j < idx; ++j) {
+            const float4 d = reg[j] - mean;
+            vv += dot(d, d);
+        }
+        const float scale = rsqrt(tg_sum(vv, red, tid, nt) / (float) D + a.eps);
+        device const float4* w4 = (device const float4*) w;
+        device const float4* b4 = (device const float4*) b;
+        idx = 0;
+        const ulong base4 = base >> 2;
+        for (int i = tid; i < D4; i += nt) {
+            store_kind4(out, base4 + i, (reg[idx++] - mean) * scale * w4[i] + b4[i], a.kind);
+        }
+        return;
+    }
+    float s = 0.0f;
+    for (int i = tid; i < D; i += nt) {
+        const float v = xr[i] + (yr[i] + rbias[i]) * ls[i];
+        xr[i] = v;
+        s += v;
+    }
+    const float mean = tg_sum(s, red, tid, nt) / (float) D;
+    float vv = 0.0f;
+    for (int i = tid; i < D; i += nt) { const float d = xr[i] - mean; vv += d * d; }
+    const float scale = rsqrt(tg_sum(vv, red, tid, nt) / (float) D + a.eps);
+    for (int i = tid; i < D; i += nt) store_kind(out, base + i, (xr[i] - mean) * scale * w[i] + b[i], a.kind);
 }
 
 struct RopeArgs { int row0, nbx, heads, hd; float theta_scale, qscale; };
@@ -100,14 +248,20 @@ kernel void vk_qkv_rope(device const float* y [[buffer(0)]], device const float*
     const int t = a.row0 + int(gr), heads = a.heads, hd = a.hd, D = heads * hd, half_ = hd / 2, quarter = hd / 4;
     const int b = t / 4, r = t % 4;
     const int ty = 2 * (b / a.nbx) + r / 2, tx = 2 * (b % a.nbx) + r % 2;
+    threadgroup float sc_cs[64], sc_sn[64];
+    for (int j = tid; j < half_; j += nt) {
+        const float freq = precise::pow(a.theta_scale, (float) (j % quarter));
+        float cs;
+        sc_sn[j] = precise::sincos((float) (j < quarter ? ty : tx) * freq, cs);
+        sc_cs[j] = cs;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     device const float* yr = y + (ulong) gr * 3 * D;
     for (int i = tid; i < 2 * heads * half_; i += nt) {
         const int part = i / (heads * half_), rem = i % (heads * half_), h = rem / half_, j = rem % half_;
         const int base = part * D + h * hd;
         const float av = yr[base + j] + bias[base + j], cv = yr[base + j + half_] + bias[base + j + half_];
-        const float freq = precise::pow(a.theta_scale, (float) (j % quarter));
-        float cs;
-        const float sn = precise::sincos((float) (j < quarter ? ty : tx) * freq, cs);
+        const float cs = sc_cs[j], sn = sc_sn[j];
         device ushort* dst = (part == 0 ? q : k) + (ulong) t * D + h * hd;
         const float sc = part == 0 ? a.qscale : 1.0f;
         dst[j] = f_to_f16bits((av * cs - cv * sn) * sc);
@@ -167,9 +321,15 @@ kernel void vk_softmax_rows_long(device ushort* S [[buffer(0)]], constant Softma
 }
 
 struct EltArgs { ulong n; int kind; int D; };
-// n floats to the 16-bit kind (grid-stride)
+// n floats to the 16-bit kind (grid-stride, float4 vectorized when aligned)
 kernel void vk_cast(device const float* in [[buffer(0)]], device void* out [[buffer(1)]], constant EltArgs& a [[buffer(15)]],
                     uint gid [[thread_position_in_grid]], uint gsz [[threads_per_grid]]) {
+    if ((a.n & 3ul) == 0 && (a.D & 3) == 0) {
+        const ulong n4 = a.n >> 2;
+        device const float4* in4 = (device const float4*) in;
+        for (ulong i = gid; i < n4; i += gsz) store_kind4(out, i, in4[i], a.kind);
+        return;
+    }
     for (ulong i = gid; i < a.n; i += gsz) store_kind(out, i, in[i], a.kind);
 }
 // y[i] rounded to the 16-bit kind and back (STRATA_VIT_REF_ROUND, a diagnostic)
@@ -184,6 +344,14 @@ kernel void vk_add_bias_res(device float* x [[buffer(0)]], device const float* y
                             constant EltArgs& a [[buffer(15)]], uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                             ushort nt [[threads_per_threadgroup]]) {
     const ulong base = (ulong) row * a.D;
+    if ((a.D & 3) == 0) {
+        const int D4 = a.D >> 2;
+        device float4* x4 = (device float4*) (x + base);
+        device const float4* y4 = (device const float4*) (y + base);
+        device const float4* b4 = (device const float4*) bias;
+        for (int i = tid; i < D4; i += nt) x4[i] += y4[i] + b4[i];
+        return;
+    }
     for (int i = tid; i < a.D; i += nt) x[base + i] += y[base + i] + bias[i];
 }
 // out = gelu_tanh(y + bias) into `kind`.  One group a row of D.
@@ -191,6 +359,18 @@ kernel void vk_bias_gelu_cast(device const float* y [[buffer(0)]], device const 
                               constant EltArgs& a [[buffer(15)]], uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                               ushort nt [[threads_per_threadgroup]]) {
     const ulong base = (ulong) row * a.D;
+    if ((a.D & 3) == 0) {
+        const int D4 = a.D >> 2;
+        device const float4* y4 = (device const float4*) (y + base);
+        device const float4* b4 = (device const float4*) bias;
+        const ulong base4 = base >> 2;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 x = y4[i] + b4[i];
+            const float4 g = 0.5f * x * (1.0f + precise::tanh(0.79788456080286535587989211986876f * x * (1.0f + 0.044715f * x * x)));
+            store_kind4(out, base4 + i, g, a.kind);
+        }
+        return;
+    }
     for (int i = tid; i < a.D; i += nt) {
         const float x = y[base + i] + bias[i];
         const float g = 0.5f * x * (1.0f + precise::tanh(0.79788456080286535587989211986876f * x * (1.0f + 0.044715f * x * x)));
@@ -285,6 +465,138 @@ kernel void vk_gemm_seq_f32(device const float* X [[buffer(0)]], device const fl
     Y[ulong(r) * a.ldy + o] = s;
 }
 
+// Plain threadgroup-tiled float32 GEMM WITHOUT simdgroup_float8x8 (avoids 136MB Apple compiler cache while being much faster than vk_gemm_seq_f32).
+// Grid (ceil(out / 32), ceil(rows / 32), batch), 256 threads (16x16 threads computing a 2x2 output sub-tile each).
+kernel void vk_gemm_f32_tiled(device const float* X0 [[buffer(0)]], device const float* W0 [[buffer(1)]], device float* Y0 [[buffer(2)]],
+                              constant GemmArgs& a [[buffer(15)]], uint3 tgp [[threadgroup_position_in_grid]],
+                              ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup float As[32][33], Bs[32][33];
+    device const float* X = X0 + a.sx * tgp.z;
+    device const float* W = W0 + a.sw * tgp.z;
+    device float* Y = Y0 + a.sy * tgp.z;
+    const uint r0 = tgp.y * 32u, o0 = tgp.x * 32u;
+    const uint tr = (uint(tid) >> 4) * 2u, to = (uint(tid) & 15u) * 2u;
+    float c00 = 0.0f, c01 = 0.0f, c10 = 0.0f, c11 = 0.0f;
+    for (uint k0 = 0; k0 < a.in; k0 += 32u) {
+        for (uint idx = tid; idx < 1024u; idx += 256u) {
+            const uint r = idx >> 5, kk = idx & 31u;
+            const uint gr = r0 + r, gk = k0 + kk;
+            As[r][kk] = (gr < a.rows && gk < a.in) ? X[ulong(gr) * a.ldx + gk] : 0.0f;
+            const uint go = o0 + r;
+            Bs[kk][r] = (go < a.out && gk < a.in) ? W[ulong(go) * a.ldw + gk] : 0.0f;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < 32u; ++kk) {
+            const float a0 = As[tr][kk], a1 = As[tr + 1u][kk];
+            const float b0 = Bs[kk][to], b1 = Bs[kk][to + 1u];
+            c00 = fma(a0, b0, c00); c01 = fma(a0, b1, c01);
+            c10 = fma(a1, b0, c10); c11 = fma(a1, b1, c11);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const uint gr0 = r0 + tr, go0 = o0 + to;
+    if (gr0 < a.rows) {
+        if (go0 < a.out) Y[ulong(gr0) * a.ldy + go0] = c00;
+        if (go0 + 1u < a.out) Y[ulong(gr0) * a.ldy + go0 + 1u] = c01;
+    }
+    if (gr0 + 1u < a.rows) {
+        if (go0 < a.out) Y[ulong(gr0 + 1u) * a.ldy + go0] = c10;
+        if (go0 + 1u < a.out) Y[ulong(gr0 + 1u) * a.ldy + go0 + 1u] = c11;
+    }
+}
+
+struct PatchArgs { int w, h, P, pw, merge2x2, nbx; float mul, add; };
+// Planar img.chw -> patch matrix [N][3 P P] on GPU (reading order or 2x2-merge order).  Grid (N, 1, 1), 256 threads.
+kernel void vk_patches(device const float* chw [[buffer(0)]], device float* out [[buffer(1)]], constant PatchArgs& a [[buffer(15)]],
+                       uint t [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                       ushort nt [[threads_per_threadgroup]]) {
+    const int ti = int(t);
+    int py, px;
+    if (a.merge2x2) {
+        const int b = ti >> 2, r = ti & 3;
+        py = 2 * (b / a.nbx) + (r >> 1);
+        px = 2 * (b % a.nbx) + (r & 1);
+    } else {
+        py = ti / a.pw;
+        px = ti % a.pw;
+    }
+    const int PP = a.P * a.P, K0 = 3 * PP;
+    const ulong plane = ulong(a.w) * ulong(a.h);
+    for (int e = tid; e < K0; e += nt) {
+        const int c = e / PP, rem = e - c * PP, ky = rem / a.P, kx = rem % a.P;
+        out[ulong(ti) * K0 + e] = chw[c * plane + ulong(py * a.P + ky) * a.w + ulong(px * a.P + kx)] * a.mul + a.add;
+    }
+}
+
+struct ViTFlashArgs { int N, D, H, HD; };
+// Plain simdgroup-per-query FlashAttention fallback (no MPP needed, zero d_S/d_P allocation, HD <= 128).
+// Grid (ceil(N / 8), H, 1), 256 threads (8 simdgroups of 32 threads, 1 simdgroup per query row).
+kernel void vk_flash_attn(device const half* Q [[buffer(0)]], device const half* K [[buffer(1)]],
+                          device const half* V [[buffer(2)]], device float* out [[buffer(3)]],
+                          constant ViTFlashArgs& a [[buffer(15)]], uint2 tg [[threadgroup_position_in_grid]],
+                          ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr int QB = 8, KC = 32;
+    threadgroup half Ks[KC * 128], Vs[KC * 128];
+    const int h = int(tg.y), q_row = int(tg.x) * QB + int(sg), col = h * a.HD;
+    const bool valid_q = q_row < a.N;
+    float qreg[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (valid_q) {
+        device const half* qp = Q + ulong(q_row) * a.D + col;
+        for (int k = 0; k < 4; ++k) {
+            const int d = int(lane) + k * 32;
+            if (d < a.HD) qreg[k] = float(qp[d]);
+        }
+    }
+    float mrun = -INFINITY, lsum = 0.0f;
+    for (int c0 = 0; c0 < a.N; c0 += KC) {
+        const int nc = min(KC, a.N - c0);
+        for (int idx = tid; idx < nc * a.HD; idx += 256) {
+            const int c = idx / a.HD, d = idx % a.HD;
+            const ulong off = ulong(c0 + c) * a.D + col + d;
+            Ks[c * 128 + d] = K[off];
+            Vs[c * 128 + d] = V[off];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (valid_q) {
+            float sc[KC];
+            float mmax = mrun;
+            for (int c = 0; c < nc; ++c) {
+                float psum = 0.0f;
+                for (int k = 0; k < 4; ++k) {
+                    const int d = int(lane) + k * 32;
+                    if (d < a.HD) psum = fma(qreg[k], float(Ks[c * 128 + d]), psum);
+                }
+                const float s = simd_sum(psum);
+                sc[c] = s;
+                mmax = fmax(mmax, s);
+            }
+            const float fac = mrun == -INFINITY ? 0.0f : precise::exp(mrun - mmax);
+            lsum *= fac;
+            for (int k = 0; k < 4; ++k) acc[k] *= fac;
+            for (int c = 0; c < nc; ++c) {
+                const float w = precise::exp(sc[c] - mmax);
+                lsum += w;
+                for (int k = 0; k < 4; ++k) {
+                    const int d = int(lane) + k * 32;
+                    if (d < a.HD) acc[k] = fma(w, float(Vs[c * 128 + d]), acc[k]);
+                }
+            }
+            mrun = mmax;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (valid_q) {
+        device float* op = out + ulong(q_row) * a.D + col;
+        const float inv = 1.0f / lsum;
+        for (int k = 0; k < 4; ++k) {
+            const int d = int(lane) + k * 32;
+            if (d < a.HD) op[d] = acc[k] * inv;
+        }
+    }
+}
+
 // weight products: 16-bit (or float32) X and W, float32 Y
 template [[host_name("vk_gemm_f32")]] kernel decltype(vk_gemm<float, float, false>) vk_gemm<float, float, false>;
 template [[host_name("vk_gemm_f16")]] kernel decltype(vk_gemm<half, float, false>) vk_gemm<half, float, false>;
@@ -302,6 +614,27 @@ kernel void vk_rms_cast(device const float* x [[buffer(0)]], device const float*
     threadgroup float red[32];
     const int D = a.D;
     device const float* xr = x + (ulong) row * D;
+    if ((D & 3) == 0 && D <= 6144 && nt >= 256) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        device const float4* x4 = (device const float4*) xr;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = x4[i];
+            reg[idx++] = v;
+            s += dot(v, v);
+        }
+        const float scale = rsqrt(tg_sum(s, red, tid, nt) / (float) D + a.eps);
+        device const float4* w4 = (device const float4*) w;
+        idx = 0;
+        const ulong base4 = ((ulong) row * D) >> 2;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = reg[idx++] * scale;
+            store_kind4(out, base4 + i, a.has_w ? v * w4[i] : v, a.kind);
+        }
+        return;
+    }
     float s = 0.0f;
     for (int i = tid; i < D; i += nt) s += xr[i] * xr[i];
     const float scale = rsqrt(tg_sum(s, red, tid, nt) / (float) D + a.eps);
@@ -315,10 +648,82 @@ kernel void vk_rms_add(device float* x [[buffer(0)]], device const float* y [[bu
     const int D = a.D;
     device const float* yr = y + (ulong) row * D;
     device float* xr = x + (ulong) row * D;
+    if ((D & 3) == 0 && D <= 6144 && nt >= 256) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        device float4* x4 = (device float4*) xr;
+        device const float4* y4 = (device const float4*) yr;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = y4[i];
+            reg[idx++] = v;
+            s += dot(v, v);
+        }
+        const float scale = rsqrt(tg_sum(s, red, tid, nt) / (float) D + a.eps);
+        device const float4* w4 = (device const float4*) w;
+        idx = 0;
+        for (int i = tid; i < D4; i += nt) x4[i] += reg[idx++] * scale * w4[i];
+        return;
+    }
     float s = 0.0f;
     for (int i = tid; i < D; i += nt) s += yr[i] * yr[i];
     const float scale = rsqrt(tg_sum(s, red, tid, nt) / (float) D + a.eps);
     for (int i = tid; i < D; i += nt) xr[i] += yr[i] * scale * w[i];
+}
+// Fused x[r] += RMS(y[r]) * post_w; out[r] = RMS(x[r]) * ln_w (into `kind`).
+kernel void vk_rms_add_norm(device float* x [[buffer(0)]], device const float* y [[buffer(1)]], device const float* post_w [[buffer(2)]],
+                            device const float* ln_w [[buffer(3)]], device void* out [[buffer(4)]], constant RmsArgs& a [[buffer(15)]],
+                            uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                            ushort nt [[threads_per_threadgroup]]) {
+    threadgroup float red[32];
+    const int D = a.D;
+    const ulong base = (ulong) row * D;
+    device float* xr = x + base;
+    device const float* yr = y + base;
+    if ((D & 3) == 0 && D <= 6144 && nt >= 256) {
+        const int D4 = D >> 2;
+        float4 reg[6];
+        device float4* x4 = (device float4*) xr;
+        device const float4* y4 = (device const float4*) yr;
+        float s = 0.0f;
+        int idx = 0;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = y4[i];
+            reg[idx++] = v;
+            s += dot(v, v);
+        }
+        const float sy = rsqrt(tg_sum(s, red, tid, nt) / (float) D + a.eps);
+        device const float4* pw4 = (device const float4*) post_w;
+        float sx_sum = 0.0f;
+        idx = 0;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = x4[i] + reg[idx] * sy * pw4[i];
+            x4[i] = v;
+            reg[idx++] = v;
+            sx_sum += dot(v, v);
+        }
+        const float sx = rsqrt(tg_sum(sx_sum, red, tid, nt) / (float) D + a.eps);
+        device const float4* lw4 = (device const float4*) ln_w;
+        idx = 0;
+        const ulong base4 = base >> 2;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 v = reg[idx++] * sx;
+            store_kind4(out, base4 + i, a.has_w ? v * lw4[i] : v, a.kind);
+        }
+        return;
+    }
+    float s = 0.0f;
+    for (int i = tid; i < D; i += nt) s += yr[i] * yr[i];
+    const float sy = rsqrt(tg_sum(s, red, tid, nt) / (float) D + a.eps);
+    float sx_sum = 0.0f;
+    for (int i = tid; i < D; i += nt) {
+        const float v = xr[i] + yr[i] * sy * post_w[i];
+        xr[i] = v;
+        sx_sum += v * v;
+    }
+    const float sx = rsqrt(tg_sum(sx_sum, red, tid, nt) / (float) D + a.eps);
+    for (int i = tid; i < D; i += nt) store_kind(out, base + i, a.has_w ? xr[i] * sx * ln_w[i] : xr[i] * sx, a.kind);
 }
 struct GemmaPosArgs { int T, pw, D; };
 // x[t] += the x table's row of the token's column, then the y table's row of its row (T positions a table); tokens in reading order.  One group a token.
@@ -515,6 +920,22 @@ kernel void vk_bias_gelu_erf_cast(device const float* y [[buffer(0)]], device co
                                   constant EltArgs& a [[buffer(15)]], uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                   ushort nt [[threads_per_threadgroup]]) {
     const ulong base = (ulong) row * a.D;
+    if ((a.D & 3) == 0) {
+        const int D4 = a.D >> 2;
+        device const float4* y4 = (device const float4*) (y + base);
+        device const float4* b4 = (device const float4*) bias;
+        const ulong base4 = base >> 2;
+        for (int i = tid; i < D4; i += nt) {
+            const float4 x = y4[i] + b4[i];
+            const float4 g = float4(
+                0.5f * x.x * (1.0f + erf_as(x.x * 0.70710678118654752f)),
+                0.5f * x.y * (1.0f + erf_as(x.y * 0.70710678118654752f)),
+                0.5f * x.z * (1.0f + erf_as(x.z * 0.70710678118654752f)),
+                0.5f * x.w * (1.0f + erf_as(x.w * 0.70710678118654752f)));
+            store_kind4(out, base4 + i, g, a.kind);
+        }
+        return;
+    }
     for (int i = tid; i < a.D; i += nt) {
         const float x = y[base + i] + bias[i];
         store_kind(out, base + i, 0.5f * x * (1.0f + erf_as(x * 0.70710678118654752f)), a.kind);
@@ -559,15 +980,24 @@ kernel void vk_ink_qkv(device const float* y [[buffer(0)]], device const float* 
                        device ushort* q [[buffer(2)]], device ushort* k [[buffer(3)]], device ushort* v [[buffer(4)]],
                        constant InkQkvArgs& a [[buffer(15)]], uint gr [[threadgroup_position_in_grid]],
                        ushort tid [[thread_index_in_threadgroup]], ushort nt [[threads_per_threadgroup]]) {
-    const int t = a.row0 + int(gr), D = a.heads * a.hd, half_ = a.hd / 2;
+    const int t = a.row0 + int(gr), D = a.heads * a.hd, half_ = a.hd / 2, pairs = half_ / 2;
     const int px = t == 0 ? 0 : (t - 1) % a.pw + 1, py = t == 0 ? 0 : (t - 1) / a.pw + 1;
+    threadgroup float sc_c0[64], sc_s0[64], sc_c1[64], sc_s1[64];
+    for (int p = tid; p < pairs; p += nt) {
+        const float f = precise::pow(a.theta_scale, float(p));
+        float c0, c1;
+        sc_s0[p] = precise::sincos(float(px) * f, c0);
+        sc_c0[p] = c0;
+        sc_s1[p] = precise::sincos(float(py) * f, c1);
+        sc_c1[p] = c1;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     device const float* yr = y + ulong(gr) * 3ul * ulong(D);
     const ulong out = ulong(t) * ulong(D);
     for (int i = tid; i < D; i += nt) {
-        const int j = i % a.hd, part = j / half_, jj = j % half_, pair = jj / 2, e0 = i - (jj & 1);
-        float th = float(part ? py : px);
-        for (int r = 0; r < pair; ++r) th *= a.theta_scale;
-        const float c = precise::cos(th), s = precise::sin(th);
+        const int j = i % a.hd, part = j / half_, jj = j % half_, pair = jj >> 1, e0 = i - (jj & 1);
+        const float c = part ? sc_c1[pair] : sc_c0[pair];
+        const float s = part ? sc_s1[pair] : sc_s0[pair];
         const float q0 = yr[e0] + bias[e0], q1 = yr[e0 + 1] + bias[e0 + 1];
         const float k0 = yr[D + e0] + bias[D + e0], k1 = yr[D + e0 + 1] + bias[D + e0 + 1];
         const float qv = (jj & 1) ? q0 * s + q1 * c : q0 * c - q1 * s;
@@ -584,5 +1014,14 @@ kernel void vk_ls_res(device float* x [[buffer(0)]], device const float* y [[buf
                       constant EltArgs& a [[buffer(15)]], uint row [[threadgroup_position_in_grid]],
                       ushort tid [[thread_index_in_threadgroup]], ushort nt [[threads_per_threadgroup]]) {
     const ulong base = ulong(row) * ulong(a.D);
+    if ((a.D & 3) == 0) {
+        const int D4 = a.D >> 2;
+        device float4* x4 = (device float4*) (x + base);
+        device const float4* y4 = (device const float4*) (y + base);
+        device const float4* b4 = (device const float4*) bias;
+        device const float4* l4 = (device const float4*) ls;
+        for (int i = tid; i < D4; i += nt) x4[i] += (y4[i] + b4[i]) * l4[i];
+        return;
+    }
     for (int i = tid; i < a.D; i += nt) x[base + i] += (y[base + i] + bias[i]) * ls[i];
 }

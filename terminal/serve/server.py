@@ -33,6 +33,7 @@ if sys.platform == "win32":
     sys.modules["_wmi"] = None
 
 import argparse
+import array
 import contextlib
 import collections
 import base64
@@ -155,6 +156,15 @@ from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file spli
 )
 from serve.server_parts.end_tokens import (  # noqa: F401  (moved unchanged, file split)
     end_token_ids,
+)
+from serve.server_parts.vision_shm import (
+    VisionShmEntry,
+    VisionShmIn,
+    VisionShmRef,
+    next_shm_name,
+    shm_available,
+    shm_enabled,
+    write_mixed_temporary,
 )
 from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file split)
     ByteTokenizer,
@@ -317,9 +327,41 @@ from serve.server_parts.openai_api import (  # noqa: F401  (moved unchanged, fil
 )
 from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Event, OutputParser,  # noqa: E402
                             InklingOutputParser, INK_END, INK_MSG, INK_TEXT_OPEN, inkling_forced_call,
-                            parser_for_template, anthropic_to_messages, anthropic_tools,
+                            parser_for_template, anthropic_to_messages, anthropic_tools, _filter_empty_turns, _text_of,
                             forced_call, gemma_model_turn, images_of, literal_tags, mark_think_literals, openai_to_messages, require_messages,
                             tool_choice_of, unmark_think_literals)
+try:
+    from serve import _fast_stream as _FAST_STREAM_MOD
+except ImportError:
+    _FAST_STREAM_MOD = None
+
+
+def _fast_stream():
+    if _FAST_STREAM_MOD is None or os.environ.get("STRATA_FAST_STREAM", "1") == "0":
+        return None
+    return _FAST_STREAM_MOD
+
+
+def _freeze_val(v):
+    if isinstance(v, dict):
+        return (
+            "dict",
+            tuple(
+                (_freeze_val(k), _freeze_val(val))
+                for k, val in sorted(v.items(), key=lambda kv: (kv[0].__class__.__qualname__, repr(kv[0])))
+            ),
+        )
+    if isinstance(v, list):
+        return ("list", tuple(_freeze_val(x) for x in v))
+    if isinstance(v, tuple):
+        return ("tuple", tuple(_freeze_val(x) for x in v))
+    if isinstance(v, (set, frozenset)):
+        return (type(v), tuple(sorted((_freeze_val(x) for x in v), key=repr)))
+    try:
+        hash(v)
+        return (type(v), v)
+    except TypeError:
+        return (type(v), repr(v))
 from serve.mcp import McpCancelled, hub_from_config, resolve_image_results  # noqa: E402
 from serve import appendlog  # noqa: E402
 from serve import runconfig  # noqa: E402
@@ -1609,17 +1651,71 @@ class StrataEngine:
         at = next((i for i in range(len(ids) - 1, 0, -1) if ids[i] in self.turn_ids), None)
         return f" turn_at={at}" if at is not None else ""
 
-    def _send(self, text: str):
+    def _send(self, text: str, proc0=None):
         btrace("send>", text[:60])
+        wlock = getattr(self, "wlock", None)
         try:
-            with self.wlock:
+            with (wlock if wlock is not None else contextlib.nullcontext()):
                 self.proc.stdin.write(text + "\n")
                 self.proc.stdin.flush()
         except (OSError, AttributeError, ValueError):    # the pipe is gone (or a restart's close() took the process;
             # #6055: close() closed stdin - a write then raises ValueError, which reached the client as a 400 "malformed")
             if getattr(self, "closing", False):
                 raise EngineClosing("this instance is draining; retry against the next instance") from None
-            raise self._engine_died() from None
+            raise self._engine_died(proc0) from None
+
+    @staticmethod
+    def _encode_bin_tokens(prompt) -> bytes:
+        arr = array.array("i", (int(t) for t in prompt))
+        if sys.byteorder != "little":
+            arr.byteswap()
+        return arr.tobytes()
+
+    def _can_bin_tok(self) -> bool:
+        if os.environ.get("STRATA_BIN_TOK", "1") == "0":
+            return False
+        info = getattr(self, "info", None)
+        if not isinstance(info, dict) or info.get("bin_tok") != 1:
+            return False
+        proc = getattr(self, "proc", None)
+        stdin = getattr(proc, "stdin", None)
+        return getattr(stdin, "buffer", None) is not None
+
+    def _send_tokens(self, header: str, prompt, payload_bytes: bytes | None = None, proc0=None, via_send: bool = True) -> None:
+        if not prompt or not self._can_bin_tok():
+            line = f"{header} {','.join(str(int(t)) for t in prompt)}"
+            if via_send:
+                if proc0 is None:
+                    self._send(line)
+                else:
+                    self._send(line, proc0=proc0)
+            else:
+                btrace("send>", line[:60])
+                wlock = getattr(self, "wlock", None)
+                try:
+                    with (wlock if wlock is not None else contextlib.nullcontext()):
+                        self.proc.stdin.write(line + "\n")
+                        self.proc.stdin.flush()
+                except (OSError, AttributeError, ValueError):
+                    if getattr(self, "closing", False):
+                        raise EngineClosing("this instance is draining; retry against the next instance") from None
+                    raise self._engine_died(proc0) from None
+            return
+        raw = payload_bytes if payload_bytes is not None else self._encode_bin_tokens(prompt)
+        head = f"{header} bin={len(prompt)}\n".encode("ascii")
+        btrace("send>", f"{header} bin={len(prompt)}")
+        wlock = getattr(self, "wlock", None)
+        try:
+            with (wlock if wlock is not None else contextlib.nullcontext()):
+                stdin = self.proc.stdin
+                stdin.flush()
+                buf = stdin.buffer
+                buf.write(head + raw)
+                buf.flush()
+        except (OSError, AttributeError, ValueError):
+            if getattr(self, "closing", False):
+                raise EngineClosing("this instance is draining; retry against the next instance") from None
+            raise self._engine_died(proc0) from None
 
     def _send_for(self, born: int, text: str):
         """#4451: a line meant for the engine process `born`.  After a restart the same slot number belongs to another
@@ -1627,6 +1723,27 @@ class StrataEngine:
         if self.gen != born:
             raise EngineDied("the engine restarted while this request was running; it was not completed")
         self._send(text)
+
+    @staticmethod
+    def _format_gen_header(cmd: str, max_new: int, keys: str, embeddings=None, slot: int | None = None) -> str:
+        name = f"{cmd}I" if embeddings else cmd
+        prefix = f"{name} {slot} {int(max_new)}{keys}" if slot is not None else f"{name} {int(max_new)}{keys}"
+        if embeddings:
+            prefix = f"{prefix} {embeddings}"
+        return prefix
+
+    @staticmethod
+    def _format_gen_line(cmd: str, max_new: int, keys: str, prompt, embeddings=None, slot: int | None = None) -> str:
+        prefix = StrataEngine._format_gen_header(cmd, max_new, keys, embeddings=embeddings, slot=slot)
+        return f"{prefix} {','.join(str(int(t)) for t in prompt)}"
+
+    def _send_gen(self, cmd: str, max_new: int, keys: str, prompt, embeddings=None, slot: int | None = None,
+                  payload_bytes: bytes | None = None, proc0=None, via_send: bool = True) -> None:
+        header = self._format_gen_header(cmd, max_new, keys, embeddings=embeddings, slot=slot)
+        self._send_tokens(header, prompt, payload_bytes=payload_bytes, proc0=proc0, via_send=via_send)
+
+    def _send_bco(self, slot: int, prompt, payload_bytes: bytes | None = None) -> None:
+        self._send_tokens(f"BCO {slot}", prompt, payload_bytes=payload_bytes)
 
     def _quarantine_control(self, until: str, born: int, lines_q, slot, holding: bool) -> None:
         """#4451: a request left (cancel, disconnect, error) and the engine has not yet given the line that ends its
@@ -2118,9 +2235,9 @@ class StrataEngine:
                 rq._strata_preslot = slot
                 rq._strata_co = True
                 total += len(prompt)
-                picked.append((slot, prompt))
-        for slot, prompt in picked:
-            self._send(f"BCO {slot} {','.join(str(int(t)) for t in prompt)}")
+                picked.append((slot, prompt, getattr(rq, "_strata_prompt_bytes", None)))
+        for slot, prompt, payload_bytes in picked:
+            self._send_bco(slot, prompt, payload_bytes=payload_bytes)
         if picked:
             print(f"[strata] coalesce: {len(picked)} waiting prompt(s) ({total - len(lead_prompt)} tokens) read with this "
                   f"request's {len(lead_prompt)}", flush=True)
@@ -2236,6 +2353,10 @@ class StrataEngine:
         reused0 = None      # the first read's reused tokens: a continued leg's count includes this request's own output
         carry = {}          # #1869: the figures of the legs that ended in a hand-back to the solo path (the final DONE adds to them)
         yielded_legs = []    # prompt reads that gave way before producing output
+        bin_ok = self._can_bin_tok()
+        prompt_bytes = self._encode_bin_tokens(prompt) if bin_ok else None
+        if prompt_bytes is not None:
+            cancel._strata_prompt_bytes = prompt_bytes
         ok = yield from self._take_control(cancel, len(prompt), new=True,
                                            prompt=prompt if (self._co_n() > 1 and not embeddings) else None)
         if not ok:
@@ -2266,12 +2387,12 @@ class StrataEngine:
                     alone = not any(self.slot_busy) and self.waiting == 0
                 if alone and left > 1 and not (not embeddings and self._turn_in_slot(prompt)):
                     pf = self.pen_from_key(orig_len, len(prompt))
-                    head = f"GENI {left}{leg_keys()}{pf} {embeddings}" if embeddings else f"GEN {left}{leg_keys()}{pf}"
                     self._last_done = None                  # (#879: this request's DONE decides below)
                     deadline = getattr(cancel, "_strata_queue_deadline", None)
                     if deadline is not None and time.monotonic() >= deadline:
                         raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
-                    self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
+                    self._send_gen("GEN", left, f"{leg_keys()}{pf}", prompt, embeddings=embeddings,
+                                   payload_bytes=prompt_bytes)
                     if deadline is not None:
                         cancel._strata_queue_deadline = None
                     started = getattr(cancel, "_strata_queue_started", None)
@@ -2329,6 +2450,9 @@ class StrataEngine:
                         carry_leg(carry, self.last)         # #1869: the solo leg's figures; the slot's admission (a copy of
                                                             # the held prefix: prompt_read 1) and BDONE replace them
                         prompt = list(ids) + out            # promoted: it continues in a batch slot from here
+                        if bin_ok:
+                            prompt_bytes = (prompt_bytes + self._encode_bin_tokens(out)) if (prompt_bytes is not None and out) else self._encode_bin_tokens(prompt)
+                            cancel._strata_prompt_bytes = prompt_bytes
                 while True:
                     if slot is None:
                         # a free slot (they free themselves at BDONE, which needs no control lines): the one that holds
@@ -2402,8 +2526,6 @@ class StrataEngine:
                         sq[slot].get_nowait()
                     pf = self.pen_from_key(orig_len, len(prompt))
                     sr = " slot_read=1" if self.slot_read else ""    # (the engine may answer without a token: adm_from)
-                    head = (f"BGENI {slot} {left}{leg_keys()}{pf} {embeddings}" if embeddings
-                            else f"BGEN {slot} {left}{leg_keys()}{pf}{sr}")
                     live = {"slot": slot, "request_id": getattr(cancel, "_strata_request_id", None),
                             "state": "reading", "prompt_tokens": len(prompt), "prompt_read": 0, "generated": 0,
                             "started": began, "first_token": None}
@@ -2414,7 +2536,8 @@ class StrataEngine:
                     self._last_done = None                  # (#879: this admission's DONE decides below)
                     if self._co_n() > 1 and not embeddings:
                         self._coalesce(cancel, prompt)
-                    self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
+                    self._send_gen("BGEN", left, f"{leg_keys()}{pf}" if embeddings else f"{leg_keys()}{pf}{sr}",
+                                   prompt, embeddings=embeddings, slot=slot, payload_bytes=prompt_bytes)
                     if deadline is not None:
                         cancel._strata_queue_deadline = None
                     started = getattr(cancel, "_strata_queue_started", None)
@@ -2573,6 +2696,9 @@ class StrataEngine:
                             if reused0 is None:
                                 reused0 = (self.last or {}).get("reused")
                             prompt, left = list(ids) + out, int(max_new) - len(out)
+                            if bin_ok:
+                                prompt_bytes = self._encode_bin_tokens(prompt)
+                                cancel._strata_prompt_bytes = prompt_bytes
                             solo_again += 1
                             btrace("back to the solo path")
                             break
@@ -2695,10 +2821,15 @@ class StrataEngine:
             return 0
         if len(h) < len(prompt) and prompt[:len(h)] == h:
             return len(h)
-        if self.TURN_ID not in h:
+        turn_id = self.TURN_ID
+        last = -1
+        for idx in range(len(h) - 1, -1, -1):
+            if h[idx] == turn_id:
+                last = idx
+                break
+        if last < 0:
             return 0
         lo = self._slot_agree(b, prompt, agreed)
-        last = len(h) - 1 - h[::-1].index(self.TURN_ID)
         if 0 < last < len(prompt) and last <= lo:
             return last
         # a branch: the same history with the last question replaced agrees with the held stream only up to an
@@ -2708,10 +2839,14 @@ class StrataEngine:
         i = min(lo, len(prompt) - 1, last - 1)
         if i < self.BRANCH_BOUNDARY_MIN:
             return 0
-        window = h[self.BRANCH_BOUNDARY_MIN:i + 1]
-        if self.TURN_ID not in window:
+        found_branch = -1
+        for idx in range(i, self.BRANCH_BOUNDARY_MIN - 1, -1):
+            if h[idx] == turn_id:
+                found_branch = idx
+                break
+        if found_branch < 0:
             return 0
-        i -= window[::-1].index(self.TURN_ID)
+        i = found_branch
         # a boundary every other held conversation shares as well (the system prompt and tools of one client) says
         # nothing about whose it is: the old order (an empty slot, then the least recent one) keeps all chats
         if not any(self._slot_agree(c, prompt, agreed) < i for c in range(self.batch) if c != b and self.slot_held[c]):
@@ -2790,7 +2925,7 @@ class StrataEngine:
     def _generate_solo(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.progress, self.progress_ms, self.reused = None, 0, 0
         self.prefill_tok_s_mean = None
-        lines_q, stop_line = self.lines, "STOP\n"
+        lines_q, wlock, stop_line = self.lines, getattr(self, "wlock", None), "STOP\n"
         proc0 = self.proc                # the engine this request runs on (#5573: its STOP goes to it, never to a successor)
         # logprobs: the engine writes "LP <logprob> [id:logprob ...]" right after each "T <id>" (the same
         # flush), read here before the token is yielded, so whoever takes the token finds its line in
@@ -2801,21 +2936,12 @@ class StrataEngine:
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
         hy4 = getattr(self, 'hy4_engine', False)
         keys = self.sampling_keys(sampling or {}, hy4=hy4) + ("" if hy4 else self.turn_key(ids))
-        head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
         if prefill_only:                                 # split serving (serve/split.py): read the prompt, make no token
             if embeddings or int(max_new) != 0:
                 raise ValueError("prefill_only is a text prompt and max_new 0")
-            head = "GEN 0 prefill=1"
-        line = f"{head} {','.join(str(int(t)) for t in ids)}\n"   # (a bad id stays the request's own ValueError)
-        wlock = getattr(self, "wlock", None)
-        try:
-            with (wlock if wlock is not None else contextlib.nullcontext()):
-                self.proc.stdin.write(line)
-                self.proc.stdin.flush()
-        except (OSError, ValueError, AttributeError, EngineDied):   # the pipe is gone: the engine died (not the client)
-            if getattr(self, "closing", False):         # #6055: or close() closed it (a write then raises ValueError)
-                raise EngineClosing("this instance is draining; retry against the next instance") from None
-            raise self._engine_died(proc0) from None
+            self._send_gen("GEN", 0, " prefill=1", ids, proc0=proc0, via_send=False)
+        else:
+            self._send_gen("GEN", int(max_new), keys, ids, embeddings=embeddings, proc0=proc0, via_send=False)   # (a bad id stays the request's own ValueError)
         done = False
         # #481: how long the engine may stay silent from here.  Until the first line: the request's first prompt
         # chunk at the slowest prompt reading on top of silence_s; a PP line resets it to its own chunk's time.
@@ -3326,6 +3452,9 @@ class Vision:
         self.cpu_only = not cfg.get("gpu")              # a CPU reader by choice: an on-demand start asks the expert cache for nothing
         self.cpu_note = None                            # why, in words for the person (strata_control/reader_room.py), when the card had no room
         self.reader = None                              # "own" (PolyStrata's) or "mtmd" (llama.cpp's) from the READY line; None for an older reader
+        self.caps: set[str] = set()
+        self.supports_shm = False
+        self._in_shm: VisionShmIn | None = None
         self.proc = None
         self.stopped = True
         self.lock = threading.Lock()
@@ -3387,6 +3516,9 @@ class Vision:
         the files of the new one and has to be started again."""
         if not self.dir.is_dir():
             self.dir.mkdir(parents=True, exist_ok=True)
+            for obj, _ in list(self.cache.values()):
+                if isinstance(obj, VisionShmEntry):
+                    obj.mark_evicted()
             self.cache.clear()
             return True
         return False
@@ -3498,6 +3630,8 @@ class Vision:
         # Since 0.2.16 strata-vision has no other reader to fall back on: a GPU reader that does not start is replaced by the CPU reader (_start).
         words = line.split()
         self.reader = words[2] if len(words) > 2 else None
+        self.caps = set(words[3:])
+        self.supports_shm = ("shm=1" in self.caps) and shm_enabled() and shm_available()
 
     #: how long a reader that has already ended may still hold its output pipe open (a debugger attached to it, a child it started) before the start is
     #: judged: the pipe's end does not come, the process's end is what counts.
@@ -3651,9 +3785,115 @@ class Vision:
         return data
 
     @staticmethod
+    def _jpeg_exif_rotated(data: bytes) -> bool | None:
+        """Pure-Python JPEG APP1 Exif orientation check. Returns None on unknown/malformed headers (falls back to Pillow)."""
+        n = len(data)
+        if n < 4 or data[:2] != b"\xff\xd8":
+            return None
+        pos = 2
+        while pos < n:
+            while pos < n and data[pos] == 0xFF:
+                pos += 1
+            if pos >= n:
+                return None
+            marker = data[pos]
+            pos += 1
+            if marker == 0x00:
+                return None
+            if marker == 0xD9 or marker == 0xDA:  # EOI or SOS
+                return False
+            if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+                continue
+            if pos + 2 > n:
+                return None
+            seg_len = (data[pos] << 8) | data[pos + 1]
+            if seg_len < 2 or pos + seg_len > n:
+                return None
+            if marker == 0xE1 and seg_len >= 8 and data[pos + 2:pos + 8] == b"Exif\x00\x00":
+                tiff = pos + 8
+                tiff_end = pos + seg_len
+                if tiff + 8 > tiff_end:
+                    return None
+                endian_bytes = data[tiff:tiff + 2]
+                if endian_bytes == b"II":
+                    end = "<"
+                elif endian_bytes == b"MM":
+                    end = ">"
+                else:
+                    return None
+                magic, ifd0_off = struct.unpack_from(end + "HI", data, tiff + 2)
+                if magic != 42:
+                    return None
+                ifd0 = tiff + ifd0_off
+                if ifd0 + 2 > tiff_end:
+                    return None
+                n_entries = struct.unpack_from(end + "H", data, ifd0)[0]
+                entry_pos = ifd0 + 2
+                if entry_pos + n_entries * 12 > tiff_end:
+                    return None
+                for i in range(n_entries):
+                    tag, typ, count, _ = struct.unpack_from(end + "HHII", data, entry_pos + i * 12)
+                    if tag == 0x0112:
+                        if typ != 3 or count < 1:
+                            return None
+                        orient = struct.unpack_from(end + "H", data, entry_pos + i * 12 + 8)[0]
+                        return orient not in (0, 1)
+                return False
+            pos += seg_len
+        return False
+
+    @staticmethod
+    def _image_size_fast(data: bytes) -> tuple[int, int] | None:
+        """Pure-Python header dimension parser for PNG, GIF, BMP, and JPEG; returns None to fall back to Pillow."""
+        n = len(data)
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and n >= 24 and data[12:16] == b"IHDR":
+            w, h = struct.unpack_from(">II", data, 16)
+            return (w, h) if w > 0 and h > 0 else None
+        if data[:6] in (b"GIF87a", b"GIF89a") and n >= 10:
+            w, h = struct.unpack_from("<HH", data, 6)
+            return (w, h) if w > 0 and h > 0 else None
+        if data[:2] == b"BM" and n >= 26:
+            dib = struct.unpack_from("<I", data, 14)[0]
+            if dib == 12:
+                w, h = struct.unpack_from("<HH", data, 18)
+                return (w, h) if w > 0 and h > 0 else None
+            if dib >= 40:
+                w, h = struct.unpack_from("<ii", data, 18)
+                return (w, abs(h)) if w > 0 and h != 0 else None
+            return None
+        if n >= 4 and data[:2] == b"\xff\xd8":
+            pos = 2
+            while pos < n:
+                while pos < n and data[pos] == 0xFF:
+                    pos += 1
+                if pos >= n:
+                    return None
+                marker = data[pos]
+                pos += 1
+                if marker == 0x00 or marker == 0xD9 or marker == 0xDA:
+                    return None
+                if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+                    continue
+                if pos + 2 > n:
+                    return None
+                seg_len = (data[pos] << 8) | data[pos + 1]
+                if seg_len < 2 or pos + seg_len > n:
+                    return None
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                    if seg_len < 7:
+                        return None
+                    h, w = struct.unpack_from(">HH", data, pos + 3)
+                    return (w, h) if w > 0 and h > 0 else None
+                pos += seg_len
+        return None
+
+    @staticmethod
     def _exif_rotated(data: bytes) -> bool:
         """A JPEG whose EXIF Orientation says it is stored turned (phones do this for portrait photos): the decoder
         (stb_image) ignores the tag.  False without Pillow, or when the tag is missing, 1 or unreadable (#1229)."""
+        fast = Vision._jpeg_exif_rotated(data)
+        if fast is not None:
+            return fast
         try:
             import io
             from PIL import Image
@@ -3694,6 +3934,9 @@ class Vision:
         Pillow cannot read: the image then goes through as it was, and the encoder's max_tokens still caps it."""
         if not box:
             return False
+        sz = Vision._image_size_fast(data)
+        if sz is not None:
+            return Vision.fit(sz, box) is not None
         try:
             import io
             from PIL import Image
@@ -3736,7 +3979,7 @@ class Vision:
         if smaller is not None:
             im = im.resize(smaller, Image.LANCZOS)
         out = io.BytesIO()
-        im.save(out, format="PNG")
+        im.save(out, format="PNG", compress_level=1)
         return out.getvalue()
 
     def encode_all(self, sources: list, cancel=None) -> list[tuple[Path, int]]:
@@ -3750,9 +3993,9 @@ class Vision:
             out.append(self.encode(src, keep=[p for p, _ in out]))
         return out
 
-    def encode(self, source: str | bytes, keep=()) -> tuple[Path, int]:
-        """-> (embeddings file, number of image tokens).  `source`: what load() reads, or the image's bytes.
-        `keep`: files the caller still needs (never evicted by this call)."""
+    def encode(self, source: str | bytes, keep=()) -> tuple[Path | VisionShmEntry, int]:
+        """-> (embeddings file or VisionShmEntry, number of image tokens).  `source`: what load() reads, or the
+        image's bytes.  `keep`: objects/files the caller still needs (never evicted by this call)."""
         raw = source if isinstance(source, bytes) else self.load(source)
         box = getattr(self, "max_size", None)
         data = self.normalize(raw, box) if box else self.normalize(raw)
@@ -3766,29 +4009,81 @@ class Vision:
                 return self.cache[key]
             if self.proc is None or self.proc.stdin is None:           # an elastic encoder not started yet, or one that was unloaded
                 raise ValueError("the picture reader is not running")
-            img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
-            img.write_bytes(data)
-            try:
-                self.proc.stdin.write(f"ENC {img.name} {out.name}\n")      # relative to the encoder's cwd (#480)
+            if getattr(self, "supports_shm", False) and shm_enabled() and shm_available():
+                in_shm = getattr(self, "_in_shm", None)
+                if in_shm is None or in_shm.capacity < len(data):
+                    if in_shm is not None:
+                        in_shm.close()
+                        self._in_shm = None
+                    cap = max(len(data), 1 << 20)
+                    cap = (cap + 65535) & ~65535
+                    in_name = next_shm_name("sv_in")
+                    self.proc.stdin.write(f"INSHM {in_name} {cap}\n")
+                    self.proc.stdin.flush()
+                    try:
+                        in_line = self._readline(VISION_ENCODE_S, "the image could not be staged").strip()
+                    except RuntimeError as e:
+                        self.stopped = True
+                        raise ValueError(str(e)) from None
+                    if not in_line.startswith("OK"):
+                        raise ValueError("the image could not be staged: " + (in_line[4:] if in_line.startswith("ERR") else
+                                                                              "the vision encoder stopped"))
+                    in_shm = VisionShmIn(in_name, cap)
+                    self._in_shm = in_shm
+                in_shm.write(data)
+                out_name = next_shm_name("sv")
+                self.proc.stdin.write(f"ENCS shm:{in_shm.name}:{len(data)} shm:{out_name}\n")
                 self.proc.stdin.flush()
                 try:
                     line = self._readline(VISION_ENCODE_S, "the image could not be read").strip()
-                except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
-                    self.stopped = True                   # alive() is False, so the next request starts it again
+                except RuntimeError as e:
+                    self.stopped = True
                     raise ValueError(str(e)) from None
-            finally:                                                   # #352: also when the encoder's pipe is gone
-                img.unlink(missing_ok=True)
-            if not line.startswith("OK"):
-                raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
-                                                                     "the vision encoder stopped"))
-            self.cache[key] = (out, int(line.split()[1]))
-            self.warn_if_over_limit(self.cache[key][1])
-            held = {str(p) for p in keep} | {str(out)}
+                if not line.startswith("OK"):
+                    raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
+                                                                        "the vision encoder stopped"))
+                parts = line.split()
+                tokens = int(parts[1])
+                nbytes = int(parts[5])
+                entry = VisionShmEntry(out_name, nbytes, key[:16], tokens)
+                try:
+                    self.proc.stdin.write(f"REL {out_name}\n")
+                    self.proc.stdin.flush()
+                except (OSError, ValueError):
+                    pass
+                out_obj: Path | VisionShmEntry = entry
+            else:
+                img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
+                img.write_bytes(data)
+                try:
+                    self.proc.stdin.write(f"ENC {img.name} {out.name}\n")      # relative to the encoder's cwd (#480)
+                    self.proc.stdin.flush()
+                    try:
+                        line = self._readline(VISION_ENCODE_S, "the image could not be read").strip()
+                    except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
+                        self.stopped = True                   # alive() is False, so the next request starts it again
+                        raise ValueError(str(e)) from None
+                finally:                                                   # #352: also when the encoder's pipe is gone
+                    img.unlink(missing_ok=True)
+                if not line.startswith("OK"):
+                    raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
+                                                                        "the vision encoder stopped"))
+                tokens = int(line.split()[1])
+                out_obj = out
+            self.cache[key] = (out_obj, tokens)
+            self.warn_if_over_limit(tokens)
+            held_ids = {id(p) for p in keep} | {id(out_obj)}
+            held_strs = {str(p) for p in keep} | {str(out_obj)}
             for old in list(self.cache):                               # oldest first, but never one still in use
                 if len(self.cache) <= 64:
                     break
-                if str(self.cache[old][0]) not in held:
-                    self.cache.pop(old)[0].unlink(missing_ok=True)
+                cand = self.cache[old][0]
+                if id(cand) not in held_ids and str(cand) not in held_strs:
+                    evicted_obj = self.cache.pop(old)[0]
+                    if isinstance(evicted_obj, VisionShmEntry):
+                        evicted_obj.mark_evicted()
+                    else:
+                        evicted_obj.unlink(missing_ok=True)
             return self.cache[key]
 
     def warn_if_over_limit(self, tokens: int) -> None:
@@ -3801,6 +4096,10 @@ class Vision:
                   "tokens' from the reader's log with the report", flush=True)
 
     def close(self):
+        in_shm = getattr(self, "_in_shm", None)
+        self._in_shm = None
+        if in_shm is not None:
+            in_shm.close()
         proc, self.proc = self.proc, None
         if proc is None:
             self.stopped = True
@@ -3824,7 +4123,24 @@ class Vision:
         """#914: close() for good: the server ends, so the encoder's directory (one ~10 MB .sve per image, on a tmpfs
         /tmp that is RAM) goes with it instead of piling up with every start.  unload() keeps it for the restart."""
         self.close()
+        for obj, _ in list(getattr(self, "cache", {}).values()):
+            if isinstance(obj, VisionShmEntry):
+                obj.mark_evicted()
+        if hasattr(self, "cache"):
+            self.cache.clear()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def __del__(self):
+        try:
+            in_shm = getattr(self, "_in_shm", None)
+            self._in_shm = None
+            if in_shm is not None:
+                in_shm.close()
+            for obj, _ in list(getattr(self, "cache", {}).values()):
+                if isinstance(obj, VisionShmEntry):
+                    obj.mark_evicted()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
@@ -4608,6 +4924,10 @@ class Service:
         self.switch_on_request = False
         self.counter = None                               # counter_for(): ((config, mtime), its counting Service)
         self.family = None                              # the model family: set_family() below (None: the Qwen form)
+        self._prompt_cache_lock = threading.Lock()
+        self._exact_prompt_cache: collections.OrderedDict = collections.OrderedDict()
+        self._render_inc_cache: collections.OrderedDict = collections.OrderedDict()
+        self._tpl_const_cache: dict = {}
         self._read_tokenizer(tokenizer)
 
     def _read_tokenizer(self, tokenizer) -> None:
@@ -6178,6 +6498,150 @@ class Service:
                 "ram": {"used_gib": scaled(hw.get("ram_used"), 2 ** 30, 1),
                         "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None}}
 
+    def _tpl_cache_put(self, cache: collections.OrderedDict, key, value, limit: int = 8) -> None:
+        with self._prompt_cache_lock:
+            cache[key] = value
+            cache.move_to_end(key)
+            while len(cache) > limit:
+                cache.popitem(last=False)
+
+    def _inkling_effort_banner(self, ink_kw: dict) -> str:
+        ckey = ("inkling_banner", tuple(sorted(ink_kw.items())))
+        banner = self._tpl_const_cache.get(ckey)
+        if banner is None:
+            probe = self.template.render([{"role": "user", "content": ""}], tools=None, **ink_kw)
+            tail = "<|message_user|><|content_text|><|end_message|>"
+            banner = probe[:-len(tail)] if probe.endswith(tail) else ""
+            self._tpl_const_cache[ckey] = banner
+        return banner
+
+    def _qwen_const_parts(self, kw_no_agp: dict) -> tuple[str, str]:
+        ckey = ("qwen_const", _freeze_val(sorted(kw_no_agp.items())))
+        got = self._tpl_const_cache.get(ckey)
+        if got is None:
+            sentinel = [{"role": "user", "content": "__STRATA_SENTINEL__"}]
+            s_no = self.template.render(sentinel, tools=None, add_generation_prompt=False, **kw_no_agp)
+            s_yes = self.template.render(sentinel, tools=None, add_generation_prompt=True, **kw_no_agp)
+            gen_suffix = s_yes[len(s_no):] if s_yes.startswith(s_no) else ""
+            got = (s_no, gen_suffix)
+            self._tpl_const_cache[ckey] = got
+        return got
+
+    def _render_inkling_cached(self, messages, tools, kwargs, off: bool) -> str:
+        filtered = _filter_empty_turns(messages)
+        ink_kw = inkling_template_kwargs(kwargs, default=self.inkling_default_effort())
+        tools_key = _freeze_val(tools) if tools else ()
+        eff_key = (tools_key, _freeze_val(sorted(ink_kw.items())))
+        n_msg = len(filtered)
+        hit = None
+        if self._render_inc_cache is not None:
+            with self._prompt_cache_lock:
+                for (k_len, c_key), (frozen_prefix, prefix_raw) in reversed(list(self._render_inc_cache.items())):
+                    if c_key == eff_key and 1 <= k_len < n_msg:
+                        if _freeze_val(filtered[:k_len]) == frozen_prefix:
+                            hit = (k_len, prefix_raw)
+                            break
+        raw = None
+        if hit is not None:
+            k_len, prefix_raw = hit
+            if any(m.get("role") != "system" for m in filtered[:k_len]) and filtered[k_len].get("role") != "system":
+                suffix = list(filtered[k_len:])
+                can_inc = True
+                for idx, m in enumerate(suffix):
+                    if isinstance(m, dict) and m.get("role") == "tool" and not m.get("name") and m.get("tool_call_id"):
+                        tcid = m["tool_call_id"]
+                        p_hits = [
+                            tc["function"]["name"]
+                            for prev in filtered[:k_len]
+                            if isinstance(prev, dict) and prev.get("role") == "assistant" and prev.get("tool_calls")
+                            for tc in prev["tool_calls"]
+                            if isinstance(tc, dict) and tc.get("id") == tcid and isinstance(tc.get("function"), dict)
+                            and tc["function"].get("name")
+                        ]
+                        s_hits = [
+                            tc["function"]["name"]
+                            for prev in suffix
+                            if isinstance(prev, dict) and prev.get("role") == "assistant" and prev.get("tool_calls")
+                            for tc in prev["tool_calls"]
+                            if isinstance(tc, dict) and tc.get("id") == tcid and isinstance(tc.get("function"), dict)
+                            and tc["function"].get("name")
+                        ]
+                        if len(p_hits) == 1 and not s_hits:
+                            suffix[idx] = {**m, "name": p_hits[0]}
+                        elif p_hits:
+                            can_inc = False
+                            break
+                if can_inc:
+                    banner = self._inkling_effort_banner(ink_kw)
+                    if banner:
+                        s_raw = self.template.render(suffix, tools=None, **ink_kw)
+                        if s_raw.startswith(banner):
+                            raw = prefix_raw + s_raw[len(banner):]
+        if raw is None:
+            raw = self.template.render(filtered, tools=tools, **ink_kw)
+        if self._render_inc_cache is not None and any(m.get("role") != "system" for m in filtered):
+            self._tpl_cache_put(self._render_inc_cache, (n_msg, eff_key), (_freeze_val(filtered), raw))
+        return raw + INK_TEXT_OPEN if off else raw
+
+    def _render_qwen_cached(self, messages, tools, kw: dict, agp: bool) -> str:
+        filtered = _filter_empty_turns(messages)
+        kw_no_agp = {k: v for k, v in kw.items() if k != "add_generation_prompt"}
+        tools_key = _freeze_val(tools) if tools else ()
+        preserve = bool(kw_no_agp.get("preserve_thinking"))
+        # Only cache immutable prefix when preserve_thinking is explicitly present or not using template default True
+        # (both qwen36 and serve/chat_template.jinja keep preserve=True when preserve_thinking=True, and
+        # boundary K = last_query_index + 1 ending on a non-tool_response user message works for both!).
+        cache_key = ("qwen", tools_key, _freeze_val(sorted(kw_no_agp.items())))
+        n_msg = len(filtered)
+        num_sys = 0
+        while num_sys < n_msg and isinstance(filtered[num_sys], dict) and filtered[num_sys].get("role") in ("system", "developer"):
+            num_sys += 1
+        sentinel_prefix, gen_suffix = self._qwen_const_parts(kw_no_agp)
+        hit = None
+        if self._render_inc_cache is not None and sentinel_prefix and not any(
+            isinstance(m, dict) and m.get("role") in ("system", "developer") for m in filtered[num_sys:]
+        ):
+            with self._prompt_cache_lock:
+                for (k_len, c_key), (frozen_prefix, prefix_no_agp) in reversed(list(self._render_inc_cache.items())):
+                    if c_key == cache_key and num_sys < k_len < n_msg:
+                        if _freeze_val(filtered[:k_len]) == frozen_prefix:
+                            hit = (k_len, prefix_no_agp)
+                            break
+        prompt = None
+        if hit is not None:
+            k_len, prefix_no_agp = hit
+            last_m = filtered[k_len - 1]
+            if isinstance(last_m, dict) and last_m.get("role") != "tool" and not any(
+                isinstance(m, dict) and m.get("role") in ("system", "developer") for m in filtered[k_len:]
+            ):
+                if preserve or (last_m.get("role") == "user" and not (
+                    (t := _text_of(last_m.get("content")).strip()).startswith("<tool_response>") and t.endswith("</tool_response>")
+                )):
+                    sentinel_user = {"role": "user", "content": "__STRATA_SENTINEL__"}
+                    s_full = self.template.render([sentinel_user] + filtered[k_len:], tools=None, add_generation_prompt=agp, **kw_no_agp)
+                    if s_full.startswith(sentinel_prefix):
+                        prompt = prefix_no_agp + s_full[len(sentinel_prefix):]
+        if prompt is None:
+            prompt = self.template.render(filtered, tools=tools, add_generation_prompt=agp, **kw_no_agp)
+        # Store immutable prefix boundary
+        if self._render_inc_cache is not None and n_msg > num_sys and not any(
+            isinstance(m, dict) and m.get("role") in ("system", "developer") for m in filtered[num_sys:]
+        ):
+            last_m = filtered[-1]
+            is_imm = (
+                isinstance(last_m, dict)
+                and last_m.get("role") != "tool"
+                and (preserve or (last_m.get("role") == "user" and not (
+                    (t := _text_of(last_m.get("content")).strip()).startswith("<tool_response>") and t.endswith("</tool_response>")
+                )))
+            )
+            if is_imm:
+                if not agp:
+                    self._tpl_cache_put(self._render_inc_cache, (n_msg, cache_key), (_freeze_val(filtered), prompt))
+                elif gen_suffix and prompt.endswith(gen_suffix):
+                    self._tpl_cache_put(self._render_inc_cache, (n_msg, cache_key), (_freeze_val(filtered), prompt[:-len(gen_suffix)]))
+        return prompt
+
     def render_prompt(self, messages, tools, kwargs) -> str:
         """The template rendered.  #458: with `effort_end`, a request with a non-default effort (low, medium or no
         thinking) is rendered as a default one up to the answer - the same prompt start, so the conversation cache
@@ -6196,12 +6660,21 @@ class Service:
         if self.openai_tools and tools:   # their templates read a tool as OpenAI sends it (_read_tokenizer())
             tools = [{"type": "function", "function": t} for t in tools]
         if self.call_format == "inkling":
+            if getattr(self.template, "_has_emit_effort", False):
+                return self._render_inkling_cached(messages, tools, kwargs, off)
             prompt = self.template.render(messages, tools=tools,
                                           **inkling_template_kwargs(kwargs, default=self.inkling_default_effort()))
             # at effort 0 the model still opens a thinking block now and then: a reply that must not think starts
             # in its text block (the parser is told: _read_tokenizer()'s text_open_ids)
             return prompt + INK_TEXT_OPEN if off else prompt
+        qwen_inc_ok = (
+            self.call_format == "function"
+            and getattr(self.template, "_has_last_query", False)
+            and (not getattr(self.template, "_has_add_vision_id", False) or not kwargs.get("add_vision_id"))
+        )
         if not self.effort_end or (not off and effort in (None, "", "xhigh", "high")):
+            if qwen_inc_ok:
+                return self._render_qwen_cached(messages, tools, kwargs, bool(kwargs.get("add_generation_prompt", True)))
             prompt = self.template.render(messages, tools=tools, **kwargs)
             if self.call_format == "gemma":
                 return gemma_model_turn(prompt, not off)
@@ -6209,6 +6682,12 @@ class Service:
             # the empty thinking block the template itself writes into the history
             return prompt + "</think>" if off and prompt.endswith("<think>") else prompt
         base = {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
+        if getattr(self.template, "_effort_only_at_agp", False):
+            history = self._render_qwen_cached(messages, tools, base, False) if qwen_inc_ok else \
+                self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
+            _, gen_suffix = self._qwen_const_parts({k: v for k, v in kwargs.items() if k != "add_generation_prompt"})
+            tail = "" if off else EFFORT_TURN.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
+            return history + tail + gen_suffix
         history = self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
         full = self.template.render(messages, tools=tools, add_generation_prompt=True, **kwargs)
         mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
@@ -6223,15 +6702,28 @@ class Service:
         A control token's text (<|im_start|>, <|im_end|>, <|endoftext|>, ...) inside a message is text as well: only
         the control tokens the template writes are control tokens.  `store=False` (a token count) reuses the kept
         prompts without adding or replacing one."""
+        exact_key = (_freeze_val(messages), _freeze_val(tools), _freeze_val(kwargs),
+                     bool(self.effort_end), bool(self.preserve_thinking))
+        with self._prompt_cache_lock:
+            hit = self._exact_prompt_cache.get(exact_key)
+            if hit is not None:
+                self._exact_prompt_cache.move_to_end(exact_key)
+                if self.prompts is not None:
+                    self.prompts.last_reused = hit[1]
+                return list(hit[0])
         marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
         prompt = self.render_prompt(marked, marked_tools, kwargs)
         plain = ()
         if changed:
             prompt, plain = unmark_think_literals(prompt, self.literals)
         if self.prompts is not None:            # #567: only what follows the last special shared with a recent prompt
-            return self.prompts.encode(prompt, plain, store)
-        return self.tok.encode(prompt, parse_special=True, plain=plain) if plain else \
-            self.tok.encode(prompt, parse_special=True)
+            ids = self.prompts.encode(prompt, plain, store)
+        else:
+            ids = self.tok.encode(prompt, parse_special=True, plain=plain) if plain else \
+                self.tok.encode(prompt, parse_special=True)
+        if store:
+            self._tpl_cache_put(self._exact_prompt_cache, exact_key, (list(ids), len(prompt)))
+        return ids
 
     @contextlib.contextmanager
     def _turn(self, cancel=None):
@@ -6331,6 +6823,10 @@ class Service:
         return ids[:keep_start] + (ids[-keep_end:] if keep_end else [])
 
     def forget_prompt(self, ids):
+        with self._prompt_cache_lock:
+            stale = [k for k, v in self._exact_prompt_cache.items() if v[0] == ids]
+            for k in stale:
+                del self._exact_prompt_cache[k]
         if self.prompts is not None:
             self.prompts.forget(ids)
 
@@ -6502,17 +6998,29 @@ class Service:
                   f"of the context ({ctx}); \"fit_max_tokens\": false answers 400 instead", flush=True)
             max_new = max(1, room)          # a shorter completion beats a 400 (the default)
         if images:
-            # The request's images in one file for GENI (~10 MB a picture), written once nothing above refuses the
-            # request: one refused after it (the engine starting, no room) left it in the vision directory for good,
-            # one more for every retry of a 503.  run() deletes it; drop_embeddings() if run() never starts.
-            combined = combined_embeddings_path(self.vision.dir, sum(Path(p).stat().st_size for p, _ in encoded))
-            self.embeddings.path = combined             # first, so a half-written one is found as well
-            self.embeddings.pad = pad                   # strata-poly finds the images' rows by their token
-            # #2228: each picture's key is its normalized bytes' hash (the encoder's file name), so the engine's
-            # conversation cache matches a picture by what it is, not by its embedding floats: a picture encoded again
-            # (an encoder restart, the cache's eviction) with other bits still matches its checkpoints
-            self.embeddings.keys = [Path(p).stem[:16] for p, _ in encoded]
-            write_temporary(combined, [p for p, _ in encoded])
+            engine_shm = bool((getattr(self.engine, "info", None) or {}).get("vision_shm")) and shm_enabled()
+            all_shm = all(isinstance(p, VisionShmEntry) for p, _ in encoded)
+            if engine_shm and all_shm:
+                shm_ref = VisionShmRef([p for p, _ in encoded])
+                self.embeddings.path = shm_ref
+                self.embeddings.pad = pad
+                self.embeddings.keys = [p.key16 for p, _ in encoded]
+            else:
+                # The request's images in one file for GENI (~10 MB a picture), written once nothing above refuses the
+                # request: one refused after it (the engine starting, no room) left it in the vision directory for good,
+                # one more for every retry of a 503.  run() deletes it; drop_embeddings() if run() never starts.
+                total_bytes = sum(p.nbytes if isinstance(p, VisionShmEntry) else Path(p).stat().st_size for p, _ in encoded)
+                combined = combined_embeddings_path(self.vision.dir, total_bytes)
+                self.embeddings.path = combined             # first, so a half-written one is found as well
+                self.embeddings.pad = pad                   # strata-poly finds the images' rows by their token
+                # #2228: each picture's key is its normalized bytes' hash (the encoder's file name), so the engine's
+                # conversation cache matches a picture by what it is, not by its embedding floats: a picture encoded again
+                # (an encoder restart, the cache's eviction) with other bits still matches its checkpoints
+                self.embeddings.keys = [p.key16 if isinstance(p, VisionShmEntry) else Path(p).stem[:16] for p, _ in encoded]
+                if any(isinstance(p, VisionShmEntry) for p, _ in encoded):
+                    write_mixed_temporary(combined, [p for p, _ in encoded])
+                else:
+                    write_temporary(combined, [p for p, _ in encoded])
         if req is not None and req.get("strata_prefix") is not None:
             req["strata_prefix"] = self.resolve_prefix(req["strata_prefix"], messages, tools, kwargs, ids, bool(images))
         return ids, kwargs.get("enable_thinking", True) is not False, max_new
@@ -6774,7 +7282,10 @@ class Service:
         then nothing else would.  The handler calls this when a request is done."""
         path, self.embeddings.path = getattr(self.embeddings, "path", None), None
         if path is not None:
-            Path(path).unlink(missing_ok=True)
+            if hasattr(path, "release"):
+                path.release()
+            else:
+                Path(path).unlink(missing_ok=True)
         self.embeddings.hy4 = self._drop_hy4_images(getattr(self.embeddings, "hy4", None))
 
     @staticmethod
@@ -7123,8 +7634,15 @@ class Service:
                             # generated; a client's idle timeout then ends the request.  Send the same keep-alive
                             # the engine's heartbeat sends when nothing has gone out for KEEPALIVE_S.
                             last_out = time.perf_counter()
+                            last_note_mono = last_out
+                            last_print_pc = last_out
+                            pending_note_evs = []
                             for t in gen:
                                 if t is None:               # heartbeat while the engine is quiet
+                                    if pending_note_evs or n > 0:
+                                        self._note(n, pending_note_evs, st, rate)
+                                        pending_note_evs.clear()
+                                        last_note_mono = time.perf_counter()
                                     last_print = self._progress(last_print, st=st)
                                     last_out = time.perf_counter()
                                     yield "ping", None
@@ -7158,8 +7676,16 @@ class Service:
                                 piece = detok.push(t)
                                 tail = (tail + piece)[-2:]
                                 evs = cut(parser.feed(piece))
-                                self._note(n, evs, st, rate)
-                                last_print = self._progress(last_print, st=st)
+                                if evs:
+                                    pending_note_evs.extend(evs)
+                                now_pc = time.perf_counter()
+                                if n <= 4 or (n & 15) == 0 or (evs and any(ev.kind in ("tool_start", "tool_call") for ev in evs)) or now_pc - last_note_mono >= 0.02:
+                                    self._note(n, pending_note_evs, st, rate)
+                                    pending_note_evs.clear()
+                                    last_note_mono = now_pc
+                                if now_pc - last_print_pc >= 1.0:
+                                    last_print = self._progress(last_print, st=st)
+                                    last_print_pc = now_pc
                                 for ev in evs:
                                     if self.reasoning_loop_recovery and ev.kind == "reasoning":
                                         reasoning_text += ev.text or ""
@@ -7167,9 +7693,9 @@ class Service:
                                         answered = True
                                     yield "event", ev
                                 if evs:
-                                    last_out = time.perf_counter()
-                                elif time.perf_counter() - last_out >= KEEPALIVE_S:
-                                    last_out = time.perf_counter()
+                                    last_out = now_pc
+                                elif now_pc - last_out >= KEEPALIVE_S:
+                                    last_out = now_pc
                                     yield "ping", None
                                 if stops is not None and stops.hit is not None:
                                     finish = "stop"         # gen.close() below STOPs the engine, as for a stop token
@@ -7217,6 +7743,9 @@ class Service:
                             leaving = True                  # the STOP below is ended, but no error replaces this
                             raise
                         finally:
+                            if pending_note_evs or n > 0:
+                                self._note(n, pending_note_evs, st, rate)
+                                pending_note_evs.clear()
                             try:
                                 gen.close()             # STOP+drain to THIS request's DONE while still holding the
                                 #                         fifo, so a stop-token break can't leave the shared engine
@@ -7522,7 +8051,10 @@ class Service:
                          "disconnect": "disconnected", "timeout": "timeout", "error": "error"}.get(finish, "error")
                 self._terminal_event_locked(request_id, event, finish)
             if emb:
-                Path(emb).unlink(missing_ok=True)
+                if hasattr(emb, "release"):
+                    emb.release()
+                else:
+                    Path(emb).unlink(missing_ok=True)
         if not parser_done:
             for ev in cut(parser.finish(finish)):
                 yield "event", ev
@@ -7987,7 +8519,8 @@ def body_limit() -> int:
 def make_handler(svc: Service):
     class Handler(BaseHTTPRequestHandler):
         timeout = PEER_STALL_S
-        protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         record = None                                       # #332: this request's monitor record, if kept
         watch_done = None                                   # #430 #431: stops this request's disconnect watcher
@@ -7995,6 +8528,10 @@ def make_handler(svc: Service):
         held = None                                         # #38: what the request holds until it ends (its model)
         cancel_event = None                                 # active generation owned by this handler
         body_read = False                                   # whether a handler took this request's body
+        _sse_chunked = False
+        _conn_header_sent = False
+        _is_chunked = False
+        _content_length = 0
         DRAIN_SECONDS = 5                                   # the longest an unread body is read and dropped
 
         def log_message(self, fmt, *args):
@@ -8002,79 +8539,164 @@ def make_handler(svc: Service):
 
         def handle_one_request(self):
             self.answer_started = False
+            self.body_read = False
+            self.record = None
+            self.watch_done = None
+            self.cancel = None
+            self.cancel_event = None
             self.held = contextlib.ExitStack()
-            super().handle_one_request()
-            self._drain_body()
+            self._sse_chunked = False
+            self._conn_header_sent = False
+            self._is_chunked = False
+            self._content_length = 0
+            try:
+                self.connection.settimeout(self.timeout)
+            except OSError:
+                pass
+            try:
+                super().handle_one_request()
+            finally:
+                self._drain_body()
+                try:
+                    self.connection.settimeout(self.timeout)
+                except OSError:
+                    pass
+
+        def send_response_only(self, code, message=None):
+            if getattr(self, "request_version", "") == "HTTP/1.0":
+                orig = self.protocol_version
+                self.protocol_version = "HTTP/1.0"
+                try:
+                    super().send_response_only(code, message)
+                finally:
+                    self.protocol_version = orig
+                return
+            super().send_response_only(code, message)
+
+        def send_header(self, keyword, value):
+            if keyword.lower() == "connection":
+                self._conn_header_sent = True
+            super().send_header(keyword, value)
 
         def send_response(self, code, message=None):
             self.answer_started = True                 # a malformed-request answer can only replace one not yet begun
             super().send_response(code, message)
 
+        def send_error(self, code, message=None, explain=None):
+            self.close_connection = True
+            super().send_error(code, message, explain)
+
         def _chunked(self) -> bool:
             """#893: a body sent as Transfer-Encoding: chunked (a relay or proxy that does not buffer it).  By RFC 9112
             it wins over a Content-Length."""
-            te = self.headers.get("Transfer-Encoding", "") or ""
-            return te.split(",")[-1].strip().lower() == "chunked"
+            return bool(getattr(self, "_is_chunked", False))
+
+        def _validate_framing(self) -> bool:
+            """RFC 9112 §6.1 / §6.3 framing validation via get_all() to prevent HTTP/1.1 keep-alive smuggling."""
+            te_raw = self.headers.get_all("Transfer-Encoding") or []
+            cl_raw = self.headers.get_all("Content-Length") or []
+            if te_raw:
+                tokens = [t.strip().lower() for h in te_raw for t in h.split(",")]
+                if len(te_raw) > 1 or not tokens or any(not p for p in tokens):
+                    self.close_connection = True
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "malformed or duplicate Transfer-Encoding"}})
+                    return False
+                if tokens != ["chunked"]:
+                    code = 501 if any(p != "chunked" for p in tokens) else 400
+                    self.close_connection = True
+                    self._json(code, {"error": {"type": "invalid_request_error", "message": "unsupported Transfer-Encoding"}})
+                    return False
+            cl_val = 0
+            if cl_raw:
+                cl_tokens = [t.strip() for h in cl_raw for t in h.split(",")]
+                if not cl_tokens or any((not t or not t.isascii() or not t.isdigit()) for t in cl_tokens):
+                    self.close_connection = True
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "invalid Content-Length"}})
+                    return False
+                cl_vals = [int(t) for t in cl_tokens]
+                if len(set(cl_vals)) != 1:
+                    self.close_connection = True
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "conflicting Content-Length headers"}})
+                    return False
+                cl_val = cl_vals[0]
+            if te_raw and cl_raw and not self.close_connection:
+                self.close_connection = True
+                self._json(400, {"error": {"type": "invalid_request_error", "message": "conflicting Transfer-Encoding and Content-Length"}})
+                return False
+            self._is_chunked = bool(te_raw)
+            self._content_length = 0 if te_raw else cl_val
+            return True
 
         def _read_chunked(self, limit: int, keep: bool = True, deadline: float | None = None) -> bytes:
             """Decode a chunked body: at most `limit` bytes (BadBody 413 beyond it - the size is checked before a chunk
             is read, so a huge announced chunk is never allocated), BadBody 400 for a malformed one.  keep=False reads
             and drops it (the drain); `deadline` (monotonic) ends the read early."""
             parts, total = [], 0
-            while True:
-                if deadline is not None:
-                    wait = deadline - time.monotonic()
-                    if wait <= 0:
-                        return b"".join(parts)
-                    self.connection.settimeout(wait)
-                line = self.rfile.readline(1025)
-                if not line.endswith(b"\n"):
-                    raise BadBody(400, "malformed chunked request body")
-                try:
-                    size = int(line.split(b";", 1)[0].strip(), 16)
-                except ValueError:
-                    raise BadBody(400, "malformed chunk size in the request body") from None
-                if size < 0:
-                    raise BadBody(400, "malformed chunk size in the request body")
-                if size == 0:
-                    for _ in range(64):                       # the trailers, including the final blank line
-                        trailer = self.rfile.readline(8193)
-                        if trailer == b"\r\n":
+            try:
+                while True:
+                    if deadline is not None:
+                        wait = deadline - time.monotonic()
+                        if wait <= 0:
+                            self.close_connection = True
                             return b"".join(parts)
-                        if not trailer.endswith(b"\r\n"):
-                            raise BadBody(400, "malformed or incomplete chunked request trailers")
-                    raise BadBody(400, "too many chunked request trailers")
-                total += size
-                if total > limit:
-                    self.close_connection = True
-                    raise BadBody(413, f"the request body is larger than {limit >> 20} MiB")
-                left = size
-                while left > 0:
-                    piece = self.rfile.read(min(left, 1 << 20))
-                    if not piece:
-                        raise BadBody(400, "the chunked request body ended early")
-                    left -= len(piece)
-                    if keep:
-                        parts.append(piece)
-                if self.rfile.read(2) != b"\r\n":
-                    raise BadBody(400, "malformed chunked request body")
+                        self.connection.settimeout(wait)
+                    line = self.rfile.readline(1025)
+                    if not line.endswith(b"\n"):
+                        raise BadBody(400, "malformed chunked request body")
+                    try:
+                        size = int(line.split(b";", 1)[0].strip(), 16)
+                    except ValueError:
+                        raise BadBody(400, "malformed chunk size in the request body") from None
+                    if size < 0:
+                        raise BadBody(400, "malformed chunk size in the request body")
+                    if size == 0:
+                        for _ in range(64):                       # the trailers, including the final blank line
+                            trailer = self.rfile.readline(8193)
+                            if trailer == b"\r\n":
+                                return b"".join(parts)
+                            if not trailer.endswith(b"\r\n"):
+                                raise BadBody(400, "malformed or incomplete chunked request trailers")
+                        raise BadBody(400, "too many chunked request trailers")
+                    total += size
+                    if total > limit:
+                        self.close_connection = True
+                        raise BadBody(413, f"the request body is larger than {limit >> 20} MiB")
+                    left = size
+                    while left > 0:
+                        piece = self.rfile.read(min(left, 1 << 20))
+                        if not piece:
+                            raise BadBody(400, "the chunked request body ended early")
+                        left -= len(piece)
+                        if keep:
+                            parts.append(piece)
+                    if self.rfile.read(2) != b"\r\n":
+                        raise BadBody(400, "malformed chunked request body")
+            except (BadBody, OSError):
+                self.close_connection = True
+                raise
 
         def _body(self) -> bytes:
             self.body_read = True
             limit = body_limit()
             if self._chunked():
-                return self._read_chunked(limit)
-            try:
-                length = int(self.headers.get("Content-Length", 0))
-            except ValueError:
-                raise BadBody(400, "invalid Content-Length") from None
+                try:
+                    return self._read_chunked(limit)
+                except (BadBody, OSError):
+                    self.close_connection = True
+                    raise
+            length = int(getattr(self, "_content_length", 0))
             if length < 0:
+                self.close_connection = True
                 raise BadBody(400, "invalid Content-Length")
             if length > limit:
                 self.close_connection = True               # the body is not read: the connection ends with the answer
                 raise BadBody(413, f"the request body is larger than {limit >> 20} MiB "
                                    "(STRATA_MAX_BODY_MIB raises the limit)")
-            return self.rfile.read(length)
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                self.close_connection = True
+                raise BadBody(400, "the request body ended early")
+            return raw
 
         def _drain_body(self):
             """An answer sent before the body was read (a 401, a 403, /load, a method with no handler) must not close
@@ -8086,17 +8708,18 @@ def make_handler(svc: Service):
             headers = getattr(self, "headers", None)
             if self.body_read or headers is None:
                 return
+            limit = body_limit()
             if self._chunked():
                 try:
-                    self._read_chunked(body_limit(), keep=False, deadline=time.monotonic() + self.DRAIN_SECONDS)
+                    self._read_chunked(limit, keep=False, deadline=time.monotonic() + self.DRAIN_SECONDS)
                 except (BadBody, OSError):
                     self.close_connection = True
                 return
-            try:
-                left = int(headers.get("Content-Length", 0))
-            except ValueError:
-                return
+            left = int(getattr(self, "_content_length", 0))
             if left <= 0:
+                return
+            if left > limit:
+                self.close_connection = True
                 return
             deadline = time.monotonic() + self.DRAIN_SECONDS
             try:
@@ -8107,7 +8730,9 @@ def make_handler(svc: Service):
                         break
                     left -= len(piece)
             except OSError:
-                pass
+                self.close_connection = True
+            if left > 0:
+                self.close_connection = True
 
         def parse_request(self):
             """Without an API key, every request (any method) first passes the Host check: DNS rebinding protection
@@ -8115,9 +8740,22 @@ def make_handler(svc: Service):
             proxies that pass their own name on keep working."""
             if not super().parse_request():
                 return False
+            conn_tokens = {
+                t.strip().lower()
+                for h in self.headers.get_all("Connection", ())
+                for t in h.split(",")
+                if t.strip()
+            }
+            if "close" in conn_tokens:
+                self.close_connection = True
+            elif getattr(self, "request_version", "") == "HTTP/1.0" and "keep-alive" in conn_tokens:
+                self.close_connection = False
+            if not self._validate_framing():
+                return False
             host = self.headers.get("Host")
             if svc.api_key or host_allowed(host, svc.host_names, "*" in svc.allowed_hosts):
                 return True
+            self.close_connection = True
             print(f"[strata] refused a request for Host {host!r} from {self.client_address[0]}: not a name this server "
                   f"answers to (add it to \"allowed_hosts\" in the config or STRATA_ALLOWED_HOSTS, or set an API key)",
                   flush=True)
@@ -8153,11 +8791,8 @@ def make_handler(svc: Service):
             return False
 
         def end_headers(self):
-            # HTTP/1.0 without keep-alive: the server closes the connection after every response.  Say so, or a
-            # client that pools connections (.NET's SocketsHttpHandler) can put its next request on this socket
-            # before the close reaches it, and that request fails with "response ended prematurely" without the
-            # server ever reading it (a .NET agent app, 2026-10-03: 25 of ~1000 requests, 1-24 ms after the previous answer).
-            self.send_header("Connection", "close")
+            if not getattr(self, "_conn_header_sent", False):
+                self.send_header("Connection", "close" if self.close_connection else "keep-alive")
             super().end_headers()
 
         def _watch_client(self, cancel: threading.Event) -> None:
@@ -8239,6 +8874,13 @@ def make_handler(svc: Service):
                     for key in ("error", "usage", "timings"):
                         if key in obj:
                             self.record[key] = obj[key]
+            if code >= 400 and not getattr(self, "body_read", False):
+                if (
+                    code in (400, 401, 403, 413, 415, 501)
+                    or getattr(self, "_is_chunked", False)
+                    or int(getattr(self, "_content_length", 0) or 0) > body_limit()
+                ):
+                    self.close_connection = True
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
@@ -8671,6 +9313,7 @@ def make_handler(svc: Service):
             try:
                 self._post()
             except BadBody as e:                              # #893: a malformed or oversized chunked body
+                self.close_connection = True
                 self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
 
         def _post(self):
@@ -8976,18 +9619,17 @@ def make_handler(svc: Service):
                     self.connection.settimeout(2.0)
                     self._read_chunked(65536, keep=False)
                 except BadBody as e:
+                    self.close_connection = True
                     self._json(e.status, {"error": {"message": f"control request: {e}"}})
                     return False
                 except OSError:
+                    self.close_connection = True
                     self._json(400, {"error": {"message": "incomplete control request body"}})
                     return False
                 return True
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                self._json(400, {"error": {"message": "invalid Content-Length"}})
-                return False
+            length = int(getattr(self, "_content_length", 0))
             if not 0 <= length <= 65536:
+                self.close_connection = True
                 self._json(413, {"error": {"message": "control request body is limited to 64 KiB"}})
                 return False
             timeout = self.connection.gettimeout()
@@ -9000,22 +9642,26 @@ def make_handler(svc: Service):
                 self.connection.settimeout(timeout)
                 self.body_read = True                    # nothing left for the drain to wait for (#594)
             if not complete:
+                self.close_connection = True
                 self._json(400, {"error": {"message": "incomplete control request body"}})
             return complete
 
         def _models_post(self, path):
             """POST /api/models/load {"model": name}: switch to that model (Service.switch_model).
             POST /api/models/unload: stop the one that is loaded; the next request, or a load, starts it again."""
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                length = -1
+            if self._chunked():
+                self.close_connection = True
+                self._json(400, {"error": {"message": "chunked Transfer-Encoding is not supported on this route"}})
+                return
+            length = int(getattr(self, "_content_length", 0))
             if not 0 <= length <= 65536:
+                self.close_connection = True
                 self._json(400, {"error": {"message": "send a JSON object of at most 64 KiB"}})
                 return
-            raw = self.rfile.read(length) if length else b""
             if not self._own_page("the model can be switched"):
                 return
+            self.body_read = True
+            raw = self.rfile.read(length) if length else b""
             try:
                 req = json.loads(raw or b"{}")
                 if not isinstance(req, dict):
@@ -9138,11 +9784,17 @@ def make_handler(svc: Service):
             self._json(200, {"shared": bool(shared), "defaults": shared})
 
         def _sse(self):
+            use_chunked = (getattr(self, "request_version", "") >= "HTTP/1.1") and not self.close_connection
+            self._sse_chunked = use_chunked
+            if not use_chunked:
+                self.close_connection = True
             self._note(http_status=200)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")   # nginx and similar proxies pass each event at once
+            if use_chunked:
+                self.send_header("Transfer-Encoding", "chunked")
             self._cors()
             self.end_headers()
             # (#4271) a stuck write ends as OSError: disconnected.  The connection's own PEER_STALL_S deadline stays the
@@ -9153,6 +9805,19 @@ def make_handler(svc: Service):
                     self.connection.settimeout(min(limits))
                 except OSError:
                     pass
+
+        def _sse_write(self, data: bytes) -> None:
+            if not data:
+                return
+            if self._sse_chunked:
+                self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+            else:
+                self.wfile.write(data)
+
+        def _sse_end(self) -> None:
+            if self._sse_chunked:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
 
         def _capture(self, items, api):
             """Retain bounded input/output for the monitor without changing the API response (the items as they
@@ -9300,21 +9965,56 @@ def make_handler(svc: Service):
             # headers are out, would end the stream with an empty 200.
             stream_options = req.get("stream_options")
             split_usage = isinstance(stream_options, dict) and bool(stream_options.get("include_usage"))
+            fast_ext = _fast_stream()
+            plain_meta = None
             try:
                 for c in chunks:
                     if c is None:
-                        self.wfile.write(b": keep-alive\n\n")      # an SSE comment: clients ignore it
+                        self._sse_write(b": keep-alive\n\n")      # an SSE comment: clients ignore it
                     elif split_usage and c.get("usage") is not None:
                         head = {k: v for k, v in c.items() if k != "usage"}
                         tail = {"id": c["id"], "object": c["object"], "created": c["created"], "model": c["model"],
                                 "choices": [], "usage": c["usage"]}
                         for part in (head, tail):
-                            self.wfile.write(b"data: " + json.dumps(part, ensure_ascii=False).encode() + b"\n\n")
+                            self._sse_write(b"data: " + json.dumps(part, ensure_ascii=False).encode() + b"\n\n")
+                    elif (
+                        not split_usage and len(c) == 5 and "choices" in c
+                        and len(c["choices"]) == 1 and len(c["choices"][0]) == 3
+                        and c["choices"][0].get("index") == 0
+                        and c["choices"][0].get("finish_reason") is None
+                        and len(c["choices"][0]["delta"]) == 1
+                    ):
+                        delta = c["choices"][0]["delta"]
+                        key = "content" if "content" in delta else ("reasoning_content" if "reasoning_content" in delta else None)
+                        if key is not None and isinstance(delta[key], str):
+                            if plain_meta is None:
+                                meta_head = (
+                                    b'data: {"id": ' + json.dumps(c["id"], ensure_ascii=False).encode()
+                                    + b', "object": ' + json.dumps(c["object"], ensure_ascii=False).encode()
+                                    + b', "created": ' + str(c["created"]).encode("ascii")
+                                    + b', "model": ' + json.dumps(c["model"], ensure_ascii=False).encode()
+                                    + b', "choices": [{"index": 0, "delta": {'
+                                )
+                                plain_meta = (
+                                    meta_head + b'"content": ',
+                                    meta_head + b'"reasoning_content": ',
+                                    b'}, "finish_reason": null}]}\n\n',
+                                )
+                            pfx = plain_meta[0] if key == "content" else plain_meta[1]
+                            sfx = plain_meta[2]
+                            frame = fast_ext.sse_delta_frame(pfx, delta[key], sfx) if fast_ext is not None else None
+                            if frame is None:
+                                frame = pfx + json.dumps(delta[key], ensure_ascii=False).encode() + sfx
+                            self._sse_write(frame)
+                        else:
+                            self._sse_write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
                     else:
-                        self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
+                        self._sse_write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
                     self.wfile.flush()
-                self.wfile.write(b"data: [DONE]\n\n")
+                self._sse_write(b"data: [DONE]\n\n")
+                self._sse_end()
             except OSError:
+                self.close_connection = True
                 self._note(outcome="disconnected")
                 svc.note_client_disconnect(cancel)           # client went away: stop the engine
                 chunks.close()
@@ -9329,6 +10029,7 @@ def make_handler(svc: Service):
             except (GpuBusy, EngineStarting, EngineStuck, ModelBusy) as e:
                 self._chat_failed(str(e))   # _post's handler would write HTTP into the stream's body
             except ClientGone:
+                self.close_connection = True
                 raise
             except Exception:                                # no silent end: the client would take it for a whole answer
                 self._chat_failed(self._stream_crashed())
@@ -9346,9 +10047,13 @@ def make_handler(svc: Service):
             error = {"type": kind, **({"code": code} if code else {}), "message": message}
             self._note(error=error)
             try:
-                self.wfile.write(b"data: " + json.dumps({"error": error}).encode() + b"\n\ndata: [DONE]\n\n")
+                write = self._sse_write if getattr(self, "_sse_chunked", False) else self.wfile.write
+                write(b"data: " + json.dumps({"error": error}).encode() + b"\n\ndata: [DONE]\n\n")
                 self.wfile.flush()
+                if getattr(self, "_sse_chunked", False):
+                    self._sse_end()
             except OSError:
+                self.close_connection = True
                 self._note(outcome="disconnected")
 
         def _responses_ready(self, req, events):
@@ -9358,10 +10063,12 @@ def make_handler(svc: Service):
             self._sse()
             try:
                 for e in events:
-                    self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                                     json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                    self._sse_write(f"event: {e['type']}\n".encode() + b"data: " +
+                                    json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
                     self.wfile.flush()
+                self._sse_end()
             except OSError:
+                self.close_connection = True
                 self._note(outcome="disconnected")
 
         def _responses(self, req):
@@ -9437,8 +10144,8 @@ def make_handler(svc: Service):
             last = time.monotonic()
 
             def send(e):
-                self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                                 json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                self._sse_write(f"event: {e['type']}\n".encode() + b"data: " +
+                                json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
 
             try:
                 for e in items:
@@ -9449,12 +10156,14 @@ def make_handler(svc: Service):
                             send(asm.in_progress())
                             last = time.monotonic()
                         else:
-                            self.wfile.write(b": keep-alive\n\n")
+                            self._sse_write(b": keep-alive\n\n")
                     else:
                         send(e)
                         last = time.monotonic()
                     self.wfile.flush()
+                self._sse_end()
             except OSError:
+                self.close_connection = True
                 self._note(outcome="disconnected")
                 svc.note_client_disconnect(cancel)           # client went away: stop the engine
                 items.close()
@@ -9471,6 +10180,7 @@ def make_handler(svc: Service):
             except (GpuBusy, EngineStarting, EngineStuck, ModelBusy) as e:   # _post would write HTTP into the stream's body
                 self._responses_failed(asm, str(e), "server_error", send)
             except ClientGone:
+                self.close_connection = True
                 raise
             except Exception:                                # no silent end: the client would take it for a whole answer
                 self._responses_failed(asm, self._stream_crashed(), "server_error", send)
@@ -9481,8 +10191,9 @@ def make_handler(svc: Service):
             try:
                 send(e)
                 self.wfile.flush()
+                self._sse_end()
             except OSError:
-                pass
+                self.close_connection = True
 
         def _responses_prepare(self, req, cancel=None):
             responses_api.check_request(req)
@@ -9607,42 +10318,44 @@ def make_handler(svc: Service):
             try:
                 for item in events:
                     if item is None:
-                        self.wfile.write(b": keep-alive\n\n")
+                        self._sse_write(b": keep-alive\n\n")
                     else:
                         name, e = item
-                        self.wfile.write(f"event: {name}\n".encode() + b"data: " +
-                                         json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                        self._sse_write(f"event: {name}\n".encode() + b"data: " +
+                                        json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
                     self.wfile.flush()
+                self._sse_end()
             except OSError:
+                self.close_connection = True
                 self._note(outcome="disconnected")
                 svc.note_client_disconnect(cancel)
                 events.close()
             except EngineDied as e:                          # mid-stream: Anthropic's error event
-                err = {"type": "error", "error": {"type": "api_error", "message": died_note(e)}}
-                self._note(error=err["error"])
-                self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
+                self._anthropic_failed(died_note(e), "api_error")
             except QueueWaitExpired as e:
-                err = {"type": "error", "error": {"type": "rate_limit_error", "code": "queue_wait_timeout",
-                                                   "message": str(e)}}
-                self._note(error=err["error"])
-                self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
+                self._anthropic_failed(str(e), "rate_limit_error", code="queue_wait_timeout")
             except ValueError as e:                          # the engine's ERR after the stream started
-                err = {"type": "error", "error": {"type": "api_error", "message": str(e)}}
-                self._note(error=err["error"])
-                self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
+                self._anthropic_failed(str(e), "api_error")
             except (GpuBusy, EngineStarting, EngineStuck, ModelBusy) as e:   # _post would write HTTP into the stream's body
                 self._anthropic_failed(str(e), "overloaded_error" if isinstance(e, GpuBusy) else "api_error")
             except ClientGone:
+                self.close_connection = True
                 raise
             except Exception:                                # no silent end: the client would take it for a whole answer
                 self._anthropic_failed(self._stream_crashed(), "api_error")
 
-        def _anthropic_failed(self, message, kind):
-            err = {"type": "error", "error": {"type": kind, "message": message}}
+        def _anthropic_failed(self, message, kind, code=None):
+            error = {"type": kind, **({"code": code} if code else {}), "message": message}
+            err = {"type": "error", "error": error}
             self._note(error=err["error"])
             try:
-                self.wfile.write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
+                write = self._sse_write if getattr(self, "_sse_chunked", False) else self.wfile.write
+                write(b"event: error\ndata: " + json.dumps(err).encode() + b"\n\n")
+                self.wfile.flush()
+                if getattr(self, "_sse_chunked", False):
+                    self._sse_end()
             except OSError:
+                self.close_connection = True
                 self._note(outcome="disconnected")
 
     return Handler

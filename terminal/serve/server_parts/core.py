@@ -19,7 +19,31 @@ class Detokenizer:
 
     def __init__(self, tok):
         self.tok, self.ids, self.sent = tok, [], 0
-        self.inc = codecs.getincrementaldecoder("utf-8")(errors="replace") if hasattr(tok, "token_bytes") else None
+        has_tb = hasattr(tok, "token_bytes")
+        self.inc = codecs.getincrementaldecoder("utf-8")(errors="replace") if has_tb else None
+        if has_tb:
+            self._tb = tok.token_bytes
+            self._inc_clean = True
+            tokens = getattr(tok, "tokens", None)
+            if isinstance(tokens, (list, tuple)) and len(tokens) > 0:
+                tbl = getattr(tok, "_detok_str_table", None)
+                if tbl is None or len(tbl) != len(tokens):
+                    tbl = [None] * len(tokens)
+                    tok._detok_str_table = tbl
+                self._str_table = tbl
+                self._str_dict = None
+            else:
+                d = getattr(tok, "_detok_str_cache", None)
+                if d is None:
+                    d = {}
+                    tok._detok_str_cache = d
+                self._str_table = None
+                self._str_dict = d
+        else:
+            self._tb = None
+            self._inc_clean = False
+            self._str_table = None
+            self._str_dict = None
 
     def pending(self) -> bool:
         """A character is split across the tokens so far: its first bytes are held."""
@@ -29,7 +53,38 @@ class Detokenizer:
 
     def push(self, t: int) -> str:
         if self.inc is not None:
-            return self.inc.decode(self.tok.token_bytes(t))
+            if self._inc_clean:
+                tbl = self._str_table
+                if tbl is not None and 0 <= t < len(tbl):
+                    s = tbl[t]
+                    if s is not None:
+                        return s
+                    b = self._tb(t)
+                    try:
+                        s = b.decode("utf-8")
+                    except UnicodeDecodeError:
+                        out = self.inc.decode(b)
+                        self._inc_clean = not self.inc.getstate()[0]
+                        return out
+                    tbl[t] = s
+                    return s
+                d = self._str_dict
+                if d is not None:
+                    s = d.get(t)
+                    if s is not None:
+                        return s
+                    b = self._tb(t)
+                    try:
+                        s = b.decode("utf-8")
+                    except UnicodeDecodeError:
+                        out = self.inc.decode(b)
+                        self._inc_clean = not self.inc.getstate()[0]
+                        return out
+                    d[t] = s
+                    return s
+            out = self.inc.decode(self._tb(t))
+            self._inc_clean = not self.inc.getstate()[0]
+            return out
         self.ids.append(t)
         text = self.tok.decode(self.ids)
         if text.endswith("�"):
@@ -122,11 +177,21 @@ class StopMatcher:
 
     def __init__(self, stops: list[str]):
         self.stops, self.held, self.hit = stops, "", None
+        self._first_chars = tuple(dict.fromkeys(s[0] for s in stops if s))
+        self._first_one = self._first_chars[0] if len(self._first_chars) == 1 else None
 
     def push(self, text: str) -> str:
         """-> the text that is safe to send now; after a match, self.hit is the stop string and nothing more comes."""
         if self.hit is not None:
             return ""
+        if not self.stops:
+            return text
+        if not self.held:
+            if self._first_one is not None:
+                if self._first_one not in text:
+                    return text
+            elif not any(c in text for c in self._first_chars):
+                return text
         buf = self.held + text
         first = None
         for s in self.stops:
@@ -290,13 +355,17 @@ class ToolMarkupHold:
         self.finished: set = set()                      # ... and of those whose final tool_call came
 
     def _send(self, ev: Event) -> Event:
-        if ev.text:
-            self.sent.append(ev.text)
-            self.prev = (self.prev + ev.text)[-16:]
-            self.fences += ev.text.count("```")
+        t = ev.text
+        if t:
+            self.sent.append(t)
+            self.prev = (self.prev + t)[-16:] if len(t) < 16 else t[-16:]
+            if "`" in t:
+                self.fences += t.count("```")
         return ev
 
     def _opener(self, text: str) -> int:
+        if "<" not in text:
+            return -1
         for m in _MARKUP_OPENER.finditer(text):
             seen = self.prev + text[:m.start()]
             if _line_start(seen, len(seen)) and (self.fences + text[:m.start()].count("```")) % 2 == 0:
@@ -304,6 +373,15 @@ class ToolMarkupHold:
         return -1
 
     def push(self, evs: list) -> list:
+        if not evs:
+            return evs
+        if not self.held and len(evs) == 1:
+            ev = evs[0]
+            if ev.kind == "content":
+                text = ev.text or ""
+                if not self.armed or "<" not in text:
+                    self._send(ev)
+                    return evs
         out = []
         for ev in evs:
             if ev.kind != "content":

@@ -7118,7 +7118,7 @@ class AnswerBeforeTheBody(unittest.TestCase):
     def status(self, method, path, headers=None, body=b'{"x": 1}'):
         """The status line of the answer to a request whose body follows the headers after a pause."""
         head = {"Host": f"127.0.0.1:{self.port}", "Content-Type": "application/json", "Content-Length": str(len(body)),
-                **(headers or {})}
+                "Connection": "close", **(headers or {})}
         with socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:
             s.sendall((f"{method} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in head.items()) +
                        "\r\n").encode())
@@ -7138,7 +7138,7 @@ class AnswerBeforeTheBody(unittest.TestCase):
     def test_a_wrong_key(self):
         self.svc.api_key = "secret"
         try:
-            self.assertEqual(self.status("POST", "/v1/chat/completions"), "HTTP/1.0 401 Unauthorized")
+            self.assertEqual(self.status("POST", "/v1/chat/completions"), "HTTP/1.1 401 Unauthorized")
         finally:
             self.svc.api_key = ""
 
@@ -7147,7 +7147,7 @@ class AnswerBeforeTheBody(unittest.TestCase):
         self.svc.api_key = "secret"
         try:
             self.assertEqual(self.status("POST", "/v1/chat/completions", body=b'{"x": "' + b"a" * (80 << 20) + b'"}'),
-                             "HTTP/1.0 401 Unauthorized")
+                             "HTTP/1.1 401 Unauthorized")
         finally:
             self.svc.api_key = ""
 
@@ -7159,7 +7159,7 @@ class AnswerBeforeTheBody(unittest.TestCase):
             with mock.patch.object(self.httpd.RequestHandlerClass, "DRAIN_SECONDS", 0.5), \
                     socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:
                 s.sendall((f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
-                           f"Content-Length: {1 << 20}\r\n\r\n").encode())
+                           f"Connection: close\r\nContent-Length: {1 << 20}\r\n\r\n").encode())
                 started, answer = time.monotonic(), b""
                 s.settimeout(0.2)
                 while True:
@@ -7169,17 +7169,17 @@ class AnswerBeforeTheBody(unittest.TestCase):
                         answer += chunk
                     except TimeoutError:
                         s.sendall(b"a")                      # a byte every 0.2 s keeps each read of the server alive
-            self.assertEqual(answer.split(b"\r\n", 1)[0], b"HTTP/1.0 401 Unauthorized")
+            self.assertEqual(answer.split(b"\r\n", 1)[0], b"HTTP/1.1 401 Unauthorized")
             self.assertLess(time.monotonic() - started, 5)
         finally:
             self.svc.api_key = ""
 
     def test_load_and_unload(self):
-        self.assertEqual(self.status("POST", "/unload"), "HTTP/1.0 200 OK")
-        self.assertEqual(self.status("POST", "/load"), "HTTP/1.0 200 OK")
+        self.assertEqual(self.status("POST", "/unload"), "HTTP/1.1 200 OK")
+        self.assertEqual(self.status("POST", "/load"), "HTTP/1.1 200 OK")
 
     def test_not_the_apps_own_page(self):
-        self.assertEqual(self.status("POST", "/load", {"Origin": "https://example.com"}), "HTTP/1.0 403 Forbidden")
+        self.assertEqual(self.status("POST", "/load", {"Origin": "https://example.com"}), "HTTP/1.1 403 Forbidden")
 
     def test_a_body_a_handler_read_is_not_waited_for(self):
         """#594: /config and /load read their body themselves: the close must not wait for the drain's 5 s."""
@@ -7191,10 +7191,10 @@ class AnswerBeforeTheBody(unittest.TestCase):
 
     def test_a_host_the_server_does_not_answer_to(self):
         self.assertEqual(self.status("POST", "/v1/chat/completions", {"Host": "rebind.example.com"}),
-                         "HTTP/1.0 403 Forbidden")
+                         "HTTP/1.1 403 Forbidden")
 
     def test_a_method_with_no_handler(self):
-        self.assertEqual(self.status("PUT", "/v1/chat/completions"), "HTTP/1.0 501 Unsupported method ('PUT')")
+        self.assertEqual(self.status("PUT", "/v1/chat/completions"), "HTTP/1.1 501 Unsupported method ('PUT')")
 
 
 class PromptProgressBatch(unittest.TestCase):

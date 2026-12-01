@@ -1,3 +1,10 @@
+# Optional CPython streaming extension artifacts
+/terminal/serve/_fast_stream*.pyd
+/terminal/serve/_fast_stream*.so
+/terminal/serve/_fast_stream*.exp
+/terminal/serve/_fast_stream*.lib
+/terminal/serve/_fast_stream*.obj
+
 # Generated, not source: deterministic build products of terminal/tools/ (see docs/).
 # tiny-qwen4exp.gguf is ~113 MB, over GitHub's 100 MB file limit -- regenerate with
 #   python terminal/tools/make_tiny_model.py
