@@ -7,7 +7,7 @@ Qwen3.8-Flash-Next, Hy4-Flash, GLM 5.3 Flash, DeepSeek V4 Flash, LFM2.5, Flint, 
 
 <p align="center"><a href="https://github.com/simplexai-labs/linger"><img height="28" alt="Used by Linger" src="docs/media/used-by-linger.svg"></a></p>
 
-<p align="center"><img src="docs/media/speed.svg" width="820" alt="Yanıt yazarken saniyede token: Qwen3.6-35B-A3B 8 GB kartlı bir dizüstünde 106, bir RTX 5090'da 536 yazar"></p>
+<p align="center"><img src="docs/media/speed.svg" width="820" alt="Yanıt yazarken saniyede token: Qwen3.6-35B-A3B 8 GB kartlı bir dizüstünde 106, bir RTX 4090 D'de 374 yazar"></p>
 
 <p align="center"><img src="docs/media/claude-code-demo.gif" width="820" alt="Bir terminalde Claude Code ve yanında PolyStrata'nın API Monitor ekranı"><br>
 <sub>Claude Code, Qwen3.6-35B-A3B UD-Q3_K_M ile 8 GB kartlı dizüstünde, gerçek zamanlı: küçük bir programa <code>--json</code> seçeneği ekliyor, bunun için bir test yazıyor ve testleri çalıştırıyor. Sunucu, başlarken Claude Code'un sistem prompt'unu okumuştu (<code>"warm_start": true</code>).</sub></p>
@@ -41,7 +41,7 @@ bilgisayarda, küçüklerden dokuzu ayrıca 8 GB kartlı bir dizüstünde, Groot
 - **[Qwen3.6-35B-A3B](docs/models/qwen36.md)**, 13 ila 23 GB'lık bir dosya. Resimleri de okur.
 - **[Groot 19B-A3B 261023](docs/models/groot.md)**, yükleyicide deneysel destek: Bartowski'nin üç kuantizasyonu, Q4_K_M,
   Q6_K ve Q8_0 (12,5 ila 20,2 GB), MTP ve isteğe bağlı bir görüntü projektörüyle. Q4_K_M metinle 8 GB'lık bir RTX 5060'ta
-  ve Linux'ta bir RTX 5090'da çalıştı; görüntüler, Q6_K ve Q8_0 henüz denenmedi.
+  ve Linux'ta bir RTX 4090 D'de çalıştı; görüntüler, Q6_K ve Q8_0 henüz denenmedi.
 - **[Inkling 2 Mini](docs/models/inkling.md)**, Thinking Machines tarafından geliştirildi, deneysel: 9 ila 18 GB'lık bir
   dosya. Linux'ta 32 GB'lık bir NVIDIA kartıyla ve Windows'ta 8 GB'lık bir dizüstü kartıyla çalıştı. Resimleri de okur, aynı anda tek istek.
 - **[Clover-35B-A3B-Preview](docs/models/clover.md)**, DiffuSpace tarafından, bir seferde bir blok token da yazabilmesi
@@ -77,24 +77,24 @@ Bir token, kabaca bir kelimenin dörtte üçü kadardır.
 
 Tablo, her model için yükleyicinin seçtiği boyutu, saniyede token olarak verir. Tüm boyutların sayıları, llama.cpp ile karşılaştırma ve nasıl ölçüldükleri her modelin kendi sayfasında.
 
-| Model | 8 GB kartlı dizüstü<br>yazma / okuma | RTX 5090<br>yazma / okuma | Tüm boyutlar |
+| Model | 8 GB kartlı dizüstü<br>yazma / okuma | RTX 4090 D<br>yazma / okuma | Tüm boyutlar |
 | --- | ---: | ---: | --- |
-| LFM2.5-24B-A2B | 86 / 4.035 | 492 / 25.275 | [LFM2.5](docs/models/lfm25.md) |
-| Flint 40B-A2.5B | 64 / 2.643 | 261 / 15.033 | [Flint](docs/models/flint.md) |
-| Qwen3.6-35B-A3B | 106 / 2.483 | 536 / 15.319 | [Qwen3.6](docs/models/qwen36.md) |
-| Clover-35B-A3B-Preview | 83 / 2.242 | 308 / 13.918 | [Clover](docs/models/clover.md) |
-| Ornith 1.5 | 87 / 2.362 | 366 / 14.438 | [Ornith](docs/models/ornith.md) |
-| Gemma 4 26B-A4B | 92 / 2.187 | 370 / 11.478 | [Gemma 4](docs/models/gemma4.md) |
-| Tiel Coder 35B-A3B | 89 / 2.517 | 440 / 15.109 | [Tiel Coder](docs/models/tiel.md) |
-| MiniCPM-V 4.7 35B-A3B | 79 / 2.263 | 331 / 14.615 | [MiniCPM-V](docs/models/minicpmv.md) |
-| Kolibri 1 | 66 / 851 | 207 / 6.133 | [Kolibri 1](docs/models/kolibri.md) |
-| GLM 5.3 Flash | çalışmaz: 32 GB kart gerekir | 52 / 863 | [GLM](docs/models/glm.md) |
-| DeepSeek V4 Flash | çalışmaz: 32 GB kart gerekir | 54 / 1.926 | [DeepSeek](docs/models/deepseek.md) |
-| Inkling 2 Mini | 53 / 892 | 196 / 6.706 | [Inkling 2 Mini](docs/models/inkling.md) |
-| Groot 19B-A3B 261023 | 97 / 2.785 | 458 / 15.634 | [Groot](docs/models/groot.md) |
-| Hy4-Flash | çalışmaz: 64 GB RAM gerekir | 90-111 / 1.694 | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) |
+| LFM2.5-24B-A2B | 86 / 4.035 | 365 / 16.669 | [LFM2.5](docs/models/lfm25.md) |
+| Flint 40B-A2.5B | 64 / 2.643 | 166 / 6.301 | [Flint](docs/models/flint.md) |
+| Qwen3.6-35B-A3B | 106 / 2.483 | 374 / 10.672 | [Qwen3.6](docs/models/qwen36.md) |
+| Clover-35B-A3B-Preview | 83 / 2.242 | 250 / 9.891 | [Clover](docs/models/clover.md) |
+| Ornith 1.5 | 87 / 2.362 | 273 / 10.038 | [Ornith](docs/models/ornith.md) |
+| Gemma 4 26B-A4B | 92 / 2.187 | 281 / 7.575 | [Gemma 4](docs/models/gemma4.md) |
+| Tiel Coder 35B-A3B | 89 / 2.517 | 311 / 10.774 | [Tiel Coder](docs/models/tiel.md) |
+| MiniCPM-V 4.7 35B-A3B | 79 / 2.263 | 263 / 10.121 | [MiniCPM-V](docs/models/minicpmv.md) |
+| Kolibri 1 | 66 / 851 | 157 / 3.276 | [Kolibri 1](docs/models/kolibri.md) |
+| GLM 5.3 Flash | çalışmaz: 32 GB kart gerekir | çalışmaz: 68 GB RAM gerekir | [GLM](docs/models/glm.md) |
+| DeepSeek V4 Flash | çalışmaz: 32 GB kart gerekir | çalışmaz: 80 GB RAM gerekir | [DeepSeek](docs/models/deepseek.md) |
+| Inkling 2 Mini | 53 / 892 | 221 / 3.106 | [Inkling 2 Mini](docs/models/inkling.md) |
+| Groot 19B-A3B 261023 | 97 / 2.785 | 330 / 10.919 | [Groot](docs/models/groot.md) |
+| Hy4-Flash | çalışmaz: 64 GB RAM gerekir | çalışmaz: 64 GB RAM gerekir | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) |
 
-Dizüstü: RTX 4070 Laptop (8 GB), Core i7-14700HX, 32 GB RAM. İş istasyonu: RTX 5090 (32 GB), Xeon Platinum 8470Q (25 vCPU), 90 ila 120 GB RAM. Flint, dizüstünde UD-Q3_K_XL boyutuyla (yükleyicinin 32 GB RAM ile seçtiği boyut), iş istasyonunda UD-Q4_K_XL boyutuyla ölçüldü. Kolibri 1 ikisinde de Q2_K boyutuyla ölçüldü; iş istasyonunda yükleyici Q4_K_M boyutunu seçer, bu boyut ölçülmedi.
+Dizüstü: RTX 4070 Laptop (8 GB), Core i7-14700HX, 32 GB RAM. İş istasyonu: RTX 4090 D (24 GB), Xeon Gold 6330, 62 GB RAM. Flint, dizüstünde UD-Q3_K_XL boyutuyla (yükleyicinin 32 GB RAM ile seçtiği boyut), iş istasyonunda UD-Q4_K_XL boyutuyla ölçüldü. Kolibri 1 ikisinde de Q2_K boyutuyla ölçüldü.
 
 Qwen3.8-Flash-Next ve Hy4-Flash, [Strata](https://github.com/Niko1221/Strata) projesinin motorlarında çalışır ve o proje tarafından ölçüldü. Qwen3.8-Flash-Next, RTX 5070 (12 GB) ve 64 GB RAM'li bir bilgisayarda: IQ2_XS boyutu saniyede 79 token yazar ve 32K'lık bir prompt'u saniyede 2.090 token hızla okur ([tüm boyutlar](docs/models/qwen38.md)). Hy4-Flash, bir RTX 5090'da: saniyede 90 ila 111 token yazar ve 128K'lık bir prompt'u saniyede 1.694 token hızla okur ([sürüm notları](https://github.com/Niko1221/Strata/releases/tag/v0.2.18)).
 
@@ -181,7 +181,7 @@ Nasıl çalıştığı ve nasıl ölçüldüğü: [docs/BACKENDS.md](docs/BACKEN
 | [MiniCPM-V 4.7 35B-A3B](docs/models/minicpmv.md) | yukarıdakiyle aynı; AMD beta olarak | 8 GB'lık bir kartın yanında yaklaşık 25 GB | 16 ila 29 GB | Windows, Linux |
 | [Kolibri 1](docs/models/kolibri.md) | NVIDIA RTX 20 serisi veya daha yenisi, 8 GB veya daha fazla | 8 GB'lık bir kartın yanında yaklaşık 33 GB | 29 ila 48 GB | Windows, Linux |
 | [Groot 19B-A3B 261023](docs/models/groot.md) (deneysel) | ortak CUDA/HIP arka uçları; Q4_K_M metinle 8 GB'lık bir RTX 5060'ta çalıştı (ölçülen tepe 7,05 GiB VRAM, 21,8 GiB RAM) | Q4_K_M için 8 GB'lık bir kartın yanında yaklaşık 17 GB, yükleyicinin tahmini | 12,5 ila 20,2 GB; görüntüler 0,9 GB ekler | Windows, Linux; görüntüler, Q6_K ve Q8_0 denenmedi |
-| [Inkling 2 Mini](docs/models/inkling.md) (deneysel) | NVIDIA, 8 GB veya daha fazla; bir RTX 5090'da ve bir RTX 4070 Laptop'ta (8 GB, UD-Q3_K_XL) çalıştı | UD-Q4_K_XL için 8 GB'lık bir kartın yanında yaklaşık 21 GB, yükleyicinin tahmini | 9 ila 18 GB | Windows, Linux, Mac (beta) |
+| [Inkling 2 Mini](docs/models/inkling.md) (deneysel) | NVIDIA, 8 GB veya daha fazla; bir RTX 4090 D'de ve bir RTX 4070 Laptop'ta (8 GB, UD-Q3_K_XL) çalıştı | UD-Q4_K_XL için 8 GB'lık bir kartın yanında yaklaşık 21 GB, yükleyicinin tahmini | 9 ila 18 GB | Windows, Linux, Mac (beta) |
 | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) (Strata projesinin motoru) | NVIDIA V100'den RTX 50'ye, 8 GB veya daha fazla; AMD RX 6000'den 9000'e ve Strix Halo; Intel Arc | SQ-64 için 64 GB veya daha fazla, SQ-96 için 96 GB, SQ-128 için 128 GB | 130 ila 181 GB, bir SSD'de | Windows, Linux, Mac |
 
 RAM değeri yükleyicinin tahminidir; daha büyük bir kartla daha azı gerekir. Geri kalan her şeyi yükleyici kurar: Windows'ta motoru hazır derlenmiş olarak indirir; yalnızca AVX2 desteği olmayan bir işlemcide, AMD kartta PolyStrata'nın kendi modelleri için ya da senin kopyandaki motor son sürümden daha yeniyse onu bilgisayarında derler ve gereken araçları kurmayı önerir. İki ya da üç kart bir modeli paylaşabilir ([çoklu GPU](docs/MULTI_GPU.md)). Eski ekran kartları, Intel Arc, Apple Silicon Mac'ler (Qwen3.8-Flash-Next; beta olarak Qwen3.6, LFM2.5 ve Inkling 2 Mini), Strix Halo ve AVX2 desteği olmayan eski işlemciler: [tam liste](docs/INSTALL.md#what-you-need). Her modelin kart, RAM ve boyut ayrıntıları kendi sayfasında.

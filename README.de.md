@@ -7,7 +7,7 @@ Qwen3.8-Flash-Next, Hy4-Flash, GLM 5.3 Flash, DeepSeek V4 Flash, LFM2.5, Flint, 
 
 <p align="center"><a href="https://github.com/simplexai-labs/linger"><img height="28" alt="Used by Linger" src="docs/media/used-by-linger.svg"></a></p>
 
-<p align="center"><img src="docs/media/speed.svg" width="820" alt="Tokens pro Sekunde beim Schreiben einer Antwort: Qwen3.6-35B-A3B schreibt 106 auf einem Laptop mit 8-GB-Karte und 536 auf einer RTX 5090"></p>
+<p align="center"><img src="docs/media/speed.svg" width="820" alt="Tokens pro Sekunde beim Schreiben einer Antwort: Qwen3.6-35B-A3B schreibt 106 auf einem Laptop mit 8-GB-Karte und 374 auf einer RTX 4090 D"></p>
 
 <p align="center"><img src="docs/media/claude-code-demo.gif" width="820" alt="Claude Code im Terminal neben dem API Monitor von PolyStrata"><br>
 <sub>Claude Code mit Qwen3.6-35B-A3B UD-Q3_K_M auf dem Laptop mit der 8-GB-Karte, in Echtzeit: Es fügt einem kleinen Programm die Option <code>--json</code> hinzu, schreibt einen Test dafür und führt die Tests aus. Der Server hatte den Systemprompt von Claude Code beim Start gelesen (<code>"warm_start": true</code>).</sub></p>
@@ -41,7 +41,7 @@ einer RTX 5060 mit 8 GB.
 - **[Qwen3.6-35B-A3B](docs/models/qwen36.de.md)**, eine Datei von 13 bis 23 GB. Es versteht auch Bilder.
 - **[Groot 19B-A3B 261023](docs/models/groot.md)**, experimentell im Installer, mit drei Quantisierungen von Bartowski,
   Q4_K_M, Q6_K und Q8_0 (12,5 bis 20,2 GB), mit MTP und optionalem Bildprojektor. Q4_K_M lief mit Text auf einer
-  RTX 5060 mit 8 GB und unter Linux auf einer RTX 5090; Bilder, Q6_K und Q8_0 stehen noch aus.
+  RTX 5060 mit 8 GB und unter Linux auf einer RTX 4090 D; Bilder, Q6_K und Q8_0 stehen noch aus.
 - **[Inkling 2 Mini](docs/models/inkling.md)** von Thinking Machines, experimentell: eine Datei von 9 bis 18 GB. Es lief
   unter Linux mit einer 32-GB-Karte von NVIDIA und unter Windows mit einer 8-GB-Laptopkarte. Es liest auch Bilder, eine Anfrage nach der anderen.
 - **[Clover-35B-A3B-Preview](docs/models/clover.de.md)** von DiffuSpace, Qwen3.6-35B-A3B weiter trainiert, damit es
@@ -76,24 +76,24 @@ Ein Token ist etwa ¾ eines Wortes.
 
 Die Tabelle zeigt für jedes Modell die Größe, die der Installer nimmt, in Tokens pro Sekunde. Die Zahlen jeder Größe, der Vergleich mit llama.cpp und wie gemessen wurde, stehen auf der Seite des Modells.
 
-| Modell | Laptop mit 8-GB-Karte<br>schreibt / liest | RTX 5090<br>schreibt / liest | Alle Größen |
+| Modell | Laptop mit 8-GB-Karte<br>schreibt / liest | RTX 4090 D<br>schreibt / liest | Alle Größen |
 | --- | ---: | ---: | --- |
-| LFM2.5-24B-A2B | 86 / 4,035 | 492 / 25,275 | [LFM2.5](docs/models/lfm25.de.md) |
-| Flint 40B-A2.5B | 64 / 2,643 | 261 / 15,033 | [Flint](docs/models/flint.de.md) |
-| Qwen3.6-35B-A3B | 106 / 2,483 | 536 / 15,319 | [Qwen3.6](docs/models/qwen36.de.md) |
-| Clover-35B-A3B-Preview | 83 / 2,242 | 308 / 13,918 | [Clover](docs/models/clover.de.md) |
-| Ornith 1.5 | 87 / 2,362 | 366 / 14,438 | [Ornith](docs/models/ornith.de.md) |
-| Gemma 4 26B-A4B | 92 / 2,187 | 370 / 11,478 | [Gemma 4](docs/models/gemma4.de.md) |
-| Tiel Coder 35B-A3B | 89 / 2,517 | 440 / 15,109 | [Tiel Coder](docs/models/tiel.de.md) |
-| MiniCPM-V 4.7 35B-A3B | 79 / 2,263 | 331 / 14,615 | [MiniCPM-V](docs/models/minicpmv.de.md) |
-| Kolibri 1 | 66 / 851 | 207 / 6,133 | [Kolibri 1](docs/models/kolibri.de.md) |
-| GLM 5.3 Flash | läuft nicht: braucht eine 32-GB-Karte | 52 / 863 | [GLM](docs/models/glm.de.md) |
-| DeepSeek V4 Flash | läuft nicht: braucht eine 32-GB-Karte | 54 / 1,926 | [DeepSeek](docs/models/deepseek.de.md) |
-| Inkling 2 Mini | 53 / 892 | 196 / 6,706 | [Inkling 2 Mini](docs/models/inkling.md) |
-| Groot 19B-A3B 261023 | 97 / 2,785 | 458 / 15,634 | [Groot](docs/models/groot.md) |
-| Hy4-Flash | läuft nicht: braucht 64 GB RAM | 90-111 / 1,694 | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) |
+| LFM2.5-24B-A2B | 86 / 4,035 | 365 / 16,669 | [LFM2.5](docs/models/lfm25.de.md) |
+| Flint 40B-A2.5B | 64 / 2,643 | 166 / 6,301 | [Flint](docs/models/flint.de.md) |
+| Qwen3.6-35B-A3B | 106 / 2,483 | 374 / 10,672 | [Qwen3.6](docs/models/qwen36.de.md) |
+| Clover-35B-A3B-Preview | 83 / 2,242 | 250 / 9,891 | [Clover](docs/models/clover.de.md) |
+| Ornith 1.5 | 87 / 2,362 | 273 / 10,038 | [Ornith](docs/models/ornith.de.md) |
+| Gemma 4 26B-A4B | 92 / 2,187 | 281 / 7,575 | [Gemma 4](docs/models/gemma4.de.md) |
+| Tiel Coder 35B-A3B | 89 / 2,517 | 311 / 10,774 | [Tiel Coder](docs/models/tiel.de.md) |
+| MiniCPM-V 4.7 35B-A3B | 79 / 2,263 | 263 / 10,121 | [MiniCPM-V](docs/models/minicpmv.de.md) |
+| Kolibri 1 | 66 / 851 | 157 / 3,276 | [Kolibri 1](docs/models/kolibri.de.md) |
+| GLM 5.3 Flash | läuft nicht: braucht eine 32-GB-Karte | läuft nicht: braucht 68 GB RAM | [GLM](docs/models/glm.de.md) |
+| DeepSeek V4 Flash | läuft nicht: braucht eine 32-GB-Karte | läuft nicht: braucht 80 GB RAM | [DeepSeek](docs/models/deepseek.de.md) |
+| Inkling 2 Mini | 53 / 892 | 221 / 3,106 | [Inkling 2 Mini](docs/models/inkling.md) |
+| Groot 19B-A3B 261023 | 97 / 2,785 | 330 / 10,919 | [Groot](docs/models/groot.md) |
+| Hy4-Flash | läuft nicht: braucht 64 GB RAM | läuft nicht: braucht 64 GB RAM | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) |
 
-Laptop: RTX 4070 Laptop (8 GB), Core i7-14700HX, 32 GB RAM. Workstation: RTX 5090 (32 GB), Xeon Platinum 8470Q (25 vCPU), 90 bis 120 GB RAM. Flint ist auf dem Laptop UD-Q3_K_XL, die Größe, die der Installer bei 32 GB RAM nimmt, und auf der Workstation UD-Q4_K_XL. Kolibri 1 ist auf beiden Q2_K; der Installer der Workstation nimmt Q4_K_M, das nicht gemessen wurde.
+Laptop: RTX 4070 Laptop (8 GB), Core i7-14700HX, 32 GB RAM. Workstation: RTX 4090 D (24 GB), Xeon Gold 6330, 62 GB RAM. Flint ist auf dem Laptop UD-Q3_K_XL, die Größe, die der Installer bei 32 GB RAM nimmt, und auf der Workstation UD-Q4_K_XL. Kolibri 1 ist auf beiden Q2_K.
 
 Qwen3.8-Flash-Next und Hy4-Flash laufen auf den Engines des Projekts [Strata](https://github.com/Niko1221/Strata) und wurden von diesem Projekt gemessen. Qwen3.8-Flash-Next auf einem PC mit RTX 5070 (12 GB) und 64 GB RAM: IQ2_XS schreibt mit 79 und liest einen 32K-Prompt mit 2,090 ([alle Größen](docs/models/qwen38.de.md)). Hy4-Flash auf einer RTX 5090: schreibt mit 90 bis 111 und liest einen 128K-Prompt mit 1,694 ([Release](https://github.com/Niko1221/Strata/releases/tag/v0.2.18)).
 

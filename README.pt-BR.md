@@ -7,7 +7,7 @@ Qwen3.8-Flash-Next, Hy4-Flash, GLM 5.3 Flash, DeepSeek V4 Flash, LFM2.5, Flint, 
 
 <p align="center"><a href="https://github.com/simplexai-labs/linger"><img height="28" alt="Used by Linger" src="docs/media/used-by-linger.svg"></a></p>
 
-<p align="center"><img src="docs/media/speed.svg" width="820" alt="Tokens por segundo ao escrever uma resposta: o Qwen3.6-35B-A3B escreve 106 em um notebook com placa de 8 GB e 536 em uma RTX 5090"></p>
+<p align="center"><img src="docs/media/speed.svg" width="820" alt="Tokens por segundo ao escrever uma resposta: o Qwen3.6-35B-A3B escreve 106 em um notebook com placa de 8 GB e 374 em uma RTX 4090 D"></p>
 
 <p align="center"><img src="docs/media/claude-code-demo.gif" width="820" alt="Claude Code em um terminal ao lado do API Monitor do PolyStrata"><br>
 <sub>Claude Code com Qwen3.6-35B-A3B UD-Q3_K_M no notebook com a placa de 8 GB, em tempo real: ele adiciona uma opção <code>--json</code> a um programa pequeno, escreve um teste e roda os testes. O servidor tinha lido o prompt de sistema do Claude Code ao iniciar (<code>"warm_start": true</code>).</sub></p>
@@ -40,7 +40,7 @@ notebook com uma placa de 8 GB, e o Groot num PC com uma RTX 5060 de 8 GB.
 - **[Qwen3.6-35B-A3B](docs/models/qwen36.pt-BR.md)**, um arquivo de 13 a 23 GB. Ele também entende imagens.
 - **[Groot 19B-A3B 261023](docs/models/groot.md)**, integração experimental no instalador para três quantizações do
   Bartowski, Q4_K_M, Q6_K e Q8_0 (12,5 a 20,2 GB), com MTP e um projetor de imagens opcional. O Q4_K_M com texto rodou
-  numa RTX 5060 de 8 GB e numa RTX 5090 no Linux; imagens, Q6_K e Q8_0 ainda estão pendentes.
+  numa RTX 5060 de 8 GB e numa RTX 4090 D no Linux; imagens, Q6_K e Q8_0 ainda estão pendentes.
 - **[Inkling 2 Mini](docs/models/inkling.md)** da Thinking Machines, experimental: um arquivo de 9 a 18 GB. Rodou no
   Linux com uma placa NVIDIA de 32 GB e no Windows com uma placa de notebook de 8 GB. Também lê imagens, um pedido de cada vez.
 - **[Clover-35B-A3B-Preview](docs/models/clover.pt-BR.md)** da DiffuSpace, o Qwen3.6-35B-A3B treinado mais para
@@ -73,24 +73,24 @@ Um token é mais ou menos ¾ de uma palavra.
 
 A tabela mostra o tamanho que o instalador escolhe para cada modelo, em tokens por segundo. Os números de cada tamanho, a comparação com o llama.cpp e como foi medido estão na página de cada modelo.
 
-| Modelo | Notebook com placa de 8 GB<br>escreve / lê | RTX 5090<br>escreve / lê | Todos os tamanhos |
+| Modelo | Notebook com placa de 8 GB<br>escreve / lê | RTX 4090 D<br>escreve / lê | Todos os tamanhos |
 | --- | ---: | ---: | --- |
-| LFM2.5-24B-A2B | 86 / 4,035 | 492 / 25,275 | [LFM2.5](docs/models/lfm25.pt-BR.md) |
-| Flint 40B-A2.5B | 64 / 2,643 | 261 / 15,033 | [Flint](docs/models/flint.pt-BR.md) |
-| Qwen3.6-35B-A3B | 106 / 2,483 | 536 / 15,319 | [Qwen3.6](docs/models/qwen36.pt-BR.md) |
-| Clover-35B-A3B-Preview | 83 / 2,242 | 308 / 13,918 | [Clover](docs/models/clover.pt-BR.md) |
-| Ornith 1.5 | 87 / 2,362 | 366 / 14,438 | [Ornith](docs/models/ornith.pt-BR.md) |
-| Gemma 4 26B-A4B | 92 / 2,187 | 370 / 11,478 | [Gemma 4](docs/models/gemma4.pt-BR.md) |
-| Tiel Coder 35B-A3B | 89 / 2,517 | 440 / 15,109 | [Tiel Coder](docs/models/tiel.pt-BR.md) |
-| MiniCPM-V 4.7 35B-A3B | 79 / 2,263 | 331 / 14,615 | [MiniCPM-V](docs/models/minicpmv.pt-BR.md) |
-| Kolibri 1 | 66 / 851 | 207 / 6,133 | [Kolibri 1](docs/models/kolibri.pt-BR.md) |
-| GLM 5.3 Flash | não roda: precisa de uma placa de 32 GB | 52 / 863 | [GLM](docs/models/glm.pt-BR.md) |
-| DeepSeek V4 Flash | não roda: precisa de uma placa de 32 GB | 54 / 1,926 | [DeepSeek](docs/models/deepseek.pt-BR.md) |
-| Inkling 2 Mini | 53 / 892 | 196 / 6,706 | [Inkling 2 Mini](docs/models/inkling.md) |
-| Groot 19B-A3B 261023 | 97 / 2,785 | 458 / 15,634 | [Groot](docs/models/groot.md) |
-| Hy4-Flash | não roda: precisa de 64 GB de RAM | 90-111 / 1,694 | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) |
+| LFM2.5-24B-A2B | 86 / 4,035 | 365 / 16,669 | [LFM2.5](docs/models/lfm25.pt-BR.md) |
+| Flint 40B-A2.5B | 64 / 2,643 | 166 / 6,301 | [Flint](docs/models/flint.pt-BR.md) |
+| Qwen3.6-35B-A3B | 106 / 2,483 | 374 / 10,672 | [Qwen3.6](docs/models/qwen36.pt-BR.md) |
+| Clover-35B-A3B-Preview | 83 / 2,242 | 250 / 9,891 | [Clover](docs/models/clover.pt-BR.md) |
+| Ornith 1.5 | 87 / 2,362 | 273 / 10,038 | [Ornith](docs/models/ornith.pt-BR.md) |
+| Gemma 4 26B-A4B | 92 / 2,187 | 281 / 7,575 | [Gemma 4](docs/models/gemma4.pt-BR.md) |
+| Tiel Coder 35B-A3B | 89 / 2,517 | 311 / 10,774 | [Tiel Coder](docs/models/tiel.pt-BR.md) |
+| MiniCPM-V 4.7 35B-A3B | 79 / 2,263 | 263 / 10,121 | [MiniCPM-V](docs/models/minicpmv.pt-BR.md) |
+| Kolibri 1 | 66 / 851 | 157 / 3,276 | [Kolibri 1](docs/models/kolibri.pt-BR.md) |
+| GLM 5.3 Flash | não roda: precisa de uma placa de 32 GB | não roda: precisa de 68 GB de RAM | [GLM](docs/models/glm.pt-BR.md) |
+| DeepSeek V4 Flash | não roda: precisa de uma placa de 32 GB | não roda: precisa de 80 GB de RAM | [DeepSeek](docs/models/deepseek.pt-BR.md) |
+| Inkling 2 Mini | 53 / 892 | 221 / 3,106 | [Inkling 2 Mini](docs/models/inkling.md) |
+| Groot 19B-A3B 261023 | 97 / 2,785 | 330 / 10,919 | [Groot](docs/models/groot.md) |
+| Hy4-Flash | não roda: precisa de 64 GB de RAM | não roda: precisa de 64 GB de RAM | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) |
 
-Notebook: RTX 4070 Laptop (8 GB), Core i7-14700HX, 32 GB de RAM. Estação de trabalho: RTX 5090 (32 GB), Xeon Platinum 8470Q (25 vCPU), 90 a 120 GB de RAM. O Flint é UD-Q3_K_XL no notebook, o tamanho que o instalador escolhe com 32 GB de RAM, e UD-Q4_K_XL na estação de trabalho. O Kolibri 1 é Q2_K nos dois; na estação de trabalho o instalador escolhe o Q4_K_M, que não foi medido.
+Notebook: RTX 4070 Laptop (8 GB), Core i7-14700HX, 32 GB de RAM. Estação de trabalho: RTX 4090 D (24 GB), Xeon Gold 6330, 62 GB de RAM. O Flint é UD-Q3_K_XL no notebook, o tamanho que o instalador escolhe com 32 GB de RAM, e UD-Q4_K_XL na estação de trabalho. O Kolibri 1 é Q2_K nos dois.
 
 O Qwen3.8-Flash-Next e o Hy4-Flash rodam nos motores do projeto [Strata](https://github.com/Niko1221/Strata) e foram medidos por esse projeto. Qwen3.8-Flash-Next num PC com uma RTX 5070 (12 GB) e 64 GB de RAM: IQ2_XS escreve a 79 e lê um prompt de 32K a 2,090 ([todos os tamanhos](docs/models/qwen38.pt-BR.md)). Hy4-Flash numa RTX 5090: escreve entre 90 e 111 e lê um prompt de 128K a 1,694 ([a versão dele](https://github.com/Niko1221/Strata/releases/tag/v0.2.18)).
 
@@ -175,7 +175,7 @@ Como foi medido: [docs/BACKENDS.md](docs/BACKENDS.md#less-of-the-pcs-ram-and-vra
 | [MiniCPM-V 4.7 35B-A3B](docs/models/minicpmv.pt-BR.md) | igual ao de cima; AMD em beta | cerca de 25 GB ao lado de uma placa de 8 GB | 16 a 29 GB | Windows, Linux |
 | [Kolibri 1](docs/models/kolibri.pt-BR.md) | NVIDIA RTX série 20 ou mais nova, 8 GB ou mais | cerca de 33 GB ao lado de uma placa de 8 GB | 29 a 48 GB | Windows, Linux |
 | [Groot 19B-A3B 261023](docs/models/groot.md) (experimental) | backends CUDA/HIP compartilhados; Q4_K_M com texto rodou numa RTX 5060 de 8 GB (pico medido de 7,05 GiB de VRAM, 21,8 GiB de RAM) | cerca de 17 GB ao lado de uma placa de 8 GB para Q4_K_M, estimativa do instalador | 12,5 a 20,2 GB; imagens somam 0,9 GB | Windows, Linux; imagens, Q6_K e Q8_0 não testados |
-| [Inkling 2 Mini](docs/models/inkling.md) (experimental) | NVIDIA, 8 GB ou mais; rodou numa RTX 5090 e numa RTX 4070 Laptop (8 GB, UD-Q3_K_XL) | cerca de 21 GB ao lado de uma placa de 8 GB para UD-Q4_K_XL, estimativa do instalador | 9 a 18 GB | Windows, Linux, Mac (beta) |
+| [Inkling 2 Mini](docs/models/inkling.md) (experimental) | NVIDIA, 8 GB ou mais; rodou numa RTX 4090 D e numa RTX 4070 Laptop (8 GB, UD-Q3_K_XL) | cerca de 21 GB ao lado de uma placa de 8 GB para UD-Q4_K_XL, estimativa do instalador | 9 a 18 GB | Windows, Linux, Mac (beta) |
 | [Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18) (motor do projeto Strata) | NVIDIA V100 a RTX 50, 8 GB ou mais; AMD RX 6000 a 9000 e Strix Halo; Intel Arc | 64 GB ou mais para SQ-64, 96 GB para SQ-96, 128 GB para SQ-128 | 130 a 181 GB, num SSD | Windows, Linux, Mac |
 
 A RAM é a estimativa do instalador; uma placa maior precisa de menos. O instalador cuida de todo o resto: no Windows ele baixa o motor já compilado e só compila no seu PC num processador sem AVX2, para os modelos próprios do PolyStrata numa placa AMD, ou quando o motor da sua cópia é mais novo que a última versão, e oferece instalar as ferramentas que faltam. Duas ou três placas podem dividir um modelo ([multi-GPU](docs/MULTI_GPU.md)). Placas de vídeo mais antigas, Intel Arc, Macs com Apple Silicon (Qwen3.8-Flash-Next, e Qwen3.6, LFM2.5 e Inkling 2 Mini como beta), Strix Halo e processadores antigos sem AVX2: [a lista completa](docs/INSTALL.md#what-you-need). A placa, a RAM e os tamanhos de cada modelo em detalhe estão na página dele.

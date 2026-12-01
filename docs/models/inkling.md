@@ -3,14 +3,25 @@
 Back to [README.md](../../README.md)
 
 **Inkling 2 Mini** by Thinking Machines: a file of 9 to 18 GB. It is experimental here. It has run on Linux with an
-RTX 5090, on Windows with an 8 GB laptop card and on a Mac with an M5 Ultra (a beta there). It
+RTX 4090 D (24 GB) and an RTX 5090, on Windows with an 8 GB laptop card and on a Mac with an M5 Ultra (a beta there). It
 reads pictures too. Its 24 layers of weights run as 48: the twelve in the middle run three
 times for every token. Forty of the 48 look back 1,024 tokens only, so a long conversation takes little VRAM:
 32,768 bytes a token.
 
 ## How fast is it?
 
-Measured on an RTX 5090 (32 GB) with a Xeon Platinum 8470Q (25 vCPU) and 90 GB of RAM, on Linux. The card holds
+Measured on an RTX 4090 D (24 GB) with a Xeon Gold 6330 and 62 GB of RAM on Linux (`python polystrata.py benchmark --model <id> --prompt-tokens 24000`, three runs after warm-up; the card holds every expert of all four sizes, and the default drafter is `Inkling-2-Mini-DFlash2-mix.safetensors`):
+
+| Size | Drafter | Writes answers (median / fastest) | Writes after a 24K prompt | Reads a 24K prompt (median / fastest) | Peak VRAM |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **UD-Q4_K_XL** (24 GB default) | DFlash2 (default) | 219.6 / 220.5 tokens/s | 180.3 tokens/s | 3,103 / 3,106 tokens/s | 20.9 GiB |
+| **GSQ-RCO IQ3_S** | DFlash2 (default) | 255.2 / 257.1 tokens/s | 192.5 tokens/s | 4,202 / 4,202 tokens/s | 15.1 GiB |
+| **UD-Q3_K_XL** | DFlash2 (default) | 256.0 / 268.2 tokens/s | 192.1 tokens/s | 3,273 / 3,284 tokens/s | 17.1 GiB |
+| **UD-Q2_K_XL** | DFlash2 (default) | 238.4 / 239.0 tokens/s | 197.7 tokens/s | 3,904 / 3,905 tokens/s | 12.7 GiB |
+| **UD-Q4_K_XL** | `--no-draft` | 140.6 / 140.9 tokens/s | 117.0 tokens/s | 3,105 / 3,106 tokens/s | 19.3 GiB |
+| **GSQ-RCO IQ3_S** | `--no-draft` | 151.5 / 151.5 tokens/s | 124.3 tokens/s | 4,213 / 4,218 tokens/s | 13.2 GiB |
+
+Earlier comparison without speculative decoding on an RTX 5090 (32 GB) with a Xeon Platinum 8470Q (25 vCPU) and 90 GB of RAM, on Linux. The card holds
 every expert of all three sizes. Each run writes 256 tokens, the most likely one each time, at a 32K context, and each
 number is the range of three runs.
 
