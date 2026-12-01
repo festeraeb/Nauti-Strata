@@ -2169,14 +2169,139 @@ const Case kCases[] = {
     {"cuda_win", case_cuda_win},
 };
 
+template <class F> float bench_us(F&& f, int reps = 200) {
+    cudaStream_t st = (cudaStream_t) stream();
+    f();
+    ck(cudaStreamSynchronize(st), "bench warm-up");
+    cudaGraph_t gr;
+    cudaGraphExec_t ex;
+    ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed), "bench capture");
+    for (int i = 0; i < reps; ++i) f();
+    ck(cudaStreamEndCapture(st, &gr), "bench end capture");
+    ck(cudaGraphInstantiate(&ex, gr, 0), "bench instantiate");
+    cudaEvent_t e0, e1;
+    ck(cudaEventCreate(&e0), "event");
+    ck(cudaEventCreate(&e1), "event");
+    float best = 1e30f;
+    for (int i = 0; i < 6; ++i) {
+        ck(cudaEventRecord(e0, st), "rec0");
+        ck(cudaGraphLaunch(ex, st), "launch");
+        ck(cudaEventRecord(e1, st), "rec1");
+        ck(cudaEventSynchronize(e1), "sync");
+        float ms = 0.0f;
+        ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+        if (i) best = std::min(best, ms);
+    }
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    cudaGraphExecDestroy(ex);
+    cudaGraphDestroy(gr);
+    return best * 1e3f / reps;
+}
+
+int run_bench() {
+    double total_us = 0.0;
+    // 1. BF16 loop controllers (rows=4, DSpark verify shape)
+    {
+        const int rows = 4;
+        std::vector<Dev<float>> dcur, dmsg, ch, out;
+        std::vector<Dev<uint16_t>> ddown, dgain, dforget;
+        const float* cp[3];
+        const float* mp[3];
+        const float* chs[3];
+        const void* dp[3];
+        const void* gw[3];
+        const void* fw[3];
+        float* chp[3];
+        float* op[3];
+        for (int j = 0; j < 3; ++j) {
+            dcur.emplace_back(randv((size_t) rows * kEmbd, 1.0f));
+            dmsg.emplace_back(randv((size_t) rows * kEmbd, 0.5f));
+            ch.emplace_back((size_t) rows * kRank);
+            out.emplace_back((size_t) rows * kEmbd);
+            std::vector<uint16_t> bd, bg, bf;
+            std::vector<float> wd, wg, wf;
+            bf16_of(randv((size_t) kRank * 2 * kEmbd, 0.02f), bd, wd);
+            bf16_of(randv((size_t) kEmbd * kRank, 0.1f), bg, wg);
+            bf16_of(randv((size_t) kEmbd * kRank, 0.1f), bf, wf);
+            ddown.emplace_back(bd);
+            dgain.emplace_back(bg);
+            dforget.emplace_back(bf);
+            cp[j] = dcur.back(), mp[j] = dmsg.back(), chp[j] = ch.back(), chs[j] = ch.back(), op[j] = out.back();
+            dp[j] = ddown.back().p, gw[j] = dgain.back().p, fw[j] = dforget.back().p;
+        }
+        const float us_down =
+            bench_us([&] { ink_ctrl_down(cp, mp, dp, chp, 3, kEmbd, kRank, rows, stream(), true); });
+        const float us_gate =
+            bench_us([&] { ink_control3_gate_rows(cp, mp, chs, gw, fw, op, kEmbd, kRank, rows, stream(), 3, true); });
+        std::printf("bench ink_ctrl_down     bf16 r=4  %8.2f us\n", us_down);
+        std::printf("bench ink_control3_gate bf16 r=4  %8.2f us\n", us_gate);
+        total_us += us_down + us_gate;
+    }
+    // 2. ink_conv_mix (rows=1 & rows=4, 4 states, 1 query + norm + q8) + ink_moe_conv_mix (rows=1)
+    {
+        const int rows = 4;
+        Dev<float> dx(randv((size_t) rows * kEmbd, 1.0f)), dacc(randv((size_t) rows * kEmbd, 1.0f));
+        Dev<float> db0(randv((size_t) rows * kEmbd, 1.0f)), db1(randv((size_t) rows * kEmbd, 1.0f));
+        Dev<float> db2(randv((size_t) rows * kEmbd, 1.0f)), dst(randv((size_t) (kTaps - 1) * kEmbd, 1.0f));
+        Dev<float> dw(randv((size_t) kEmbd * kTaps, 0.5f)), dq(randv(kEmbd, 1.0f)), dnw(randv(kEmbd, 0.2f, 1.0f));
+        Dev<float> ao((size_t) rows * kEmbd), mo((size_t) rows * kEmbd), yn((size_t) rows * kEmbd);
+        Dev<uint8_t> q8(nk::native_q8_1_bytes(kEmbd, rows));
+        InkStates st;
+        st.p[st.n++] = db0, st.p[st.n++] = db1, st.p[st.n++] = db2, st.p[st.n++] = dacc;
+        float* mop[1] = {mo};
+        const float us_cm1 = bench_us([&] {
+            ink_conv_mix(dx, dst, dw, ao, dacc, nullptr, 1.f, 0, kTaps, st, dq, 1, mop, kEmbd, dnw, yn, kEps,
+                         stream(), q8, false);
+        });
+        const float us_cm4 = bench_us([&] {
+            ink_conv_mix_rows(dx, dst, dw, ao, dacc, nullptr, 1.f, 0, kTaps, st, dq, 1, mop, kEmbd, rows, dnw, yn,
+                              kEps, stream(), q8, false);
+        });
+        Dev<float> dmx(randv((size_t) kUsed * kEmbd, 1.0f)), dmw(randv(kUsed, 0.125f));
+        Dev<float> dmsc(randv(kExperts, 1.0f)), dfo(kEmbd);
+        Dev<int> dmids(std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7});
+        const float us_mcm = bench_us([&] {
+            ink_moe_conv_mix(dmx, dmw, dmsc, dmids, kUsed, dfo, dst, dw, ao, dacc, 1.f, kTaps, st, dq, 1, mop, kEmbd,
+                             dnw, yn, kEps, stream(), q8);
+        });
+        std::printf("bench ink_conv_mix      r=1       %8.2f us\n", us_cm1);
+        std::printf("bench ink_conv_mix_rows r=4       %8.2f us\n", us_cm4);
+        std::printf("bench ink_moe_conv_mix  r=1       %8.2f us\n", us_mcm);
+        total_us += us_cm1 + us_cm4 + us_mcm;
+    }
+    // 3. DSpark long-context full attention (16K keys, 4 rows)
+    {
+        const int rows = 4, cap = 16384, pos0 = 16000;
+        Dev<float> dq(randv((size_t) rows * kHeads * kDim, 1.0f));
+        Dev<uint16_t> kc((size_t) cap * kKv * kDim), vc((size_t) cap * kKv * kDim);
+        Dev<float> part(ds_attend_floats(kKv)), aout((size_t) rows * kHeads * kDim);
+        Dev<uint8_t> aq(nk::native_q8_1_bytes(kHeads * kDim, rows));
+        const DsPos p{nullptr, pos0};
+        const float sc = 1.f / std::sqrt((float) kDim);
+        const float us_ds =
+            bench_us([&] { ds_attend(dq, kc, vc, nullptr, cap, p, 0, rows, kHeads, kKv, sc, part, aout, stream(), aq); },
+                     50);
+        std::printf("bench ds_attend 16K     r=4       %8.2f us\n", us_ds);
+        total_us += us_ds;
+    }
+    std::printf("RSI_STAGE1_US=%.3f\n", total_us);
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     std::vector<std::string> only;
+    bool do_bench = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--list") {
             for (const Case& c : kCases) std::printf("%s\n", c.name);
             return 0;
+        }
+        if (std::string(argv[i]) == "--bench") {
+            do_bench = true;
+            continue;
         }
         bool known = false;
         for (const Case& c : kCases) known = known || std::string(c.name) == argv[i];
@@ -2193,6 +2318,7 @@ int main(int argc, char** argv) {
         std::printf("poly_inkling2_test: no card\n");
         return 77;
     }
+    if (do_bench) return run_bench();
     cudaDeviceProp prop{};
     ck(cudaGetDeviceProperties(&prop, 0), "cudaGetDeviceProperties");
 #if defined(__HIPCC__)
