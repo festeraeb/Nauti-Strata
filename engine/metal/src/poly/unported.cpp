@@ -36,18 +36,6 @@ bool fdec_f16(const float*, const uint16_t*, const uint16_t*, int64_t, int, cons
     return false;
 }
 
-// Qwen35's --kv q4_0 and --kv-resident (Engine::open() turns both down on Metal)
-void store_q4(const float*, block_q4_0*, int, int64_t, int, void*) { unported("q4_0 attention cache (--kv q4_0)"); }
-void store_q4_at(const float*, block_q4_0*, int, const long long*, int, int, void*) {
-    unported("q4_0 attention cache (--kv q4_0)");
-}
-void dequant_q4_to_q8(const block_q4_0*, int8_t*, uint16_t*, int, int, void*, const long long*) {
-    unported("q4_0 attention cache (--kv q4_0)");
-}
-void merge_attn_piece(float*, float*, const float*, const float*, int, int, int, void*) {
-    unported("attention cache streaming (--kv-resident)");
-}
-
 void store_int8(const float*, int8_t*, uint16_t*, int, int, int64_t, int, void*) {
     unported("int8 attention cache (--kv int8 / int8k, Gemma 4)");
 }

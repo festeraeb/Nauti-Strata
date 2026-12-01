@@ -152,6 +152,201 @@ int main(){
         char label[64];std::snprintf(label,sizeof label,"gemm_f32 %d outputs",no5);
         bad+=compare(out.read(rows5*no5),ref,label,1e-5f);
     }
+    // gemm_bf16 across skinny-N (32, 96 -> 16x32x1, 16x64x2) and wide (256 -> 128x64x4) tiles
+    for(int no6:{32,96,256}) {
+        const int ni6=256,rows6=200;
+        auto wf=values(no6*ni6,.3f),x6=values(rows6*ni6,.5f);
+        std::vector<uint16_t> wbf(wf.size());
+        auto to_bf=[](float f){ uint32_t u;std::memcpy(&u,&f,4);return uint16_t(u>>16); };
+        auto from_bf=[](uint16_t b){ uint32_t u=uint32_t(b)<<16;float f;std::memcpy(&f,&u,4);return f; };
+        for(size_t i=0;i<wf.size();++i) wbf[i]=to_bf(wf[i]);
+        Buffer dw(wbf.size()*2),dx6(x6),xh(size_t(rows6)*ni6*2),out(size_t(rows6)*no6*4);
+        dw.put(wbf.data(),wbf.size()*2);
+        g::metal::set_optimize(true);p::metal_detail::allow_mm_rows(true);
+        if(!p::gemm_bf16(dw.as<uint16_t>(),dx6.as(),nullptr,xh.ptr,size_t(rows6)*ni6*2,out.as(),ni6,no6,no6,rows6,stream)) {
+            std::printf("gemm_bf16 %d outputs skipped (matrix units unavailable)\n",no6);
+        } else {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(size_t(rows6)*no6);
+            for(int r=0;r<rows6;++r)for(int o=0;o<no6;++o){
+                double sum=0;
+                for(int i=0;i<ni6;++i)sum+=double(from_bf(wbf[size_t(o)*ni6+i]))*double(float(_Float16(x6[size_t(r)*ni6+i])));
+                ref[size_t(r)*no6+o]=float(sum);
+            }
+            char label[64];std::snprintf(label,sizeof label,"gemm_bf16 %d outputs",no6);
+            bad+=compare(out.read(size_t(rows6)*no6),ref,label,1e-2f);
+        }
+    }
+    // Fused half-output activations (situ_half_rows, swiglu_clamp_half_rows, geglu_half_rows)
+    if(p::metal_detail::mm_rows(128)) {
+        const int n=128,rows=4;
+        auto gu=values(size_t(rows)*2*n,2.f);
+        Buffer dgu(gu),oh(size_t(rows)*n*2);
+        auto check_h=[&](const char* nm,const std::vector<float>& ref){
+            auto got=oh.read<_Float16>(ref.size());
+            std::vector<float> gf(ref.size());
+            for(size_t i=0;i<ref.size();++i) gf[i]=float(got[i]);
+            bad+=compare(gf,ref,nm,2e-3f);
+        };
+        if(p::situ_half_rows(dgu.as(),oh.ptr,n,rows,4.f,25.f,stream)) {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(rows*n);
+            for(int r=0;r<rows;++r)for(int i=0;i<n;++i){
+                float g0=gu[r*2*n+i],u0=gu[r*2*n+n+i];
+                float h=4.f*std::tanh(g0/4.f)/(1.f+std::exp(-g0))*(25.f*std::tanh(u0/25.f));
+                ref[r*n+i]=float(_Float16(h));
+            }
+            check_h("situ_half_rows",ref);
+        }
+        if(p::swiglu_clamp_half_rows(dgu.as(),oh.ptr,n,rows,7.f,stream)) {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(rows*n);
+            for(int r=0;r<rows;++r)for(int i=0;i<n;++i){
+                float g0=std::min(gu[r*2*n+i],7.f),u0=std::clamp(gu[r*2*n+n+i],-7.f,7.f);
+                ref[r*n+i]=float(_Float16(g0/(1.f+std::exp(-g0))*u0));
+            }
+            check_h("swiglu_clamp_half_rows",ref);
+        }
+        if(p::geglu_half_rows(dgu.as(),oh.ptr,n,rows,stream)) {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(rows*n);
+            for(int r=0;r<rows;++r)for(int i=0;i<n;++i){
+                float g0=gu[r*2*n+i],u0=gu[r*2*n+n+i];
+                ref[r*n+i]=float(_Float16(0.5f*g0*(1.f+std::tanh(0.7978845608028654f*g0*(1.f+0.044715f*g0*g0)))*u0));
+            }
+            check_h("geglu_half_rows",ref);
+        }
+    }
+    // [P0-3] Indirect-index WaveHazardState RAW barrier regression:
+    // indirect reads/writes beyond row `rows` (poly_tohalf, poly_quantize, poly_mm_idx `from`/`ids`)
+    // must receive whole-buffer barriers after an upstream subrange write (axpy / Mmq::quantize).
+    {
+        g::metal::set_optimize(true);
+        const int tni=256,tno=64,total_rows=8,sub_rows=2;
+        auto t=GGML_TYPE_Q8_0; ggml_quantize_init(t);
+        const size_t wbytes=k::native_mmvq_weight_bytes(t,tni,tno);
+        auto twf=values(size_t(tno)*tni);
+        std::vector<unsigned char> tweights(wbytes);
+        std::vector<float> timp(tni,1.f);
+        ggml_quantize_chunk(t,twf.data(),tweights.data(),0,tno,tni,timp.data());
+        std::vector<float> tdwf(twf.size());
+        ggml_get_type_traits(t)->to_float(tweights.data(),tdwf.data(),tdwf.size());
+        Buffer tdw(wbytes); tdw.put(tweights.data(),wbytes);
+        auto src_row=values(tni,1.5f);
+        Buffer dsrc(src_row);
+        std::vector<int32_t> g_ids={7,6},b_bounds={0,2},s_ids={7,5};
+        Buffer dg(8),db(8),ds(8);
+        dg.put(g_ids.data(),8); db.put(b_bounds.data(),8); ds.put(s_ids.data(),8);
+        p::Mmq mmq;
+
+        // (a) poly_tohalf (mm_rows=true) & poly_quantize (mm_rows=false) with ids={7,6}, rows=2
+        for(bool use_half:{true,false}) {
+            p::metal_detail::allow_mm_rows(use_half);
+            Buffer dx_zero(size_t(total_rows)*tni*4), qout(size_t(sub_rows)*tni*4);
+            std::vector<float> zbuf(size_t(total_rows)*tni,0.f);
+            for(int rep=0;rep<4;++rep) {
+                dx_zero.put(zbuf.data(),zbuf.size()*4);
+                ck(g::begin_capture(stream));
+                p::axpy(dsrc.as(),1.f,dx_zero.as()+7*tni,tni,false,stream);
+                p::Mmq::quantize(dx_zero.as(),dg.as<int32_t>(),qout.ptr,t,tni,tni,sub_rows,stream);
+                g::Graph gr=nullptr; ck(g::end_capture(stream,&gr));
+                g::GraphExec ex=nullptr; ck(g::graph_instantiate(&ex,gr)); g::graph_destroy(gr);
+                ck(g::graph_launch(ex,stream)); ck(g::stream_synchronize(stream));
+                ck(g::graph_exec_destroy(ex));
+                std::vector<float> got(tni),ref(tni);
+                if(use_half) {
+                    auto h=qout.read<_Float16>(tni);
+                    for(int i=0;i<tni;++i){ got[i]=float(h[i]); ref[i]=float(_Float16(src_row[i])); }
+                    bad+=compare(got,ref,"[P0-3] poly_tohalf indirect barrier",1e-4f);
+                } else {
+                    auto qb_raw=qout.read<unsigned char>(k::native_q8_1_bytes(tni,1));
+                    for(int i=0;i<tni;++i){
+                        _Float16 d; std::memcpy(&d,qb_raw.data()+(i/32)*36,2);
+                        got[i]=float(d)*reinterpret_cast<int8_t*>(qb_raw.data())[(i/32)*36+4+i%32];
+                        ref[i]=src_row[i];
+                    }
+                    bad+=compare(got,ref,"[P0-3] poly_quantize indirect barrier",2e-2f);
+                }
+            }
+        }
+
+        // (b) poly_mm_idx `from` RAW + `ids` scatter RAW barrier beyond row `sub_rows`
+        p::metal_detail::allow_mm_rows(true);
+        if(p::metal_detail::mm_rows(tni)) {
+            Buffer qh(size_t(total_rows)*tni*2),ty(size_t(total_rows)*tno*4),out_chk(size_t(tno)*4);
+            std::vector<uint16_t> z_h(size_t(total_rows)*tni,0);
+            std::vector<float> z_y(size_t(total_rows)*tno,0.f);
+            std::vector<float> ref_y(tno);
+            for(int o=0;o<tno;++o){
+                double sum=0;
+                for(int i=0;i<tni;++i) sum+=double(float(_Float16(tdwf[size_t(o)*tni+i])))*double(float(_Float16(src_row[i])));
+                ref_y[o]=float(sum);
+            }
+            for(int rep=0;rep<4;++rep) {
+                qh.put(z_h.data(),z_h.size()*2);
+                ty.put(z_y.data(),z_y.size()*4);
+                ck(g::begin_capture(stream));
+                p::Mmq::quantize(dsrc.as(),nullptr,qh.as<_Float16>()+7*tni,t,tni,tni,1,stream);
+                mmq.mul(tdw.ptr,t,tno,tni,wbytes,1,qh.ptr,db.as<int32_t>(),ds.as<int32_t>(),
+                        sub_rows,sub_rows,ty.as(),tno,stream,dg.as<int32_t>());
+                p::axpy(ty.as()+7*tno,1.f,out_chk.as(),tno,false,stream);
+                g::Graph gr=nullptr; ck(g::end_capture(stream,&gr));
+                g::GraphExec ex=nullptr; ck(g::graph_instantiate(&ex,gr)); g::graph_destroy(gr);
+                ck(g::graph_launch(ex,stream)); ck(g::stream_synchronize(stream));
+                ck(g::graph_exec_destroy(ex));
+                bad+=compare(out_chk.read(tno),ref_y,"[P0-3] poly_mm_idx from/ids barrier",1e-2f);
+            }
+        }
+    }
+
+    // [P1-6] DqStore GraphExec lifetime across dq_buf growth:
+    // capture first Mmq::mul (allocates dq_buf1), grow dq_buf via a larger Mmq::mul,
+    // then relaunch the first GraphExec and verify its dequantized weight pointer stays valid.
+    p::metal_detail::allow_mm_rows(true);
+    if(p::metal_detail::mm_rows(256)) {
+        g::metal::set_optimize(true);
+        const int r_dq=160,ni1=256,no1=64,ni2=512,no2=512;
+        auto t=GGML_TYPE_Q8_0; ggml_quantize_init(t);
+        std::vector<float> imp2(ni2,1.f);
+        auto wf1=values(size_t(no1)*ni1,0.5f),x_f1=values(size_t(r_dq)*ni1,0.7f);
+        auto wf2=values(size_t(no2)*ni2,0.3f),x_f2=values(size_t(r_dq)*ni2,0.4f);
+        const size_t wb1=k::native_mmvq_weight_bytes(t,ni1,no1),wb2=k::native_mmvq_weight_bytes(t,ni2,no2);
+        std::vector<unsigned char> w1(wb1),w2(wb2);
+        ggml_quantize_chunk(t,wf1.data(),w1.data(),0,no1,ni1,imp2.data());
+        ggml_quantize_chunk(t,wf2.data(),w2.data(),0,no2,ni2,imp2.data());
+        std::vector<float> dwf1(wf1.size());
+        ggml_get_type_traits(t)->to_float(w1.data(),dwf1.data(),dwf1.size());
+        Buffer dw1(wb1),dw2(wb2),dx1(x_f1),dx2(x_f2),qh1(size_t(r_dq)*ni1*2),qh2(size_t(r_dq)*ni2*2),
+               y1(size_t(r_dq)*no1*4),y2(size_t(r_dq)*no2*4);
+        dw1.put(w1.data(),wb1); dw2.put(w2.data(),wb2);
+        p::Mmq mmq;
+        p::Mmq::quantize(dx1.as(),nullptr,qh1.ptr,t,ni1,ni1,r_dq,stream);
+        p::Mmq::quantize(dx2.as(),nullptr,qh2.ptr,t,ni2,ni2,r_dq,stream);
+        ck(g::stream_synchronize(stream));
+
+        ck(g::begin_capture(stream));
+        mmq.mul(dw1.ptr,t,no1,ni1,wb1,1,qh1.ptr,nullptr,nullptr,r_dq,r_dq,y1.as(),no1,stream);
+        g::Graph gr=nullptr; ck(g::end_capture(stream,&gr));
+        g::GraphExec ex=nullptr; ck(g::graph_instantiate(&ex,gr)); g::graph_destroy(gr);
+        ck(g::graph_launch(ex,stream)); ck(g::stream_synchronize(stream));
+
+        // Grow dq_buf from 64*256*2 (32 KiB) to 512*512*2 (512 KiB)
+        mmq.mul(dw2.ptr,t,no2,ni2,wb2,1,qh2.ptr,nullptr,nullptr,r_dq,r_dq,y2.as(),no2,stream);
+        ck(g::stream_synchronize(stream));
+
+        // Zero y1 and relaunch the first GraphExec (must still read valid retired dq_buf1)
+        std::vector<float> z1(size_t(r_dq)*no1,0.f); y1.put(z1.data(),z1.size()*4);
+        ck(g::graph_launch(ex,stream)); ck(g::stream_synchronize(stream));
+        ck(g::graph_exec_destroy(ex));
+
+        std::vector<float> ref1(size_t(r_dq)*no1);
+        for(int r=0;r<r_dq;++r)for(int o=0;o<no1;++o){
+            double sum=0;
+            for(int i=0;i<ni1;++i) sum+=double(float(_Float16(dwf1[size_t(o)*ni1+i])))*double(float(_Float16(x_f1[size_t(r)*ni1+i])));
+            ref1[size_t(r)*no1+o]=float(sum);
+        }
+        bad+=compare(y1.read(size_t(r_dq)*no1),ref1,"[P1-6] DqStore GraphExec after growth",2e-2f);
+    }
     p::metal_detail::allow_mm_rows(true);
     ck(g::stream_synchronize(stream));ck(g::stream_destroy(stream));ggml_quantize_free();return bad?1:0;
 }

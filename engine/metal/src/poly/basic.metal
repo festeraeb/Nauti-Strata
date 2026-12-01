@@ -70,11 +70,14 @@ kernel void poly_elementwise(constant BasicArgs& a [[buffer(0)]], uint i [[threa
     // gate was large (14 of the 63 rows of Gemma 4's first layer in a prompt batch), where CUDA's tanhf gives 1
     else if (a.kind == 3) a.p[0][i] = a.scale * precise::tanh(a.p[0][i] / a.scale);
     else if (a.kind == 4) a.p[1][i] += a.p[0][i % a.n];
-    else if (a.kind == 5 || a.kind == 6) {
+    else if (a.kind == 5 || a.kind == 6 || a.kind == 15 || a.kind == 16) {
         ulong at = a.p[1] ? i : (i / a.n) * 2 * a.n + i % a.n;
         float g = a.p[0][at], u = a.p[1] ? a.p[1][i] : a.p[0][at+a.n];
-        if (a.kind == 5) { g=min(g,a.scale); u=clamp(u,-a.scale,a.scale); a.p[2][i]=g/(1.0f+exp(-g))*u; }
-        else a.p[2][i]=0.5f*g*(1.0f+precise::tanh(0.7978845608028654f*g*(1.0f+0.044715f*g*g)))*u;
+        float res;
+        if (a.kind == 5 || a.kind == 15) { g=min(g,a.scale); u=clamp(u,-a.scale,a.scale); res=g/(1.0f+exp(-g))*u; }
+        else res=0.5f*g*(1.0f+precise::tanh(0.7978845608028654f*g*(1.0f+0.044715f*g*g)))*u;
+        if (a.kind >= 15) reinterpret_cast<device half*>(a.p[2])[i] = half(res);
+        else a.p[2][i] = res;
     } else if (a.kind == 7) {
         ulong row=i/a.n, col=i%a.n; float sum=0;
         for (int k=0;k<a.stride;++k) sum += a.p[1][row*a.stride+k]*a.p[0][(row*a.stride+k)*a.n+col];
@@ -263,7 +266,9 @@ kernel void poly_expert_rows(constant ExpertArgs& a [[buffer(0)]], uint i [[thre
     const float sg = a.gate ? a.gate[e] : 1.0f, su = a.up ? a.up[e] : 1.0f;
     device const float* x = a.gu + ulong(row) * 2 * a.n;
     if (!a.kind) { a.out[i] = x[col] * (col < uint(a.n) ? sg : su); return; }
-    float g = x[col] * sg, u = x[a.n + col] * su;
-    if (a.kind == 5) { g = min(g, a.limit); u = clamp(u, -a.limit, a.limit); a.out[i] = g / (1.0f + exp(-g)) * u; }
-    else a.out[i] = 0.5f * g * (1.0f + precise::tanh(0.7978845608028654f * g * (1.0f + 0.044715f * g * g))) * u;
+    float g = x[col] * sg, u = x[a.n + col] * su, res;
+    if (a.kind == 5 || a.kind == 15) { g = min(g, a.limit); u = clamp(u, -a.limit, a.limit); res = g / (1.0f + exp(-g)) * u; }
+    else res = 0.5f * g * (1.0f + precise::tanh(0.7978845608028654f * g * (1.0f + 0.044715f * g * g))) * u;
+    if (a.kind >= 15) reinterpret_cast<device half*>(a.out)[i] = half(res);
+    else a.out[i] = res;
 }

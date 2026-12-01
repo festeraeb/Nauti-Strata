@@ -235,6 +235,7 @@ void Inkling2::load_geometry() {
                                  : 0;
     if (attn_type_) guess_type_ = attn_type_;
     ctrl_bf16_ = opt_.loop_bf16;
+    if (const char* v = std::getenv("STRATA_INK_LOOP_BF16"); v && *v) ctrl_bf16_ = std::atoi(v) != 0;
     loopcd_hidden_ = opt_.loopcd_hidden;
     if (const char* v = std::getenv("STRATA_INK_LOOPCD_HIDDEN"); v && *v) {
         char* end = nullptr;
@@ -320,9 +321,6 @@ void Inkling2::load_geometry() {
     // products.  Opt-in, off by default: the codes round the keys and values.
     kvq8_ = opt_.kv_format == KvFmt::kQ8_0;
     need(!kvq8_ || head_dim_ % 32 == 0, "--kv q8_0 needs heads of a multiple of 32 values");
-#if defined(STRATA_GPU_METAL)
-    need(!kvq8_, "--kv q8_0 has no Metal kernels for Inkling 2 yet");
-#endif
     // --kv q4_0: the caches in Q4_0, a half scale for each block of 32 values and the codes packed as ggml's
     // block_q4_0 packs them (ink_kvq4_row()): 576 bytes a row for Inkling 2 Mini's 8 heads of 128, where fp8 takes
     // 1,056.  As --kv fp8, the token kernels and the flash kernel read it; prompt batches go to ink_attend_batch()
@@ -331,8 +329,8 @@ void Inkling2::load_geometry() {
     need(!kvq4_ || head_dim_ % 32 == 0, "--kv q4_0 needs heads of a multiple of 32 values");
     need(!kvq4_ || (ink_kv8_ok() && head_dim_ == 128 && n_rel_ == 16),
          "--kv q4_0 needs ink_attend_batch(): an NVIDIA card from Ampere on, STRATA_INK_FLASH not 0");
-#if defined(STRATA_GPU_METAL) || defined(__HIPCC__)
-    need(!kvq4_, "--kv q4_0 has no Metal or HIP kernels for Inkling 2 yet");
+#if defined(__HIPCC__)
+    need(!kvq4_, "--kv q4_0 has no HIP kernels for Inkling 2 yet");
 #endif
     // STRATA_KV_INT8=1 (the name of Kolibri's opt-in and of our first engine's), with --kv q8_0: a decoded token (a
     // call of one row, or a window's guesses; never a prompt's rows) of a full layer that reads 32,768 keys or more
@@ -1062,23 +1060,15 @@ void Inkling2::ds_load2() {
 void Inkling2::ds_load_single_sync() {
     if (!ds2_) return;   // single-sync GPU accept+propose targets DFlash2's stateless selector
     const char* env = std::getenv("STRATA_SINGLE_SYNC");
-#if defined(STRATA_GPU_METAL)
-    // On Apple Silicon unified memory, host sync is ~50 us and fusing an extra unrecorded accept encoder + separate
-    // Metal command buffer split adds overhead plus an extra GPU embedding copy. Keep opt-in via STRATA_SINGLE_SYNC=1.
-    if (!env || env[0] != '1') return;
-#else
     if (env && env[0] == '0') return;
-#endif
     if (next_ || !tok_embd_ || tok_row_ == 0) return;
     const bool type_ok = tok_type_ == kTypeF32 || tok_type_ == 1u || tok_type_ == kTypeBF16 ||
                          tok_type_ == 8u || tok_type_ == 12u || tok_type_ == 13u;
     if (!type_ok) return;
     const size_t bytes = (size_t) n_unpadded_ * tok_row_;
-#if !defined(STRATA_GPU_METAL)
     const int64_t need_mib = (int64_t) ((bytes + (1ULL << 20) - 1) >> 20);
     const int64_t avail_mib = vram_free_mib() - std::max<int64_t>(0, opt_.vram_reserve_mib);
     if (!every_expert_fits() || avail_mib < need_mib + 1536) return;
-#endif
     void* d = dmalloc(bytes, "single-sync token embeddings");
     ck(cudaMemcpy(d, tok_embd_, bytes, cudaMemcpyHostToDevice), "single-sync token embeddings");
     ds_tok_embd_ = Dev{d, tok_type_, n_embd_, n_unpadded_};
@@ -2797,12 +2787,32 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
     if (!project(B, x, n, quantized, branch ? nullptr : &extras)) {
 #if defined(STRATA_GPU_METAL)
         flush_pending_convs();
-#endif
+        if (const void* xh0 = prepare_half_x(x[0], n_embd_, n)) {
+            lin_half(B.wq, x[0], q_, n, xh0);
+            lin_half(B.rel, x[0], rr_, n, xh0);
+            lin_half(B.gate, x[0], gate_, n, xh0);
+            if (!branch && !extras) lin_half(B.sink, x[0], sink_, n, xh0);
+            const void* xh1 = (x[1] == x[0]) ? xh0 : prepare_half_x(x[1], n_embd_, n);
+            lin_half(B.wk, x[1], kraw_, n, xh1);
+            if (!B.swa && !branch && !extras) lin_half(B.k_dyn, x[1], kdyn_, n, xh1);
+            const void* xh2 = (x[2] == x[1]) ? xh1 : prepare_half_x(x[2], n_embd_, n);
+            lin_half(B.wv, x[2], vraw_, n, xh2);
+            if (!B.swa && !branch && !extras) lin_half(B.v_dyn, x[2], vdyn_, n, xh2);
+            if (!branch) extras = true;
+        } else {
+            lin(B.wq, x[0], q_, n);
+            lin(B.wk, x[1], kraw_, n);
+            lin(B.wv, x[2], vraw_, n);
+            lin(B.rel, x[0], rr_, n);
+            lin(B.gate, x[0], gate_, n);
+        }
+#else
         lin(B.wq, x[0], q_, n);
         lin(B.wk, x[1], kraw_, n);
         lin(B.wv, x[2], vraw_, n);
         lin(B.rel, x[0], rr_, n);
         lin(B.gate, x[0], gate_, n);
+#endif
     }
     if (branch) join();
     else if (!extras) lin(B.sink, x[0], sink_, n);

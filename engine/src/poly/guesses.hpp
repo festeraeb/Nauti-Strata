@@ -181,6 +181,8 @@ public:
         }
     }
 
+    bool has_ask_ms() const { return fresh(asked_at_) && ask_ms_ > 0.0; }
+
     static bool dcut_enabled() {
         static const bool on = [] {
             const char* v = std::getenv("STRATA_DCUT");

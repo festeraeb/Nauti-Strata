@@ -56,6 +56,9 @@ struct Context::Impl {
     std::thread ka;
     std::mutex all_mu;
     NSMutableArray<id<MTLBuffer>>* all = [NSMutableArray new];
+    int prof_level = 0;
+    std::atomic<uint64_t> prof_dispatches{0}, prof_barriers{0}, prof_cb_commits{0}, prof_icb_launches{0};
+    std::atomic<uint64_t> prof_gpu_ns{0}, prof_wall_ns{0};
     static double up_s() { return (double) clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9; }
     void touch() { last_commit.store(up_s(), std::memory_order_relaxed); }
     void track(id<MTLBuffer> b) {
@@ -137,6 +140,10 @@ static inline id<MTLComputePipelineState> P(const Pipeline* p) { return (__bridg
 static std::string g_device_name = "unknown GPU";
 
 Context::Context() : impl_(new Impl) {
+    if (const char* p = std::getenv("STRATA_METAL_PROF")) {
+        const int n = std::atoi(p);
+        impl_->prof_level = n > 0 ? n : 0;
+    }
     impl_->dev = MTLCreateSystemDefaultDevice();
     if (!impl_->dev) {
         std::fprintf(stderr, "mtl: no Metal device\n");
@@ -153,6 +160,17 @@ Context::Context() : impl_(new Impl) {
 Context::~Context() {
     impl_->ka_stop.store(true);
     if (impl_->ka.joinable()) impl_->ka.join();
+    if (impl_->prof_level > 0) {
+        std::fprintf(stderr,
+                     "[STRATA_METAL_PROF mtl_rt] dispatches=%llu barriers=%llu cb_commits=%llu icb_launches=%llu "
+                     "gpu_ms=%.3f wall_ms=%.3f\n",
+                     (unsigned long long) impl_->prof_dispatches.load(),
+                     (unsigned long long) impl_->prof_barriers.load(),
+                     (unsigned long long) impl_->prof_cb_commits.load(),
+                     (unsigned long long) impl_->prof_icb_launches.load(),
+                     impl_->prof_gpu_ns.load() / 1e6,
+                     impl_->prof_wall_ns.load() / 1e6);
+    }
     delete impl_;
 }
 
@@ -436,6 +454,8 @@ static void encode(id<MTLComputeCommandEncoder> enc, const Dispatch& d) {
 }
 
 double Context::run(const std::vector<Dispatch>& ds, int reps, bool concurrent, bool barrier_between) {
+    const bool prof = __builtin_expect(impl_->prof_level > 0, 0);
+    const double t0 = prof ? now_s() : 0.0;
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [impl_->q commandBufferWithUnretainedReferences];
         id<MTLComputeCommandEncoder> enc =
@@ -453,7 +473,16 @@ double Context::run(const std::vector<Dispatch>& ds, int reps, bool concurrent, 
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
         }
-        return cb.GPUEndTime - cb.GPUStartTime;
+        const double gpu = cb.GPUEndTime - cb.GPUStartTime;
+        if (prof) {
+            const uint64_t nd = uint64_t(reps) * ds.size();
+            impl_->prof_dispatches.fetch_add(nd, std::memory_order_relaxed);
+            if (barrier_between) impl_->prof_barriers.fetch_add(nd, std::memory_order_relaxed);
+            impl_->prof_cb_commits.fetch_add(1, std::memory_order_relaxed);
+            if (gpu > 0.0) impl_->prof_gpu_ns.fetch_add(uint64_t(gpu * 1e9), std::memory_order_relaxed);
+            impl_->prof_wall_ns.fetch_add(uint64_t((now_s() - t0) * 1e9), std::memory_order_relaxed);
+        }
+        return gpu;
     }
 }
 
@@ -461,28 +490,42 @@ double Context::run_graph(const std::vector<Dispatch>& ds, size_t count) {
     // The wait spins on the buffer's status for up to 20 ms before it blocks: waitUntilCompleted's thread wake costs ~0.5 ms
     // a window (M5 Max, Q2_0 decode: +5% tok/s, same tokens).  STRATA_METAL_SPIN=0: the blocking wait.
     static const bool spin = !(std::getenv("STRATA_METAL_SPIN") && std::string(std::getenv("STRATA_METAL_SPIN")) == "0");
+    const bool prof = __builtin_expect(impl_->prof_level > 0, 0);
+    const double t0 = prof ? now_s() : 0.0;
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [impl_->q commandBufferWithUnretainedReferences];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
         const size_t nd = std::min(count, ds.size());
+        uint64_t nbar = 0;
         for (size_t i = 0; i < nd; ++i) {
-            if (i > 0 && ds[i].barrier) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            if (i > 0 && ds[i].barrier) {
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                ++nbar;
+            }
             encode(enc, ds[i]);
         }
         [enc endEncoding];
         [cb commit];
         impl_->touch();
         if (spin) {
-            const auto t0 = std::chrono::steady_clock::now();
+            const auto ts = std::chrono::steady_clock::now();
             while (cb.status < MTLCommandBufferStatusCompleted &&
-                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 20e-3) {}
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count() < 20e-3) {}
         }
         if (cb.status < MTLCommandBufferStatusCompleted) [cb waitUntilCompleted];
         if (cb.status != MTLCommandBufferStatusCompleted) {
             std::fprintf(stderr, "mtl: command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
         }
-        return cb.GPUEndTime - cb.GPUStartTime;
+        const double gpu = cb.GPUEndTime - cb.GPUStartTime;
+        if (prof) {
+            impl_->prof_dispatches.fetch_add(nd, std::memory_order_relaxed);
+            impl_->prof_barriers.fetch_add(nbar, std::memory_order_relaxed);
+            impl_->prof_cb_commits.fetch_add(1, std::memory_order_relaxed);
+            if (gpu > 0.0) impl_->prof_gpu_ns.fetch_add(uint64_t(gpu * 1e9), std::memory_order_relaxed);
+            impl_->prof_wall_ns.fetch_add(uint64_t((now_s() - t0) * 1e9), std::memory_order_relaxed);
+        }
+        return gpu;
     }
 }
 
@@ -582,6 +625,8 @@ void Context::warm(const std::vector<Dispatch>& ds, double seconds) {
 }
 
 double Context::run_icb(const std::vector<Dispatch>& ds, int reps, bool barrier_between) {
+    const bool prof = __builtin_expect(impl_->prof_level > 0, 0);
+    const double t0 = prof ? now_s() : 0.0;
     @autoreleasepool {
         size_t maxb = 1;
         for (const auto& d : ds) maxb = std::max(maxb, d.args.size());
@@ -629,7 +674,17 @@ double Context::run_icb(const std::vector<Dispatch>& ds, int reps, bool barrier_
             std::fprintf(stderr, "mtl: icb command buffer failed: %s\n", [[cb.error localizedDescription] UTF8String]);
             std::exit(5);
         }
-        return cb.GPUEndTime - cb.GPUStartTime;
+        const double gpu = cb.GPUEndTime - cb.GPUStartTime;
+        if (prof) {
+            const uint64_t nd = uint64_t(reps) * ds.size();
+            impl_->prof_icb_launches.fetch_add(uint64_t(reps), std::memory_order_relaxed);
+            impl_->prof_dispatches.fetch_add(nd, std::memory_order_relaxed);
+            if (barrier_between) impl_->prof_barriers.fetch_add(nd, std::memory_order_relaxed);
+            impl_->prof_cb_commits.fetch_add(1, std::memory_order_relaxed);
+            if (gpu > 0.0) impl_->prof_gpu_ns.fetch_add(uint64_t(gpu * 1e9), std::memory_order_relaxed);
+            impl_->prof_wall_ns.fetch_add(uint64_t((now_s() - t0) * 1e9), std::memory_order_relaxed);
+        }
+        return gpu;
     }
 }
 

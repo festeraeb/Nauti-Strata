@@ -31,6 +31,14 @@ void gemv_set(const float* const* w, const float* const* x, float* const* y, con
 /// for each group of rows_per_x outputs.  It sums in another order than gemv_f32, so a row does not come out
 /// to the last bit as it does there.  Throws std::runtime_error.
 void gemm_f32(void* blas, const float* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows);
+#if defined(STRATA_GPU_METAL)
+bool mm_rows_active(int64_t cols);
+bool gemm_bf16(const uint16_t* w, const float* x, const void* x_h, void* scratch_h, size_t scratch_bytes,
+               float* y, int n_in, int n_out, int rows_per_x, int rows, void* stream);
+void to_half(const float* x, void* out_h, int64_t cols, int64_t ld, int64_t rows, void* stream);
+#else
+inline bool mm_rows_active(int64_t) { return false; }
+#endif
 /// n BF16 values as floats, for gemm_f32.
 void bf16_to_f32(const uint16_t* w, float* out, size_t n, void* stream);
 /// Before a Q8_1 quantization whose blocks keep their sums in halves (llama.cpp's MMQ for Q4_K, Q5_K, Q2_K, Q4_1,
@@ -234,6 +242,18 @@ void scale_expert_rows(const float* gate_up, float* out, int n, int rows, const 
 /// swiglu_clamp for rows that each hold n gate values and then n up values; out has n values a row.
 void swiglu_clamp_rows(const float* gate_up, float* out, int n, int rows, float limit, void* stream,
                        const ExpertScales* scales = nullptr);
+#if defined(STRATA_GPU_METAL)
+bool situ_half_rows(const float* gate_up, void* out_h, int n, int rows, float beta, float lb, void* stream,
+                    const ExpertScales* scales = nullptr);
+bool swiglu_clamp_half_rows(const float* gate_up, void* out_h, int n, int rows, float limit, void* stream,
+                            const ExpertScales* scales = nullptr);
+bool geglu_half_rows(const float* gate_up, void* out_h, int n, int rows, void* stream,
+                     const ExpertScales* scales = nullptr);
+#else
+inline bool situ_half_rows(const float*, void*, int, int, float, float, void*, const ExpertScales* = nullptr) { return false; }
+inline bool swiglu_clamp_half_rows(const float*, void*, int, int, float, void*, const ExpertScales* = nullptr) { return false; }
+inline bool geglu_half_rows(const float*, void*, int, int, void*, const ExpertScales* = nullptr) { return false; }
+#endif
 /// Inkling 2's activation (SiTU) for the same rows: out = beta * tanh(gate / beta) * sigmoid(gate) * lb * tanh(up /
 /// lb), each row's gate and up values times its expert's scales first.  Declared here because the experts' shared
 /// code calls it (Engine::situ_beta_); the kernel is inkling2.cu's, and Metal has none.

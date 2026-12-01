@@ -86,6 +86,50 @@ int main(int argc,char**) {
     ck(g::metal::register_indirect(table.ptr,&source_ptr,1));
     ck(g::graph_launch(exec,b));ck(g::stream_synchronize(b));assert(y.read<int>(1)[0]==42);
     ck(g::graph_exec_destroy(exec));
+    // Unflushed cross-stream Op::Wait inside graph_launch flushes owner safely without ABBA lock inversion.
+    {
+        g::Stream s1, s2, s3;
+        ck(g::stream_create(&s1)); ck(g::stream_create(&s2)); ck(g::stream_create(&s3));
+        Buffer b1(128), b2(128), b3(128);
+        g::Event e1, e2;
+        ck(g::event_create(&e1)); ck(g::event_create(&e2));
+        g::Graph wg1, wg2; g::GraphExec we1, we2;
+        ck(g::begin_capture(s2));
+        ck(g::stream_wait_event(s2, e1));
+        ck(g::memcpy_async(b2.ptr, b1.ptr, 128, g::kDeviceToDevice, s2));
+        ck(g::end_capture(s2, &wg1));
+        ck(g::graph_instantiate(&we1, wg1)); ck(g::graph_destroy(wg1));
+        ck(g::begin_capture(s3));
+        ck(g::stream_wait_event(s3, e2));
+        ck(g::memcpy_async(b3.ptr, b2.ptr, 128, g::kDeviceToDevice, s3));
+        ck(g::end_capture(s3, &wg2));
+        ck(g::graph_instantiate(&we2, wg2)); ck(g::graph_destroy(wg2));
+        for (int iter = 0; iter < 50; ++iter) {
+            const unsigned char v = static_cast<unsigned char>(iter + 1);
+            std::atomic<bool> r1{false}, r2{false};
+            std::thread t1([&] {
+                ck(g::memset_async(b1.ptr, v, 128, s1));
+                ck(g::event_record(e1, s1));
+                r1.store(true, std::memory_order_release);
+            });
+            std::thread t2([&] {
+                while (!r1.load(std::memory_order_acquire)) {}
+                ck(g::graph_launch(we1, s2));
+                ck(g::event_record(e2, s2));
+                r2.store(true, std::memory_order_release);
+            });
+            std::thread t3([&] {
+                while (!r2.load(std::memory_order_acquire)) {}
+                ck(g::graph_launch(we2, s3));
+            });
+            t1.join(); t2.join(); t3.join();
+            ck(g::device_synchronize());
+            for (auto got : b3.read<unsigned char>(128)) assert(got == v);
+        }
+        ck(g::graph_exec_destroy(we1)); ck(g::graph_exec_destroy(we2));
+        ck(g::event_destroy(e1)); ck(g::event_destroy(e2));
+        ck(g::stream_destroy(s1)); ck(g::stream_destroy(s2)); ck(g::stream_destroy(s3));
+    }
     // Explicit-stream encoding can run alongside device synchronization.
     std::atomic<bool> done=false;
     std::thread producer([&]{for(int i=0;i<50;++i)ck(g::memset_async(y.ptr,i,128,b));done=true;});

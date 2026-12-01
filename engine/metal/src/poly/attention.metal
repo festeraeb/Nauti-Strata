@@ -18,7 +18,61 @@ kernel void poly_store(constant Args& a [[buffer(0)]],uint i [[thread_position_i
         if(!lane) static_cast<device half*>(a.p[2])[j/32]=half(d);
     }
 }
-kernel void poly_rope(constant Args& a [[buffer(0)]],uint head [[threadgroup_position_in_grid]],uint lane [[thread_index_in_threadgroup]]) {
+kernel void poly_store_q4(constant Args& a [[buffer(0)]],uint gb [[thread_position_in_grid]]) {
+    const int nb=a.dim/32;
+    if(int(gb)>=nb*a.rows) return;
+    const int trow=int(gb)/nb,blk=int(gb)%nb;
+    long row=(a.p[3]?*static_cast<device const long*>(a.p[3]):a.pos)+trow;
+    if(a.ring>0) row%=a.ring;
+    device const float* xr=static_cast<device const float*>(a.p[0])+ulong(trow)*a.dim+blk*32;
+    float amax=0.0f,mval=0.0f;
+    for(int j=0;j<32;++j) {
+        const float v=xr[j],av=abs(v);
+        if(av>amax || (av==amax && v>mval)) { amax=av; mval=v; }
+    }
+    const float d=mval/-8.0f,id=d!=0.0f?1.0f/d:0.0f;
+    device uchar* dst=static_cast<device uchar*>(a.p[1])+(ulong(row)*nb+blk)*18;
+    *reinterpret_cast<device half*>(dst)=half(d);
+    for(int j=0;j<16;++j) {
+        const int q0=int(trunc(xr[j]*id+8.5f)),q1=int(trunc(xr[j+16]*id+8.5f));
+        dst[2+j]=uchar(clamp(q0,0,15)|(clamp(q1,0,15)<<4));
+    }
+}
+kernel void poly_dequant_q4_to_q8(constant Args& a [[buffer(0)]],uint gb [[thread_position_in_grid]]) {
+    const int nb=a.dim/32;
+    if(int(gb)>=nb*a.rows) return;
+    const int trow=int(gb)/nb,blk=int(gb)%nb;
+    const long row=a.p[3]?(*static_cast<device const long*>(a.p[3])+trow):long(trow);
+    device const uchar* b=static_cast<device const uchar*>(a.p[0])+(ulong(row)*nb+blk)*18;
+    static_cast<device half*>(a.p[2])[ulong(row)*nb+blk]=*reinterpret_cast<device const half*>(b);
+    device char* cr=static_cast<device char*>(a.p[1])+ulong(row)*a.dim+blk*32;
+    for(int j=0;j<16;++j) {
+        const uchar byte=b[2+j];
+        cr[j]=char(int(byte&0x0Fu)-8);
+        cr[j+16]=char(int(byte>>4)-8);
+    }
+}
+kernel void poly_merge_attn_piece(constant Args& a [[buffer(0)]],uint row [[threadgroup_position_in_grid]],
+                                  uint tid [[thread_index_in_threadgroup]],uint nt [[threads_per_threadgroup]]) {
+    device float* acc_out=static_cast<device float*>(a.p[0]);
+    device float* acc_ml=static_cast<device float*>(a.p[1]);
+    device const float* piece_out=static_cast<device const float*>(a.p[2]);
+    device const float* piece_ml=static_cast<device const float*>(a.p[3]);
+    const float m0=acc_ml[2*ulong(row)+0],s0=acc_ml[2*ulong(row)+1];
+    const float m1=piece_ml[2*ulong(row)+0],s1=piece_ml[2*ulong(row)+1];
+    if(s1<=0.0f || m1==-INFINITY) return;
+    threadgroup_barrier(mem_flags::mem_device);
+    if(s0<=0.0f || m0==-INFINITY) {
+        for(int i=int(tid);i<a.dim;i+=int(nt)) acc_out[ulong(row)*a.dim+i]=piece_out[ulong(row)*a.dim+i];
+        if(tid==0) { acc_ml[2*ulong(row)+0]=m1; acc_ml[2*ulong(row)+1]=s1; }
+        return;
+    }
+    const float mx=max(m0,m1),w0=s0*exp(m0-mx),w1=s1*exp(m1-mx),s=w0+w1;
+    for(int i=int(tid);i<a.dim;i+=int(nt))
+        acc_out[ulong(row)*a.dim+i]=s>0.0f?(w0*acc_out[ulong(row)*a.dim+i]+w1*piece_out[ulong(row)*a.dim+i])/s:0.0f;
+    if(tid==0) { acc_ml[2*ulong(row)+0]=mx; acc_ml[2*ulong(row)+1]=s; }
+}
+kernel void poly_rope(constant Args& a [[buffer(0)]],uint head [[threadgroup_position_in_grid]],uint lane [[thread_index_in_simdgroup]]) {
     device const float* x=static_cast<device float*>(a.p[0])+ulong(head)*a.stride;
     device const float* w=static_cast<device float*>(a.p[1]);
     device float* y=static_cast<device float*>(a.p[2])+ulong(head)*a.dim;
@@ -45,75 +99,92 @@ kernel void poly_rope(constant Args& a [[buffer(0)]],uint head [[threadgroup_pos
 inline float cache_value(device void* raw,device void* codes,device void* scales,ulong at) {
     return codes?float(static_cast<device char*>(codes)[at])*float(static_cast<device half*>(scales)[at/32]):float(static_cast<device half*>(raw)[at]);
 }
-// One threadgroup per query head and token, with an online softmax, so the scratch does not grow with the context.
-// Its SIMD groups take every g-th key (g = the SIMD groups in it), each with a softmax of its own, and the first
-// merges the g of them through threadgroup memory: a long context's keys are read g at a time instead of one by
-// one.  With one SIMD group the keys go in order, as they did before there were more.  PER: a lane's share of a
-// head (head dimension / 32 at most), so a head of up to 256 values keeps 8 floats a lane and not 32.
-// With `stride` splits (p[9] their scratch), threadgroup z takes the z-th of that many runs of the token's keys
-// and leaves its maximum, denominator and unnormalized sums there for poly_attention_join: a SIMD group walks its
-// keys at about 3 us a key at heads of 256 (M5 Ultra), so a token's keys go to many threadgroups.
-template<int PER>
+// One threadgroup per (kv head * gqa_tile, token, split), grouping up to G_MAX query heads in VGPRs so K and V are
+// read & dequantized once across G_MAX query heads.
+template<int PER,int G_MAX>
 kernel void poly_attention(constant Args& a [[buffer(0)]],threadgroup float* part [[threadgroup(0)]],
                            uint3 group [[threadgroup_position_in_grid]],uint lane [[thread_index_in_simdgroup]],
                            uint sg [[simdgroup_index_in_threadgroup]],uint groups [[simdgroups_per_threadgroup]]) {
-    int h=group.x,t=group.y,kh=h/(a.heads/a.kv);
-    device const float* q=static_cast<device float*>(a.p[0])+(ulong(t)*a.heads+h)*a.dim;
-    device float* out=static_cast<device float*>(a.p[3])+(ulong(t)*a.heads+h)*a.dim;
+    const int per_kv=a.heads/a.kv,n_gqa=(per_kv+G_MAX-1)/G_MAX;
+    const int kh=int(group.x)/n_gqa,gt=int(group.x)%n_gqa,hp0=gt*G_MAX,nh_tile=min(G_MAX,per_kv-hp0);
+    const int t=int(group.y);
+    const ulong head0=ulong(t)*a.heads+ulong(kh*per_kv+hp0);
     long start=a.p[4]?*static_cast<device long*>(a.p[4]):a.pos,own=start+t;
     long lo=a.window>0?max(0L,own-a.window+1):0,hi=a.whole?start+a.rows-1:own;
     const int splits=max(a.stride,1);
-    device float* run=splits>1?static_cast<device float*>(a.p[9])+((ulong(t)*a.heads+h)*splits+group.z)*(a.dim+2):nullptr;
-    if(run) {   // this threadgroup's run of the keys (none: an empty run)
+    if(splits>1) {
         const long span=(hi-lo+splits)/splits,first=lo+long(group.z)*span;
         hi=min(hi,first+span-1);lo=first;
     }
-    // the SIMD groups that take keys: one to each 128 of this token's, so that a short context reads its keys in
-    // order in one group and skips the merge, as before (the same for the whole threadgroup: one token); a run of
-    // a split, one to each 8
-    const long per=run?8:128;
+    const long per=splits>1?8:128;
     const uint used=uint(clamp((hi-lo+per)/per,1L,long(groups)));
     if(used==1 && sg) return;
-    float acc[PER]={0},query[PER];
-    for(int d=lane;d<a.dim;d+=32) query[d/32]=q[d];
-    float maximum=-INFINITY,denom=0;
+    float acc[G_MAX][PER],query[G_MAX][PER],maximum[G_MAX],denom[G_MAX];
+    for(int hp=0;hp<G_MAX;++hp) {
+        maximum[hp]=-INFINITY;denom[hp]=0.0f;
+        for(int k=0;k<PER;++k) acc[hp][k]=0.0f;
+        if(hp<nh_tile) {
+            device const float* q=static_cast<device float*>(a.p[0])+(head0+hp)*a.dim;
+            for(int d=lane;d<a.dim;d+=32) query[hp][d/32]=q[d];
+        } else {
+            for(int k=0;k<PER;++k) query[hp][k]=0.0f;
+        }
+    }
     for(long p=lo+long(sg);sg<used && p<=hi;p+=long(used)) {
         ulong offset=(ulong(a.ring?p%a.ring:p)*a.kv+kh)*a.dim;
-        float dot=0;
-        for(int d=lane;d<a.dim;d+=32) dot+=query[d/32]*cache_value(a.p[1],a.p[5],a.p[6],offset+d);
-        dot=simd_sum(dot)*a.scale;
-        float next=max(maximum,dot),keep=exp(maximum-next),weight=exp(dot-next);
-        denom=denom*keep+weight; maximum=next;
-        for(int d=lane;d<a.dim;d+=32) acc[d/32]=acc[d/32]*keep+weight*cache_value(a.p[2],a.p[7],a.p[8],offset+d);
+        float kv_reg[PER];
+        for(int d=lane;d<a.dim;d+=32) kv_reg[d/32]=cache_value(a.p[1],a.p[5],a.p[6],offset+d);
+        float keep[G_MAX],weight[G_MAX];
+        for(int hp=0;hp<nh_tile;++hp) {
+            float dot=0;
+            for(int d=lane;d<a.dim;d+=32) dot+=query[hp][d/32]*kv_reg[d/32];
+            dot=simd_sum(dot)*a.scale;
+            float next=max(maximum[hp],dot);
+            keep[hp]=exp(maximum[hp]-next);weight[hp]=exp(dot-next);
+            denom[hp]=denom[hp]*keep[hp]+weight[hp];maximum[hp]=next;
+        }
+        for(int d=lane;d<a.dim;d+=32) kv_reg[d/32]=cache_value(a.p[2],a.p[7],a.p[8],offset+d);
+        for(int hp=0;hp<nh_tile;++hp) {
+            const float kp=keep[hp],wt=weight[hp];
+            for(int d=lane;d<a.dim;d+=32) acc[hp][d/32]=acc[hp][d/32]*kp+wt*kv_reg[d/32];
+        }
     }
     if(used==1) {
-        if(run) {
-            if(!lane) { run[0]=maximum;run[1]=denom; }
-            for(int d=lane;d<a.dim;d+=32) run[2+d]=acc[d/32];
-            return;
+        for(int hp=0;hp<nh_tile;++hp) {
+            if(splits>1) {
+                device float* run=static_cast<device float*>(a.p[9])+((head0+hp)*splits+group.z)*(a.dim+2);
+                if(!lane) { run[0]=maximum[hp];run[1]=denom[hp]; }
+                for(int d=lane;d<a.dim;d+=32) run[2+d]=acc[hp][d/32];
+            } else {
+                device float* out=static_cast<device float*>(a.p[3])+(head0+hp)*a.dim;
+                for(int d=lane;d<a.dim;d+=32) out[d]=acc[hp][d/32]/denom[hp];
+            }
         }
-        for(int d=lane;d<a.dim;d+=32) out[d]=acc[d/32]/denom;
         return;
     }
-    // part: each SIMD group's maximum, its denominator, then its dim sums; a group past `used` writes nothing
     threadgroup float* m=part;
-    threadgroup float* l=part+groups;
-    threadgroup float* v=part+2*groups;
+    threadgroup float* l=part+nh_tile*used;
+    threadgroup float* v=part+2*nh_tile*used;
     if(sg<used) {
-        if(lane==0) {m[sg]=maximum;l[sg]=denom;}
-        for(int d=lane;d<a.dim;d+=32) v[sg*a.dim+d]=acc[d/32];
+        for(int hp=0;hp<nh_tile;++hp) {
+            if(lane==0) { m[ulong(hp)*used+sg]=maximum[hp];l[ulong(hp)*used+sg]=denom[hp]; }
+            for(int d=lane;d<a.dim;d+=32) v[(ulong(hp)*used+sg)*a.dim+d]=acc[hp][d/32];
+        }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(sg) return;
-    float top=-INFINITY,total=0;
-    for(uint g=0;g<used;++g) top=max(top,m[g]);
-    for(uint g=0;g<used;++g) total+=l[g]*exp(m[g]-top);
-    if(run && !lane) { run[0]=top;run[1]=total; }
-    for(int d=lane;d<a.dim;d+=32) {
-        float sum=0;
-        for(uint g=0;g<used;++g) sum+=v[g*a.dim+d]*exp(m[g]-top);
-        if(run) run[2+d]=sum;
-        else out[d]=sum/total;
+    for(int hp=int(sg);hp<nh_tile;hp+=int(groups)) {
+        float top=-INFINITY,total=0;
+        for(uint g=0;g<used;++g) top=max(top,m[ulong(hp)*used+g]);
+        for(uint g=0;g<used;++g) total+=l[ulong(hp)*used+g]*exp(m[ulong(hp)*used+g]-top);
+        device float* run=splits>1?static_cast<device float*>(a.p[9])+((head0+hp)*splits+group.z)*(a.dim+2):nullptr;
+        device float* out=static_cast<device float*>(a.p[3])+(head0+hp)*a.dim;
+        if(run && !lane) { run[0]=top;run[1]=total; }
+        for(int d=lane;d<a.dim;d+=32) {
+            float sum=0;
+            for(uint g=0;g<used;++g) sum+=v[(ulong(hp)*used+g)*a.dim+d]*exp(m[ulong(hp)*used+g]-top);
+            if(run) run[2+d]=sum;
+            else out[d]=sum/total;
+        }
     }
 }
 // The splits' runs of a head and token (poly_attention with stride splits) into its output; an empty run has a
@@ -132,6 +203,5 @@ kernel void poly_attention_join(constant Args& a [[buffer(0)]],uint2 group [[thr
         out[d]=sum/total;
     }
 }
-typedef decltype(poly_attention<32>) poly_attention_t;
-template [[host_name("poly_attention")]] kernel poly_attention_t poly_attention<32>;
-template [[host_name("poly_attention_256")]] kernel poly_attention_t poly_attention<8>;
+template [[host_name("poly_attention")]] kernel decltype(poly_attention<32,1>) poly_attention<32,1>;
+template [[host_name("poly_attention_256")]] kernel decltype(poly_attention<8,4>) poly_attention<8,4>;
