@@ -917,12 +917,13 @@ inline uchar e4m3_of(float x) {
     return s | uchar((e << 3) | m);
 }
 
-inline void store_kv_head(device const float* v, device uchar* cache, long cell, int heads, int dim, int h, int fmt,
+template <int FMT>
+inline void store_kv_head(device const float* v, device uchar* cache, long cell, int heads, int dim, int h,
                           threadgroup float* part, uint tid, uint nt) {
-    if (fmt == 0) {
+    if (FMT == 0) {
         device half* to = reinterpret_cast<device half*>(cache) + (ulong(cell) * heads + h) * dim;
         for (int i = int(tid); i < dim; i += int(nt)) to[i] = half(v[i]);
-    } else if (fmt == 1) {
+    } else if (FMT == 1) {
         float a = 0.0f;
         for (int i = int(tid); i < dim; i += int(nt)) a = max(a, abs(v[i]));
         a = tg_max(a, part, tid, nt);
@@ -930,7 +931,7 @@ inline void store_kv_head(device const float* v, device uchar* cache, long cell,
         device uchar* row = cache + ulong(cell) * (ulong(heads) * dim + ulong(heads) * 4);
         for (int i = int(tid); i < dim; i += int(nt)) row[ulong(h) * dim + i] = e4m3_of(v[i] * inv);
         if (tid == 0) reinterpret_cast<device float*>(row + ulong(heads) * dim)[h] = sc;
-    } else if (fmt == 2) {
+    } else if (FMT == 2) {
         device uchar* row = cache + ulong(cell) * (ulong(heads) * dim + ulong(heads) * dim / 16);
         for (int i = int(tid); i < dim; i += int(nt)) {
             const float x = v[i];
@@ -956,18 +957,19 @@ inline void store_kv_head(device const float* v, device uchar* cache, long cell,
     }
 }
 
-inline void store_kv_reg(float x, device uchar* cache, long cell, int heads, int dim, int h, int fmt,
+template <int FMT>
+inline void store_kv_reg(float x, device uchar* cache, long cell, int heads, int dim, int h,
                          threadgroup float* part, uint tid, uint nt) {
     const int i = int(tid);
-    if (fmt == 0) {
+    if (FMT == 0) {
         if (i < dim) reinterpret_cast<device half*>(cache)[(ulong(cell) * heads + h) * dim + i] = half(x);
-    } else if (fmt == 1) {
+    } else if (FMT == 1) {
         const float a = tg_max(i < dim ? abs(x) : 0.0f, part, tid, nt);
         const float sc = a > 0.0f ? a / 448.0f : 1.0f, inv = 1.0f / sc;
         device uchar* row = cache + ulong(cell) * (ulong(heads) * dim + ulong(heads) * 4);
         if (i < dim) row[ulong(h) * dim + i] = e4m3_of(x * inv);
         if (tid == 0) reinterpret_cast<device float*>(row + ulong(heads) * dim)[h] = sc;
-    } else if (fmt == 2) {
+    } else if (FMT == 2) {
         device uchar* row = cache + ulong(cell) * (ulong(heads) * dim + ulong(heads) * dim / 16);
         const float d = simd_max(i < dim ? abs(x) : 0.0f) / 127.0f;
         const float id = d != 0.0f ? 1.0f / d : 0.0f;
@@ -993,6 +995,7 @@ inline void store_kv_reg(float x, device uchar* cache, long cell, int heads, int
 
 // ink_clips(): job j's x p[3j], scale p[3j + 1], cache p[3j + 2]; p[12] at; n: dim[4], heads[4], rms[4], rows, ring, fmt;
 // f: thr[4], alpha[4], floor[4], eps; pos.  A token's head of a job a threadgroup of 128.
+template <int FMT>
 kernel void ink_clips(constant Args& a [[buffer(0)]], uint grp [[threadgroup_position_in_grid]],
                       uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]]) {
     threadgroup float part[32];
@@ -1013,12 +1016,13 @@ kernel void ink_clips(constant Args& a [[buffer(0)]], uint grp [[threadgroup_pos
     threadgroup_barrier(mem_flags::mem_device);
     long cell = (at ? at[0] : a.pos) + row;
     if (a.n[13] > 0) cell %= a.n[13];
-    store_kv_head(v, P<uchar>(a, 3 * j + 2), cell, heads, dim, head, a.n[14], part, tid, nt);
+    store_kv_head<FMT>(v, P<uchar>(a, 3 * j + 2), cell, heads, dim, head, part, tid, nt);
 }
 
 // ink_qkv(): one token.  p: q, q_scale, r, r_scale, kraw, vraw, kstate, vstate, kw, vw, kdyn, vdyn, k, v, keys, vals,
 // at; n: n_head, n_kv, dim, n_rel, taps, ring, _, _, fmt; f: qk_thr, rel_thr, alpha, floor, eps, k_norm, v_norm; pos.
 // Threadgroups [0, n_head) Q's heads, then K's n_kv, V's n_kv, and the relative positions' n_head; 128 threads.
+template <int FMT>
 kernel void ink_qkv(constant Args& a [[buffer(0)]], uint grp [[threadgroup_position_in_grid]],
                     uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]]) {
     threadgroup float part[32];
@@ -1049,7 +1053,7 @@ kernel void ink_qkv(constant Args& a [[buffer(0)]], uint grp [[threadgroup_posit
         if (is_v) rms_head(head, dim, a.f[4], part, tid, nt);
         else clip_head(head, nullptr, a.f[0], dim, 0.0f, 1.0f, p, part, tid, nt);
         threadgroup_barrier(mem_flags::mem_device);
-        store_kv_head(head, P<uchar>(a, is_v ? 15 : 14), ring > 0 ? p % ring : p, n_kv, dim, h, a.n[8], part, tid, nt);
+        store_kv_head<FMT>(head, P<uchar>(a, is_v ? 15 : 14), ring > 0 ? p % ring : p, n_kv, dim, h, part, tid, nt);
         return;
     }
     b -= 2 * n_kv;
@@ -1061,11 +1065,12 @@ kernel void ink_qkv(constant Args& a [[buffer(0)]], uint grp [[threadgroup_posit
 // ink_qkv_win(): fused window (2..8 rows of one sequence) K/V conv + snapshots + Q/K/V/R clips + KV cache store.
 // Grid: {2 * rows * n_head + 2 * n_kv, 1, 1}, threads 128.  p[0..16] match ink_qkv, p[17] ksnap, p[18] vsnap;
 // n[6] rows, n[7] snap_bits, n[8] fmt; stride snap_stride.  Bit-identical to ink_conv_few + ink_clips.
+template <int FMT>
 kernel void ink_qkv_win(constant Args& a [[buffer(0)]], uint grp [[threadgroup_position_in_grid]],
                         uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]]) {
     threadgroup float part[32];
     const int n_head = a.n[0], n_kv = a.n[1], dim = a.n[2], n_rel = a.n[3], taps = a.n[4], ring = a.n[5],
-              rows = a.n[6], fmt = a.n[8];
+              rows = a.n[6];
     device const long* at = P<long>(a, 16);
     int b = int(grp);
     if (b < rows * n_head) {
@@ -1103,7 +1108,7 @@ kernel void ink_qkv_win(constant Args& a [[buffer(0)]], uint grp [[threadgroup_p
             }
             long cell = (at ? at[0] : a.pos) + t;
             if (ring > 0) cell %= ring;
-            store_kv_reg(v, cache, cell, n_kv, dim, h, fmt, part, tid, nt);
+            store_kv_reg<FMT>(v, cache, cell, n_kv, dim, h, part, tid, nt);
         }
         if (int(tid) < dim) conv_states(x, state, snap, a.stride, uint(a.n[7]), channels, taps, rows, c);
         return;
@@ -1115,6 +1120,11 @@ kernel void ink_qkv_win(constant Args& a [[buffer(0)]], uint grp [[threadgroup_p
     clip_head(P<float>(a, 2) + (ulong(row) * n_head + head) * n_rel, rs ? rs + ulong(head) * n_rel : nullptr, a.f[1],
               n_rel, a.f[2], a.f[3], p, part, tid, nt);
 }
+#define INK_KV_STORE(FMT) \
+    template [[host_name("ink_clips_" #FMT)]] kernel decltype(ink_clips<FMT>) ink_clips<FMT>; \
+    template [[host_name("ink_qkv_" #FMT)]] kernel decltype(ink_qkv<FMT>) ink_qkv<FMT>; \
+    template [[host_name("ink_qkv_win_" #FMT)]] kernel decltype(ink_qkv_win<FMT>) ink_qkv_win<FMT>;
+INK_KV_STORE(0) INK_KV_STORE(1) INK_KV_STORE(2) INK_KV_STORE(3)
 
 // ---- elementwise: n[0] the kind, stride the count ----
 // 0: x *= sigmoid(gate) (p x, gate); 1: an fp16 ring's rows (p x, cache; n[1] n, n[2] ring; pos); 2: the soft cap
@@ -1193,15 +1203,15 @@ kernel void ink_situ_half(constant SituArgs& a [[buffer(0)]], uint2 g [[thread_p
 // ink_attn_join, else the softmax's extra term of score 0 and the gate are taken here.
 inline long ink_pos(constant Args& a, int t) { return a.p[8] ? P<long>(a, 8)[2 * t] : a.pos + t; }
 
-template <int PER>
-inline void ink_kv_load(device const uchar* cache, long cell, int nkv, int dim, int g, uint l8, int fmt, thread float* out) {
-    if (fmt == 0) {
+template <int PER, int FMT>
+inline void ink_kv_load(device const uchar* cache, long cell, int nkv, int dim, int g, uint l8, thread float* out) {
+    if (FMT == 0) {
         device const half4* p4 = reinterpret_cast<device const half4*>(reinterpret_cast<device const half*>(cache) + (ulong(cell) * nkv + g) * dim + l8 * PER);
         for (int c = 0; c < PER / 4; ++c) {
             const float4 f = float4(p4[c]);
             out[4 * c] = f.x; out[4 * c + 1] = f.y; out[4 * c + 2] = f.z; out[4 * c + 3] = f.w;
         }
-    } else if (fmt == 1) {
+    } else if (FMT == 1) {
         device const uchar* row = cache + ulong(cell) * (ulong(nkv) * dim + ulong(nkv) * 4);
         const float sc = reinterpret_cast<device const float*>(row + ulong(nkv) * dim)[g];
         device const uchar4* p4 = reinterpret_cast<device const uchar4*>(row + ulong(g) * dim + l8 * PER);
@@ -1210,7 +1220,7 @@ inline void ink_kv_load(device const uchar* cache, long cell, int nkv, int dim, 
             out[4 * c] = e4m3_val(u.x) * sc; out[4 * c + 1] = e4m3_val(u.y) * sc;
             out[4 * c + 2] = e4m3_val(u.z) * sc; out[4 * c + 3] = e4m3_val(u.w) * sc;
         }
-    } else if (fmt == 2) {
+    } else if (FMT == 2) {
         device const uchar* row = cache + ulong(cell) * (ulong(nkv) * dim + ulong(nkv) * dim / 16);
         const int col0 = int(l8) * PER;
         const float sc = float(reinterpret_cast<device const half*>(row + ulong(nkv) * dim)[(ulong(g) * dim + col0) >> 5]);
@@ -1237,12 +1247,12 @@ inline void ink_kv_load(device const uchar* cache, long cell, int nkv, int dim, 
     }
 }
 
-template <int PER, int G>   // a lane's values of a head: dim / 8; G = max query heads per GQA tile (1..4)
+template <int PER, int G, int FMT>   // a lane's values of a head: dim / 8; G = max query heads per GQA tile (1..4)
 kernel void ink_attn(constant Args& a [[buffer(0)]], threadgroup float* sh [[threadgroup(0)]],
                      uint3 grp [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
                      uint sg [[simdgroup_index_in_threadgroup]], uint groups [[simdgroups_per_threadgroup]]) {
     const int nh = a.n[1], nkv = a.n[2], dim = a.n[3], nrel = a.n[4], extent = a.n[5], window = a.n[6],
-              ring = a.n[7], splits = a.n[8], fmt = a.n[10];
+              ring = a.n[7], splits = a.n[8];
     const int per = nh / nkv, n_gqa = (per + G - 1) / G;
     const int g = int(grp.x) / n_gqa, gt = int(grp.x) % n_gqa, hp0 = gt * G, nh_tile = min(G, per - hp0);
     const int t = grp.y, z = grp.z;
@@ -1280,8 +1290,8 @@ kernel void ink_attn(constant Args& a [[buffer(0)]], threadgroup float* sh [[thr
         const bool valid = j <= hi;
         float k[PER], v[PER], rb[4];
         const long cell = ring > 0 ? (valid ? j : hi) % ring : (valid ? j : hi);
-        ink_kv_load<PER>(keys, cell, nkv, dim, g, l8, fmt, k);
-        ink_kv_load<PER>(vals, cell, nkv, dim, g, l8, fmt, v);
+        ink_kv_load<PER, FMT>(keys, cell, nkv, dim, g, l8, k);
+        ink_kv_load<PER, FMT>(vals, cell, nkv, dim, g, l8, v);
         const long dist = p - j;
         for (int c = 0; c < 4; ++c) {
             const int i = l8 * 4 + c;
@@ -1372,20 +1382,21 @@ kernel void ink_attn(constant Args& a [[buffer(0)]], threadgroup float* sh [[thr
         if (a.p[10]) q8_put(P<uchar>(a, 10), int(head * dim) + d, y);
     }
 }
-#define INK_ATTN_G(G) \
-    template [[host_name("ink_attn_128_g_" #G)]] kernel decltype(ink_attn<16, G>) ink_attn<16, G>; \
-    template [[host_name("ink_attn_64_g_" #G)]] kernel decltype(ink_attn<8, G>) ink_attn<8, G>;
+#define INK_ATTN_GF(G, FMT) \
+    template [[host_name("ink_attn_128_g_" #G "_" #FMT)]] kernel decltype(ink_attn<16, G, FMT>) ink_attn<16, G, FMT>; \
+    template [[host_name("ink_attn_64_g_" #G "_" #FMT)]] kernel decltype(ink_attn<8, G, FMT>) ink_attn<8, G, FMT>;
+#define INK_ATTN_G(G) INK_ATTN_GF(G, 0) INK_ATTN_GF(G, 1) INK_ATTN_GF(G, 2) INK_ATTN_GF(G, 3)
 INK_ATTN_G(1) INK_ATTN_G(2) INK_ATTN_G(3) INK_ATTN_G(4)
 
 // Single- and multi-token (up to 8 rows) fused attention + split join for dim=128 with GQA head grouping:
 // one threadgroup per (kv_head * gqa_tile, row) (grid n_kv * n_gqa x rows).
-template <int G>
+template <int G, int FMT>
 kernel void ink_attn_128_fused(constant Args& a [[buffer(0)]], threadgroup float* sh [[threadgroup(0)]],
                                uint2 grp [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
                                uint sg [[simdgroup_index_in_threadgroup]]) {
     constexpr int PER = 16;
     const int nh = a.n[1], nkv = a.n[2], dim = a.n[3], nrel = a.n[4], extent = a.n[5], window = a.n[6],
-              ring = a.n[7], splits = a.n[8], sub_groups = a.n[9], fmt = a.n[10];
+              ring = a.n[7], splits = a.n[8], sub_groups = a.n[9];
     const int per = nh / nkv, n_gqa = (per + G - 1) / G;
     const int g = int(grp.x) / n_gqa, gt = int(grp.x) % n_gqa, hp0 = gt * G, nh_tile = min(G, per - hp0);
     const int t = int(grp.y);
@@ -1423,7 +1434,7 @@ kernel void ink_attn_128_fused(constant Args& a [[buffer(0)]], threadgroup float
         if (!valid) continue;
         float kv[PER], rb[4], w_head[G];
         const long cell = ring > 0 ? j % ring : j;
-        ink_kv_load<PER>(keys, cell, nkv, dim, g, l8, fmt, kv);
+        ink_kv_load<PER, FMT>(keys, cell, nkv, dim, g, l8, kv);
         const long dist = p - j;
         for (int c = 0; c < 4; ++c) {
             const int i = l8 * 4 + c;
@@ -1443,7 +1454,7 @@ kernel void ink_attn_128_fused(constant Args& a [[buffer(0)]], threadgroup float
             w_head[hp] = w;
             for (int c = 0; c < PER; ++c) acc[hp][c] *= keep;
         }
-        ink_kv_load<PER>(vals, cell, nkv, dim, g, l8, fmt, kv);
+        ink_kv_load<PER, FMT>(vals, cell, nkv, dim, g, l8, kv);
         for (int hp = 0; hp < nh_tile; ++hp) {
             const float w = w_head[hp];
             for (int c = 0; c < PER; ++c) acc[hp][c] += w * kv[c];
@@ -1522,9 +1533,135 @@ kernel void ink_attn_128_fused(constant Args& a [[buffer(0)]], threadgroup float
         }
     }
 }
-#define INK_FUSED_G(G) \
-    template [[host_name("ink_attn_128_fused_g_" #G)]] kernel decltype(ink_attn_128_fused<G>) ink_attn_128_fused<G>;
+#define INK_FUSED_GF(G, FMT) \
+    template [[host_name("ink_attn_128_fused_g_" #G "_" #FMT)]] kernel decltype(ink_attn_128_fused<G, FMT>) ink_attn_128_fused<G, FMT>;
+#define INK_FUSED_G(G) INK_FUSED_GF(G, 0) INK_FUSED_GF(G, 1) INK_FUSED_GF(G, 2) INK_FUSED_GF(G, 3)
 INK_FUSED_G(1) INK_FUSED_G(2) INK_FUSED_G(3) INK_FUSED_G(4)
+
+// Exact 1-head-per-TG FP16 fused attention + split join (dual K/V load overlap, branchless warp shuffle).
+kernel void ink_attn_128_fused_1h_0(constant Args& a [[buffer(0)]], threadgroup float* sh [[threadgroup(0)]],
+                                    uint2 grp [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+                                    uint sg [[simdgroup_index_in_threadgroup]]) {
+    constexpr int PER = 16;
+    const int h = int(grp.x), t = int(grp.y);
+    const int nh = a.n[1], nkv = a.n[2], dim = a.n[3], nrel = a.n[4], extent = a.n[5], window = a.n[6],
+              ring = a.n[7], splits = a.n[8], sub_groups = a.n[9];
+    const int per = nh / nkv;
+    const int g = h / per;
+    const ulong head = ulong(t) * nh + ulong(h);
+    const int z = int(sg) / sub_groups, sub_sg = int(sg) % sub_groups;
+    const long p = ink_pos(a, t);
+    long lo = window > 0 ? max(0L, p - window + 1) : 0, hi = p;
+    const long span = (hi - lo + splits) / splits, first = lo + long(z) * span;
+    hi = min(hi, first + span - 1);
+    lo = first;
+    const uint slot = lane >> 3, l8 = lane & 7;
+    float q[PER], r[4];
+    for (int c = 0; c < PER; ++c) q[c] = P<float>(a, 0)[head * dim + l8 * PER + c] * a.f[0];
+    for (int c = 0; c < 4; ++c) {
+        const int k = l8 * 4 + c;
+        r[c] = k < nrel ? P<float>(a, 1)[head * nrel + k] : 0;
+    }
+    const float sink = P<float>(a, 2)[head];
+    float m = -INFINITY, l = 0, acc[PER];
+    for (int c = 0; c < PER; ++c) acc[c] = 0;
+    device const half* keys = P<half>(a, 3);
+    device const half* vals = P<half>(a, 4);
+    device const float* rel = P<float>(a, 5);
+    const long step = long(sub_groups) * 4;
+    for (long j0 = lo + long(sub_sg) * 4; j0 <= hi; j0 += step) {
+        const long j = j0 + slot;
+        const bool valid = j <= hi;
+        float k[PER], v[PER], rb[4];
+        const ulong at = (ulong(ring > 0 ? (valid ? j : hi) % ring : (valid ? j : hi)) * nkv + g) * dim + l8 * PER;
+        device const half4* k4 = reinterpret_cast<device const half4*>(keys + at);
+        device const half4* v4 = reinterpret_cast<device const half4*>(vals + at);
+        for (int c = 0; c < 4; ++c) {
+            const float4 kf = float4(k4[c]), vf = float4(v4[c]);
+            k[4 * c] = kf.x; k[4 * c + 1] = kf.y; k[4 * c + 2] = kf.z; k[4 * c + 3] = kf.w;
+            v[4 * c] = vf.x; v[4 * c + 1] = vf.y; v[4 * c + 2] = vf.z; v[4 * c + 3] = vf.w;
+        }
+        const long dist = p - j;
+        for (int c = 0; c < 4; ++c) {
+            const int i = l8 * 4 + c;
+            rb[c] = valid && i < nrel && dist < extent ? rel[ulong(dist) * nrel + i] : 0.0f;
+        }
+        float d = 0;
+        for (int c = 0; c < 4; ++c) d += rb[c] * r[c];
+        for (int c = 0; c < PER; ++c) d += q[c] * k[c];
+        d += simd_shuffle_xor(d, 1);
+        d += simd_shuffle_xor(d, 2);
+        d += simd_shuffle_xor(d, 4);
+        if (!valid) continue;
+        d -= sink;
+        const float next = max(m, d), keep = exp(m - next), w = exp(d - next);
+        l = l * keep + w;
+        m = next;
+        for (int c = 0; c < PER; ++c) acc[c] = acc[c] * keep + w * v[c];
+    }
+    float top = max(m, simd_shuffle_xor(m, 8));
+    top = max(top, simd_shuffle_xor(top, 16));
+    const float f = m == -INFINITY ? 0.0f : exp(m - top);
+    float lt = l * f;
+    lt += simd_shuffle_xor(lt, 8);
+    lt += simd_shuffle_xor(lt, 16);
+    const int stride = 2 + dim;
+    threadgroup float* o = sh + ulong(sg) * stride;
+    if (lane == 0) {
+        o[0] = top;
+        o[1] = lt;
+    }
+    if (lt > 0.0f) {
+        for (int c = 0; c < PER; ++c) {
+            float x = acc[c] * f;
+            x += simd_shuffle_xor(x, 8);
+            x += simd_shuffle_xor(x, 16);
+            if (slot == 0) o[2 + l8 * PER + c] = x;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup float* runs = sh + ulong(splits * sub_groups) * stride;
+    if (int(sg) < splits) {
+        const int sz = int(sg);
+        float stop = -INFINITY;
+        for (int s = 0; s < sub_groups; ++s) stop = max(stop, sh[ulong(sz * sub_groups + s) * stride]);
+        float stotal = 0;
+        for (int s = 0; s < sub_groups; ++s) {
+            threadgroup float* os = sh + ulong(sz * sub_groups + s) * stride;
+            if (os[1] > 0) stotal += os[1] * exp(os[0] - stop);
+        }
+        threadgroup float* run = runs + ulong(sz) * stride;
+        if (lane == 0) {
+            run[0] = stop;
+            run[1] = stotal;
+        }
+        for (int d = lane; d < dim; d += 32) {
+            float sum = 0;
+            for (int s = 0; s < sub_groups; ++s) {
+                threadgroup float* os = sh + ulong(sz * sub_groups + s) * stride;
+                if (os[1] > 0) sum += os[2 + d] * exp(os[0] - stop);
+            }
+            run[2 + d] = sum;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg != 0) return;
+    float ftop = 0;
+    for (int s = 0; s < splits; ++s) ftop = max(ftop, runs[ulong(s) * stride]);
+    float ftotal = exp(-ftop);
+    for (int s = 0; s < splits; ++s)
+        if (runs[ulong(s) * stride + 1] > 0) ftotal += runs[ulong(s) * stride + 1] * exp(runs[ulong(s) * stride] - ftop);
+    device const float* gate = P<float>(a, 6);
+    for (int d = lane; d < dim; d += 32) {
+        float sum = 0;
+        for (int s = 0; s < splits; ++s)
+            if (runs[ulong(s) * stride + 1] > 0) sum += runs[ulong(s) * stride + 2 + d] * exp(runs[ulong(s) * stride] - ftop);
+        float y = sum / ftotal;
+        if (gate) y *= sigm(gate[head * dim + d]);
+        P<float>(a, 7)[head * dim + d] = y;
+        if (a.p[10]) q8_put(P<uchar>(a, 10), int(head * dim) + d, y);
+    }
+}
 
 // The splits' runs of a token's head into its output, with the extra term of score 0 and the gate.  A SIMD group a
 // token's head (grid n_head x rows).
@@ -1552,15 +1689,14 @@ kernel void ink_attn_join(constant Args& a [[buffer(0)]], uint2 grp [[threadgrou
 
 // Long-context & SWA-1024 zero-spill vectorized attention with in-TG 8-subgroup reduction and GQA head grouping:
 // grid {n_kv * n_gqa, rows, splits * n_chunks}, threads = 256 (8 SGs), sh = nh_tile * 8 * 132 * 4 B.
-// Each SG reads & dequantizes K/V once across nh_tile query heads in VGPRs -> 3-4x less KV bandwidth & 256 threads.
-template <int G>
+template <int G, int FMT>
 kernel void ink_attn_128_sg8(constant Args& a [[buffer(0)]], threadgroup float* sh [[threadgroup(0)]],
                              uint3 grp [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
                              uint sg [[simdgroup_index_in_threadgroup]]) {
     constexpr int PER = 16;
     constexpr int kSgStride = 132;
     const int nh = a.n[1], nkv = a.n[2], nrel = a.n[4], extent = a.n[5], window = a.n[6], ring = a.n[7],
-              splits = a.n[8], groups = a.n[9], fmt = a.n[10];
+              splits = a.n[8], groups = a.n[9];
     const int per = nh / nkv, n_gqa = (per + G - 1) / G;
     const int g = int(grp.x) / n_gqa, gt = int(grp.x) % n_gqa, hp0 = gt * G, nh_tile = min(G, per - hp0);
     const int t = int(grp.y);
@@ -1604,7 +1740,7 @@ kernel void ink_attn_128_sg8(constant Args& a [[buffer(0)]], threadgroup float* 
         if (!valid) continue;
         const long cell = ring > 0 ? j % ring : j;
         float kv[PER];
-        ink_kv_load<PER>(keys, cell, nkv, 128, g, l8, fmt, kv);
+        ink_kv_load<PER, FMT>(keys, cell, nkv, 128, g, l8, kv);
         float rb[4];
         const long dist = p - j;
         if (has_rel_lane && dist < extent) {
@@ -1631,7 +1767,7 @@ kernel void ink_attn_128_sg8(constant Args& a [[buffer(0)]], threadgroup float* 
             w_head[hp] = w;
             for (int c = 0; c < PER; ++c) acc[hp][c] *= keep;
         }
-        ink_kv_load<PER>(vals, cell, nkv, 128, g, l8, fmt, kv);
+        ink_kv_load<PER, FMT>(vals, cell, nkv, 128, g, l8, kv);
         for (int hp = 0; hp < nh_tile; ++hp) {
             const float w = w_head[hp];
             for (int c = 0; c < PER; ++c) acc[hp][c] += w * kv[c];
@@ -1690,9 +1826,128 @@ kernel void ink_attn_128_sg8(constant Args& a [[buffer(0)]], threadgroup float* 
         *reinterpret_cast<device float4*>(dst + 4 + lane * 4) = sum4;
     }
 }
-#define INK_SG8_G(G) \
-    template [[host_name("ink_attn_128_sg8_g_" #G)]] kernel decltype(ink_attn_128_sg8<G>) ink_attn_128_sg8<G>;
+#define INK_SG8_GF(G, FMT) \
+    template [[host_name("ink_attn_128_sg8_g_" #G "_" #FMT)]] kernel decltype(ink_attn_128_sg8<G, FMT>) ink_attn_128_sg8<G, FMT>;
+#define INK_SG8_G(G) INK_SG8_GF(G, 0) INK_SG8_GF(G, 1) INK_SG8_GF(G, 2) INK_SG8_GF(G, 3)
 INK_SG8_G(1) INK_SG8_G(2) INK_SG8_G(3) INK_SG8_G(4)
+
+// Low-VGPR 1-head-per-SG multi-head TG variant when per * 8 <= 32 (all per query heads share L1 KV in one TG):
+// grid {n_kv, rows, splits * n_chunks}, threads = 32 * per * 8, sh = per * 8 * 132 * 4 B.
+template <int FMT>
+kernel void ink_attn_128_sg8_1h(constant Args& a [[buffer(0)]], threadgroup float* sh [[threadgroup(0)]],
+                                uint3 grp [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+                                uint sg [[simdgroup_index_in_threadgroup]]) {
+    constexpr int PER = 16;
+    constexpr int kSgStride = 132;
+    const int g = int(grp.x), t = int(grp.y);
+    const int nh = a.n[1], nkv = a.n[2], nrel = a.n[4], extent = a.n[5], window = a.n[6], ring = a.n[7],
+              splits = a.n[8], groups = a.n[9];
+    const int n_chunks = groups >> 3;
+    const int z = int(grp.z) / n_chunks, chunk = int(grp.z) % n_chunks;
+    const int per = nh / nkv;
+    const int hp = int(sg) % per, ls = int(sg) / per;
+    const int sub_sg = chunk * 8 + ls;
+    const ulong head = ulong(t) * nh + ulong(g * per + hp);
+    const long p = ink_pos(a, t);
+    long lo = window > 0 ? max(0L, p - window + 1) : 0, hi = p;
+    if (splits > 1) {
+        const long span = (hi - lo + splits) / splits, first = lo + long(z) * span;
+        hi = min(hi, first + span - 1);
+        lo = first;
+    }
+    const uint slot = lane >> 3, l8 = lane & 7;
+    float q[PER], r[4];
+    for (int c = 0; c < PER; ++c) q[c] = P<float>(a, 0)[head * 128 + l8 * PER + c] * a.f[0];
+    for (int c = 0; c < 4; ++c) {
+        const int k = int(l8) * 4 + c;
+        r[c] = k < nrel ? P<float>(a, 1)[head * nrel + k] : 0.0f;
+    }
+    const float sink = P<float>(a, 2)[head];
+    float m = -INFINITY, l = 0.0f, acc[PER];
+    for (int c = 0; c < PER; ++c) acc[c] = 0.0f;
+    device const uchar* keys = P<uchar>(a, 3);
+    device const uchar* vals = P<uchar>(a, 4);
+    device const float* rel = P<float>(a, 5);
+    const bool has_rel_lane = int(l8) * 4 < nrel;
+    const long step = long(groups) * 4;
+    for (long j0 = lo + long(sub_sg) * 4; j0 <= hi; j0 += step) {
+        const long j = j0 + slot;
+        const bool valid = j <= hi;
+        if (!valid) continue;
+        const long cell = ring > 0 ? j % ring : j;
+        float kv[PER];
+        ink_kv_load<PER, FMT>(keys, cell, nkv, 128, g, l8, kv);
+        float d = 0.0f;
+        const long dist = p - j;
+        if (has_rel_lane && dist < extent) {
+            for (int c = 0; c < 4; ++c) {
+                const int i = int(l8) * 4 + c;
+                if (i < nrel) d += rel[ulong(dist) * nrel + i] * r[c];
+            }
+        }
+        for (int c = 0; c < PER; ++c) d += q[c] * kv[c];
+        d += simd_shuffle_xor(d, 1);
+        d += simd_shuffle_xor(d, 2);
+        d += simd_shuffle_xor(d, 4);
+        d -= sink;
+        const float next = max(m, d), keep = exp(m - next), w = exp(d - next);
+        l = l * keep + w;
+        m = next;
+        ink_kv_load<PER, FMT>(vals, cell, nkv, 128, g, l8, kv);
+        for (int c = 0; c < PER; ++c) acc[c] = acc[c] * keep + w * kv[c];
+    }
+    float top = max(m, simd_shuffle_xor(m, 8));
+    top = max(top, simd_shuffle_xor(top, 16));
+    const float f = m == -INFINITY ? 0.0f : exp(m - top);
+    float lt = l * f;
+    lt += simd_shuffle_xor(lt, 8);
+    lt += simd_shuffle_xor(lt, 16);
+    threadgroup float* o = sh + ulong(hp * 8 + ls) * ulong(kSgStride);
+    if (lane == 0) {
+        o[0] = top;
+        o[1] = lt;
+    }
+    if (lt > 0.0f) {
+        for (int c = 0; c < 4; ++c) {
+            float4 xv;
+            for (int b = 0; b < 4; ++b) {
+                float x = acc[4 * c + b] * f;
+                x += simd_shuffle_xor(x, 8);
+                x += simd_shuffle_xor(x, 16);
+                xv[b] = x;
+            }
+            if (slot == 0) *reinterpret_cast<threadgroup float4*>(o + 4 + l8 * PER + 4 * c) = xv;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (int(sg) >= per) return;
+    const int rhp = int(sg);
+    const ulong rhead = ulong(t) * nh + ulong(g * per + rhp);
+    threadgroup const float* base = sh + ulong(rhp * 8) * ulong(kSgStride);
+    float ctop = -INFINITY;
+    for (int s = 0; s < 8; ++s) ctop = max(ctop, base[ulong(s) * kSgStride]);
+    float ctotal = 0.0f;
+    float ew[8];
+    for (int s = 0; s < 8; ++s) {
+        const float ls_v = base[ulong(s) * kSgStride + 1];
+        const float ws = ls_v > 0.0f ? exp(base[ulong(s) * kSgStride] - ctop) : 0.0f;
+        ew[s] = ws;
+        if (ls_v > 0.0f) ctotal += ls_v * ws;
+    }
+    device float* dst = P<float>(a, 9) + ((rhead * ulong(splits) + ulong(z)) * ulong(n_chunks) + ulong(chunk)) * ulong(kSgStride);
+    if (lane == 0) {
+        dst[0] = ctop;
+        dst[1] = ctotal;
+    }
+    if (ctotal > 0.0f) {
+        float4 sum4 = float4(0.0f);
+        for (int s = 0; s < 8; ++s)
+            if (base[ulong(s) * kSgStride + 1] > 0.0f)
+                sum4 += *reinterpret_cast<threadgroup const float4*>(base + ulong(s) * kSgStride + 4 + lane * 4) * ew[s];
+        *reinterpret_cast<device float4*>(dst + 4 + lane * 4) = sum4;
+    }
+}
+template [[host_name("ink_attn_128_sg8_1h_0")]] kernel decltype(ink_attn_128_sg8_1h<0>) ink_attn_128_sg8_1h<0>;
 
 // Fast 1-SIMD-group join for ink_attn_128_sg8 (grid {n_head, rows, 1}, threads = 32, 0 TG mem, 0 barriers):
 // joins splits * n_chunks (8 for SWA-1024, 64 for full 6K-64K) float4-aligned records directly into out (+ optional q8).
@@ -1736,14 +1991,14 @@ kernel void ink_attn_join_sg8(constant Args& a [[buffer(0)]], uint2 grp [[thread
 
 // Multi-row long-context (>2K, rows >= 2) zero-spill attention with GQA head grouping (all nh_tile heads in VGPRs):
 // Grid: {n_kv * n_gqa, splits, groups}, threads = 32 * rows, 0 TG mem, 0 barriers.
-template <int G>
+template <int G, int FMT>
 kernel void ink_attn_128_sg_rows(constant Args& a [[buffer(0)]], uint3 grp [[threadgroup_position_in_grid]],
                                  uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
     constexpr int PER = 16;
     constexpr int kSgStride = 132;
     const int z = int(grp.y), sub_sg = int(grp.z);
     const int nh = a.n[1], nkv = a.n[2], nrel = a.n[4], extent = a.n[5], window = a.n[6], ring = a.n[7],
-              splits = a.n[8], groups = a.n[9], fmt = a.n[10];
+              splits = a.n[8], groups = a.n[9];
     const int per = nh / nkv, n_gqa = (per + G - 1) / G;
     const int g = int(grp.x) / n_gqa, gt = int(grp.x) % n_gqa, hp0 = gt * G, nh_tile = min(G, per - hp0);
     const int t = int(sg);
@@ -1783,7 +2038,7 @@ kernel void ink_attn_128_sg_rows(constant Args& a [[buffer(0)]], uint3 grp [[thr
         if (!valid) continue;
         const long cell = ring > 0 ? j % ring : j;
         float kv[PER];
-        ink_kv_load<PER>(keys, cell, nkv, 128, g, l8, fmt, kv);
+        ink_kv_load<PER, FMT>(keys, cell, nkv, 128, g, l8, kv);
         float rb[4];
         const long dist = p - j;
         if (has_rel_lane && dist < extent) {
@@ -1810,7 +2065,7 @@ kernel void ink_attn_128_sg_rows(constant Args& a [[buffer(0)]], uint3 grp [[thr
             w_head[hp] = w;
             for (int c = 0; c < PER; ++c) acc[hp][c] *= keep;
         }
-        ink_kv_load<PER>(vals, cell, nkv, 128, g, l8, fmt, kv);
+        ink_kv_load<PER, FMT>(vals, cell, nkv, 128, g, l8, kv);
         for (int hp = 0; hp < nh_tile; ++hp) {
             const float w = w_head[hp];
             for (int c = 0; c < PER; ++c) acc[hp][c] += w * kv[c];
@@ -1843,9 +2098,97 @@ kernel void ink_attn_128_sg_rows(constant Args& a [[buffer(0)]], uint3 grp [[thr
         }
     }
 }
-#define INK_SGROWS_G(G) \
-    template [[host_name("ink_attn_128_sg_rows_g_" #G)]] kernel decltype(ink_attn_128_sg_rows<G>) ink_attn_128_sg_rows<G>;
+#define INK_SGROWS_GF(G, FMT) \
+    template [[host_name("ink_attn_128_sg_rows_g_" #G "_" #FMT)]] kernel decltype(ink_attn_128_sg_rows<G, FMT>) ink_attn_128_sg_rows<G, FMT>;
+#define INK_SGROWS_G(G) INK_SGROWS_GF(G, 0) INK_SGROWS_GF(G, 1) INK_SGROWS_GF(G, 2) INK_SGROWS_GF(G, 3)
 INK_SGROWS_G(1) INK_SGROWS_G(2) INK_SGROWS_G(3) INK_SGROWS_G(4)
+
+// Low-VGPR 1-(row,head)-per-SG multi-row TG variant when per * rows <= 32:
+// Grid: {n_kv, splits, groups}, threads = 32 * per * rows, 0 TG mem, 0 barriers.
+template <int FMT>
+kernel void ink_attn_128_sg_rows_1h(constant Args& a [[buffer(0)]], uint3 grp [[threadgroup_position_in_grid]],
+                                    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+    constexpr int PER = 16;
+    constexpr int kSgStride = 132;
+    const int g = int(grp.x), z = int(grp.y), sub_sg = int(grp.z);
+    const int nh = a.n[1], nkv = a.n[2], nrel = a.n[4], extent = a.n[5], window = a.n[6], ring = a.n[7],
+              splits = a.n[8], groups = a.n[9];
+    const int per = nh / nkv;
+    const int t = int(sg) / per, hp = int(sg) % per;
+    const ulong head = ulong(t) * nh + ulong(g * per + hp);
+    const long p = ink_pos(a, t);
+    long lo = window > 0 ? max(0L, p - window + 1) : 0, hi = p;
+    if (splits > 1) {
+        const long span = (hi - lo + splits) / splits, first = lo + long(z) * span;
+        hi = min(hi, first + span - 1);
+        lo = first;
+    }
+    const uint slot = lane >> 3, l8 = lane & 7;
+    float q[PER], r[4];
+    for (int c = 0; c < PER; ++c) q[c] = P<float>(a, 0)[head * 128 + l8 * PER + c] * a.f[0];
+    for (int c = 0; c < 4; ++c) {
+        const int k = int(l8) * 4 + c;
+        r[c] = k < nrel ? P<float>(a, 1)[head * nrel + k] : 0.0f;
+    }
+    const float sink = P<float>(a, 2)[head];
+    float m = -INFINITY, l = 0.0f, acc[PER];
+    for (int c = 0; c < PER; ++c) acc[c] = 0.0f;
+    device const uchar* keys = P<uchar>(a, 3);
+    device const uchar* vals = P<uchar>(a, 4);
+    device const float* rel = P<float>(a, 5);
+    const bool has_rel_lane = int(l8) * 4 < nrel;
+    const long step = long(groups) * 4;
+    for (long j0 = lo + long(sub_sg) * 4; j0 <= hi; j0 += step) {
+        const long j = j0 + slot;
+        const bool valid = j <= hi;
+        if (!valid) continue;
+        const long cell = ring > 0 ? j % ring : j;
+        float kv[PER];
+        ink_kv_load<PER, FMT>(keys, cell, nkv, 128, g, l8, kv);
+        float d = 0.0f;
+        const long dist = p - j;
+        if (has_rel_lane && dist < extent) {
+            for (int c = 0; c < 4; ++c) {
+                const int i = int(l8) * 4 + c;
+                if (i < nrel) d += rel[ulong(dist) * nrel + i] * r[c];
+            }
+        }
+        for (int c = 0; c < PER; ++c) d += q[c] * kv[c];
+        d += simd_shuffle_xor(d, 1);
+        d += simd_shuffle_xor(d, 2);
+        d += simd_shuffle_xor(d, 4);
+        d -= sink;
+        const float next = max(m, d), keep = exp(m - next), w = exp(d - next);
+        l = l * keep + w;
+        m = next;
+        ink_kv_load<PER, FMT>(vals, cell, nkv, 128, g, l8, kv);
+        for (int c = 0; c < PER; ++c) acc[c] = acc[c] * keep + w * kv[c];
+    }
+    float top = max(m, simd_shuffle_xor(m, 8));
+    top = max(top, simd_shuffle_xor(top, 16));
+    const float f = m == -INFINITY ? 0.0f : exp(m - top);
+    float lt = l * f;
+    lt += simd_shuffle_xor(lt, 8);
+    lt += simd_shuffle_xor(lt, 16);
+    device float* o = P<float>(a, 9) + ((head * ulong(splits) + ulong(z)) * ulong(groups) + ulong(sub_sg)) * ulong(kSgStride);
+    if (lane == 0) {
+        o[0] = top;
+        o[1] = lt;
+    }
+    if (lt > 0.0f) {
+        for (int c = 0; c < 4; ++c) {
+            float4 xv;
+            for (int b = 0; b < 4; ++b) {
+                float x = acc[4 * c + b] * f;
+                x += simd_shuffle_xor(x, 8);
+                x += simd_shuffle_xor(x, 16);
+                xv[b] = x;
+            }
+            if (slot == 0) *reinterpret_cast<device float4*>(o + 4 + l8 * PER + 4 * c) = xv;
+        }
+    }
+}
+template [[host_name("ink_attn_128_sg_rows_1h_0")]] kernel decltype(ink_attn_128_sg_rows_1h<0>) ink_attn_128_sg_rows_1h<0>;
 
 // Two-stage float4 join for ink_attn_128_sg_rows (grid {n_head, rows, 1}, threads = 32 * splits, sh = splits * 132 * 4 B).
 kernel void ink_attn_join_sg_rows(constant Args& a [[buffer(0)]], threadgroup float* sh [[threadgroup(0)]],

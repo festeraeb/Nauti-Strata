@@ -812,10 +812,11 @@ void ink_clips(const InkClips& c, void* stream) {
         a.f[8 + j] = c.floor[j];
         heads += c.heads[j];
     }
+    const int fmt = c.kvq4 ? 3 : c.kvq8 ? 2 : c.kv8 ? 1 : 0;
     a.p[12] = c.at;
     a.n[12] = c.rows;
     a.n[13] = c.ring;
-    a.n[14] = c.kvq4 ? 3 : c.kvq8 ? 2 : c.kv8 ? 1 : 0;
+    a.n[14] = fmt;
     a.f[12] = c.eps;
     a.pos = c.pos;
     const void* refs[13];
@@ -830,7 +831,8 @@ void ink_clips(const InkClips& c, void* stream) {
         if (c.cache[j]) { refs[nr] = c.cache[j]; modes[nr] = gpu::metal::Access::W; sizes[nr] = 0ULL; ++nr; }
     }
     if (c.at) { refs[nr] = c.at; modes[nr] = gpu::metal::Access::R; sizes[nr] = 16ULL * size_t(c.rows); ++nr; }
-    run("ink_clips", a, stream, {uint32_t(c.rows * heads), 1, 1}, 128, 0, {refs, nr, true, nullptr, modes, sizes});
+    const std::string k = "ink_clips_" + std::to_string(fmt);
+    run(k.c_str(), a, stream, {uint32_t(c.rows * heads), 1, 1}, 128, 0, {refs, nr, true, nullptr, modes, sizes});
 }
 
 void ink_clip(float* x, const float* scale, float thr, int dim, int heads, int rows, int64_t pos, float alpha,
@@ -855,8 +857,9 @@ void ink_qkv(const InkQkv& q, void* stream) {
     const void* p[17] = {q.q,     q.q_scale, q.r,  q.r_scale, q.kraw, q.vraw, q.kstate, q.vstate, q.kw,
                          q.vw,    q.kdyn,    q.vdyn, q.k,     q.v,    q.keys, q.vals,   q.at};
     std::copy(p, p + 17, a.p);
+    const int fmt = q.kvq4 ? 3 : q.kvq8 ? 2 : q.kv8 ? 1 : 0;
     a.n[0] = q.n_head, a.n[1] = q.n_kv, a.n[2] = q.dim, a.n[3] = q.n_rel, a.n[4] = q.taps, a.n[5] = q.ring;
-    a.n[8] = q.kvq4 ? 3 : q.kvq8 ? 2 : q.kv8 ? 1 : 0;
+    a.n[8] = fmt;
     a.f[0] = q.qk_thr, a.f[1] = q.rel_thr, a.f[2] = q.alpha, a.f[3] = q.floor, a.f[4] = q.eps;
     a.f[5] = conv_norm(q.kdyn, q.taps), a.f[6] = conv_norm(q.vdyn, q.taps);
     a.pos = q.pos;
@@ -875,7 +878,8 @@ void ink_qkv(const InkQkv& q, void* stream) {
     const size_t sizes[17] = {
         4ULL * size_t(q.n_head) * size_t(q.dim), 0ULL, 4ULL * size_t(q.n_head) * size_t(q.n_rel), 0ULL,
         kv_b, kv_b, st_b, st_b, st_b, st_b, kv_b, kv_b, kv_b, kv_b, 0ULL, 0ULL, q.at ? 16ULL : 0ULL};
-    run("ink_qkv", a, stream, {uint32_t(2 * q.n_head + 2 * q.n_kv), 1, 1}, 128, 0, {a.p, 17, true, nullptr, modes, sizes});
+    const std::string k = "ink_qkv_" + std::to_string(fmt);
+    run(k.c_str(), a, stream, {uint32_t(2 * q.n_head + 2 * q.n_kv), 1, 1}, 128, 0, {a.p, 17, true, nullptr, modes, sizes});
 }
 
 void ink_qkv_win(const InkQkv& q, int rows, float* ksnap, float* vsnap, size_t snap_stride, unsigned snap_bits,
@@ -887,8 +891,9 @@ void ink_qkv_win(const InkQkv& q, int rows, float* ksnap, float* vsnap, size_t s
                          q.vw,    q.kdyn,    q.vdyn, q.k,     q.v,    q.keys, q.vals,   q.at,
                          snap_bits ? ksnap : nullptr, snap_bits ? vsnap : nullptr};
     std::copy(p, p + 19, a.p);
+    const int fmt = q.kvq4 ? 3 : q.kvq8 ? 2 : q.kv8 ? 1 : 0;
     a.n[0] = q.n_head, a.n[1] = q.n_kv, a.n[2] = q.dim, a.n[3] = q.n_rel, a.n[4] = q.taps, a.n[5] = q.ring;
-    a.n[6] = rows, a.n[7] = (int) snap_bits, a.n[8] = q.kvq4 ? 3 : q.kvq8 ? 2 : q.kv8 ? 1 : 0;
+    a.n[6] = rows, a.n[7] = (int) snap_bits, a.n[8] = fmt;
     a.f[0] = q.qk_thr, a.f[1] = q.rel_thr, a.f[2] = q.alpha, a.f[3] = q.floor, a.f[4] = q.eps;
     a.f[5] = conv_norm(q.kdyn, q.taps), a.f[6] = conv_norm(q.vdyn, q.taps);
     a.pos = q.pos;
@@ -910,7 +915,8 @@ void ink_qkv_win(const InkQkv& q, int rows, float* ksnap, float* vsnap, size_t s
         4ULL * size_t(rows) * size_t(q.n_head) * size_t(q.n_rel), 0ULL,
         kv_b, kv_b, st_b, st_b, st_b, st_b, kv_b, kv_b, kv_b, kv_b, 0ULL, 0ULL,
         q.at ? 16ULL * size_t(rows) : 0ULL, 0ULL, 0ULL};
-    run("ink_qkv_win", a, stream, {uint32_t(2 * rows * q.n_head + 2 * q.n_kv), 1, 1}, 128, 0,
+    const std::string k = "ink_qkv_win_" + std::to_string(fmt);
+    run(k.c_str(), a, stream, {uint32_t(2 * rows * q.n_head + 2 * q.n_kv), 1, 1}, 128, 0,
         {a.p, 19, true, nullptr, modes, sizes});
 }
 
@@ -1068,13 +1074,20 @@ void ink_attend(const InkAttn& c, void* stream) {
     const int g_max = env_gqa ? std::min(per, env_gqa)
                               : (c.rows == 1 && splits > 1 ? 1 : std::min(per, 4));
     const int nh_tile = std::min(per, g_max), n_gqa = (per + g_max - 1) / g_max;
-    const std::string gsuf = "_g_" + std::to_string(g_max);
-    const std::string k_fused = "ink_attn_128_fused" + gsuf;
+    const std::string fsuf = "_" + std::to_string(fmt);
+    const std::string gsuf = "_g_" + std::to_string(g_max) + fsuf;
+    const int g_fused = env_gqa ? std::min(per, env_gqa) : (fmt == 0 ? 1 : std::min(per, 4));
+    const int nh_fused = std::min(per, g_fused), n_gqa_fused = (per + g_fused - 1) / g_fused;
+    const std::string k_fused = (fmt == 0 && g_fused == 1)
+                                    ? std::string("ink_attn_128_fused_1h_0")
+                                    : ("ink_attn_128_fused_g_" + std::to_string(g_fused) + fsuf);
     const std::string k_sgr = "ink_attn_128_sg_rows" + gsuf;
     const std::string k_sg8 = "ink_attn_128_sg8" + gsuf;
     const std::string k_attn = (c.dim == 128 ? "ink_attn_128" : "ink_attn_64") + gsuf;
     const int most = (int) std::min<size_t>(16, size_t(32768) / ((size_t) nh_tile * (c.dim + 2) * 4));
     const int groups = std::max(nh_tile, std::min<int>(most, (int) ((keys + splits * 16 - 1) / (splits * 16))));
+    const int most_f = (int) std::min<size_t>(16, size_t(32768) / ((size_t) nh_fused * (c.dim + 2) * 4));
+    const int groups_f = std::max(nh_fused, std::min<int>(most_f, (int) ((keys + splits * 16 - 1) / (splits * 16))));
     const bool prof = __builtin_expect(gpu::metal::prof_level() > 0, 0);
     const size_t kv_row_b = fmt == 0 ? 2ULL * size_t(c.n_kv) * c.dim
                           : fmt == 1 ? ink_kv8_row(c.n_kv, c.dim)
@@ -1085,8 +1098,8 @@ void ink_attend(const InkAttn& c, void* stream) {
         const uint64_t b = 8ULL * uint64_t(c.rows) * c.n_head * c.dim + 2ULL * uint64_t(keys) * kv_row_b;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::Attention, b, 4ULL * uint64_t(c.rows) * c.n_head * uint64_t(keys) * c.dim});
     };
-    const size_t fused_shared = ((size_t) (splits * groups + splits) * nh_tile * (c.dim + 2) * 4 + 15) / 16 * 16;
-    const uint32_t fused_th = uint32_t(32 * splits * groups);
+    const size_t fused_shared = ((size_t) (splits * groups_f + splits) * nh_fused * (c.dim + 2) * 4 + 15) / 16 * 16;
+    const uint32_t fused_th = uint32_t(32 * splits * groups_f);
     const size_t q_b = 4ULL * size_t(c.rows) * size_t(c.n_head) * size_t(c.dim);
     const size_t r_b = 4ULL * size_t(c.rows) * size_t(c.n_head) * size_t(c.n_rel);
     const size_t at_b = c.at ? 16ULL * size_t(c.rows) : 0ULL;
@@ -1096,12 +1109,12 @@ void ink_attend(const InkAttn& c, void* stream) {
         gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::W,
         gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::W};
     const size_t sfused[11] = {q_b, r_b, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, q_b, at_b, 0ULL, q8_b};
-    if (c.rows <= 8 && c.dim == 128 && splits > 1 && splits * groups <= 32 && fused_shared <= 32768 &&
+    if (c.rows <= 8 && c.dim == 128 && splits > 1 && splits * groups_f <= 32 && fused_shared <= 32768 &&
         fused_th <= pipe_max_threads(k_fused.c_str())) {
-        a.n[9] = groups;
+        a.n[9] = groups_f;
         a.p[9] = nullptr;
         push_attn();
-        run(k_fused.c_str(), a, stream, {uint32_t(c.n_kv * n_gqa), uint32_t(c.rows), 1}, fused_th, fused_shared,
+        run(k_fused.c_str(), a, stream, {uint32_t(c.n_kv * n_gqa_fused), uint32_t(c.rows), 1}, fused_th, fused_shared,
             {a.p, 11, true, nullptr, mfused, sfused});
         return;
     }
@@ -1114,15 +1127,18 @@ void ink_attend(const InkAttn& c, void* stream) {
     const void* r_p2[3] = {nullptr, c.out, c.q8};
     const gpu::metal::Access m_p2[3] = {gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::W};
     size_t s_p2[3] = {0ULL, q_b, q8_b};
-    const uint32_t sgr_th = uint32_t(32 * c.rows), sgr_jth = uint32_t(32 * splits);
+    const bool sgr_1h = (fmt == 0 && !env_gqa && per * c.rows <= 32);
+    const char* sgr_kernel = sgr_1h ? "ink_attn_128_sg_rows_1h_0" : k_sgr.c_str();
+    const uint32_t sgr_th = uint32_t(32 * (sgr_1h ? per : 1) * c.rows), sgr_jth = uint32_t(32 * splits);
+    const int sgr_groups = sgr_1h ? groups_f : groups;
     if (c.rows >= 2 && c.rows <= 8 && keys > 2048 && c.dim == 128 && splits > 1 && splits <= 32 &&
-        sgr_th <= pipe_max_threads(k_sgr.c_str()) &&
+        sgr_th <= pipe_max_threads(sgr_kernel) &&
         sgr_jth <= pipe_max_threads("ink_attn_join_sg_rows")) {
         static void* sgr_scratch = nullptr;
         static bool sgr_tried = false;
         constexpr size_t kSgrBytes = size_t(64) << 20;
         constexpr size_t kSgStride = 132;
-        const int n_chunks = groups;
+        const int n_chunks = sgr_groups;
         const size_t need = (size_t) c.rows * c.n_head * splits * n_chunks * kSgStride * sizeof(float);
         const size_t jshared = ((size_t) splits * kSgStride * 4 + 15) / 16 * 16;
         if (need <= kSgrBytes && jshared <= 32768) {
@@ -1131,12 +1147,12 @@ void ink_attend(const InkAttn& c, void* stream) {
                 if (gpu::malloc_device_raw(&sgr_scratch, kSgrBytes) != gpu::kSuccess) sgr_scratch = nullptr;
             }
             if (sgr_scratch) {
-                a.n[9] = groups;
+                a.n[9] = sgr_groups;
                 a.p[9] = sgr_scratch;
                 r_p1[9] = sgr_scratch; s_p1[9] = need;
                 r_p2[0] = sgr_scratch; s_p2[0] = need;
                 push_attn();
-                run(k_sgr.c_str(), a, stream, {uint32_t(c.n_kv * n_gqa), uint32_t(splits), uint32_t(n_chunks)},
+                run(sgr_kernel, a, stream, {uint32_t(sgr_1h ? c.n_kv : c.n_kv * n_gqa), uint32_t(splits), uint32_t(n_chunks)},
                     sgr_th, 0, {r_p1, 10, true, nullptr, m_p1, s_p1});
                 run("ink_attn_join_sg_rows", a, stream, {uint32_t(c.n_head), uint32_t(c.rows), 1}, sgr_jth, jshared,
                     {r_p2, 3, true, nullptr, m_p2, s_p2});
@@ -1144,10 +1160,13 @@ void ink_attend(const InkAttn& c, void* stream) {
             }
         }
     }
+    const bool sg8_1h = (fmt == 0 && !env_gqa && per * 8 <= 32);
+    const char* sg8_kernel = sg8_1h ? "ink_attn_128_sg8_1h_0" : k_sg8.c_str();
+    const uint32_t sg8_th = uint32_t(32 * (sg8_1h ? per : 1) * 8);
     const int sg8_groups = (keys >= splits * 256) ? 16 : 8;
-    const size_t sg_shared = ((size_t) nh_tile * 8 * 132 * 4 + 15) / 16 * 16;
+    const size_t sg_shared = ((size_t) (sg8_1h ? per : nh_tile) * 8 * 132 * 4 + 15) / 16 * 16;
     if (c.rows <= 8 && c.dim == 128 && splits > 1 && splits <= 32 && sg_shared <= 32768 &&
-        256 <= pipe_max_threads(k_sg8.c_str())) {
+        sg8_th <= pipe_max_threads(sg8_kernel)) {
         static void* sg_scratch = nullptr;
         static bool sg_tried = false;
         constexpr size_t kSgBytes = size_t(16) << 20;
@@ -1165,8 +1184,8 @@ void ink_attend(const InkAttn& c, void* stream) {
                 r_p1[9] = sg_scratch; s_p1[9] = sg_need;
                 r_p2[0] = sg_scratch; s_p2[0] = sg_need;
                 push_attn();
-                run(k_sg8.c_str(), a, stream, {uint32_t(c.n_kv * n_gqa), uint32_t(c.rows), uint32_t(splits * n_chunks)},
-                    256, sg_shared, {r_p1, 10, true, nullptr, m_p1, s_p1});
+                run(sg8_kernel, a, stream, {uint32_t(sg8_1h ? c.n_kv : c.n_kv * n_gqa), uint32_t(c.rows), uint32_t(splits * n_chunks)},
+                    sg8_th, sg_shared, {r_p1, 10, true, nullptr, m_p1, s_p1});
                 run("ink_attn_join_sg8", a, stream, {uint32_t(c.n_head), uint32_t(c.rows), 1}, 32, 0,
                     {r_p2, 3, true, nullptr, m_p2, s_p2});
                 return;
@@ -1195,6 +1214,7 @@ bool ink_attend_batch(const InkAttn& c, void* stream) {
     static const bool ready = [] {
         std::string error;
         return gpu::metal::pipeline("poly_inkling_flash", flash_source().c_str(), "ink_flash_128_direct", error) != nullptr &&
+               gpu::metal::pipeline("poly_inkling_flash", flash_source().c_str(), "ink_flash_128_direct_ring", error) != nullptr &&
                gpu::metal::pipeline("poly_inkling_flash", flash_source().c_str(), "ink_flash_128_g_3_0", error) != nullptr;
     }();
     if (!(ready && gpu::metal::optimize() && c.dim == 128 && c.n_rel == 16 && !c.at && !c.q8 && c.n_kv > 0 &&
@@ -1229,9 +1249,9 @@ bool ink_attend_batch(const InkAttn& c, void* stream) {
     const size_t q_b = 4ULL * size_t(c.rows) * size_t(c.n_head) * size_t(c.dim);
     const size_t sf[8] = {q_b, 4ULL * size_t(c.rows) * size_t(c.n_head) * size_t(c.n_rel),
                           0ULL, 0ULL, 0ULL, 0ULL, 0ULL, q_b};
-    if (fmt == 0 && c.ring == 0) {
-        metal_detail::dispatch("poly_inkling_flash", flash, "ink_flash_128_direct", a, stream,
-                               {uint32_t(c.n_head), uint32_t((c.rows + 15) / 16), 1}, 64,
+    if (fmt == 0) {
+        metal_detail::dispatch("poly_inkling_flash", flash, c.ring ? "ink_flash_128_direct_ring" : "ink_flash_128_direct",
+                               a, stream, {uint32_t(c.n_head), uint32_t((c.rows + 15) / 16), 1}, 64,
                                {a.p, 8, true, nullptr, mf, sf});
         return true;
     }
@@ -1247,19 +1267,19 @@ bool ink_kv8_ok() { return true; }
 void ink_warmup() {
     static const bool warmed = [] {
         std::string err;
-        for (const char* fk : {"ink_flash_128_direct", "ink_flash_128_g_3_0", "ink_flash_128_g_4_0", "ink_flash_128_g_3_2"})
+        for (const char* fk : {"ink_flash_128_direct", "ink_flash_128_direct_ring", "ink_flash_128_g_3_2", "ink_flash_128_g_3_3"})
             gpu::metal::pipeline("poly_inkling_flash", flash_source().c_str(), fk, err);
         for (const char* k : {"ink_mix", "ink_norm_q8", "ink_ctrl_down_bf16", "ink_ctrl_down_f32",
                               "ink_control3_gate_bf16", "ink_control3_gate_f32", "ink_gemv_set", "ink_cat_norm",
                               "ink_gate", "ink_conv_few", "ink_conv_rows", "ink_conv_tail", "ink_moe_conv_add",
                               "ink_moe_conv_add_rows", "ink_moe_sum_rows", "ink_conv_mix_3_1", "ink_conv_mix_3_4",
                               "ink_moe_conv_mix_3_1", "ink_moe_conv_mix_3_4", "ink_conv_mix_rows_3_1",
-                              "ink_conv_mix_rows_3_4", "ink_defer_add", "ink_defer_add_rows", "ink_clips", "ink_qkv",
-                              "ink_qkv_win", "ink_elem", "ink_situ", "ink_situ_half",
-                              "ink_attn_128_g_1", "ink_attn_128_g_3", "ink_attn_join",
-                              "ink_attn_128_fused_g_1", "ink_attn_128_fused_g_3",
-                              "ink_attn_128_sg8_g_1", "ink_attn_128_sg8_g_3", "ink_attn_join_sg8",
-                              "ink_attn_128_sg_rows_g_3", "ink_attn_join_sg_rows"})
+                              "ink_conv_mix_rows_3_4", "ink_defer_add", "ink_defer_add_rows",
+                              "ink_clips_0", "ink_qkv_0", "ink_qkv_win_0", "ink_elem", "ink_situ", "ink_situ_half",
+                              "ink_attn_128_g_1_0", "ink_attn_128_g_3_0", "ink_attn_join",
+                              "ink_attn_128_fused_1h_0", "ink_attn_128_fused_g_1_0", "ink_attn_128_fused_g_3_0",
+                              "ink_attn_128_sg8_1h_0", "ink_attn_128_sg8_g_1_0", "ink_attn_128_sg8_g_3_0", "ink_attn_join_sg8",
+                              "ink_attn_128_sg_rows_1h_0", "ink_attn_128_sg_rows_g_3_0", "ink_attn_join_sg_rows"})
             gpu::metal::pipeline("poly_inkling", source().c_str(), k, err);
         return true;
     }();

@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
+#include <vector>
 namespace strata::poly::metal_detail {
 namespace {
 // The block structs and tables (the quant header in its Metal mode) and the block decoders, ahead of a kernel file
@@ -43,10 +45,58 @@ struct GArgs {   // mm.metal's GemmArgs
     int m=0,n=0,k=0,pad=0;
 };
 static_assert(sizeof(GArgs)==40);
-// The fp16 copy of a dense matrix (poly_dq) that poly_gemm reads: grown to the largest one, kept.  Larger matrices
+// The fp16 copy of a dense matrix (poly_dq) that poly_gemm reads: grown to the largest one, kept; older slabs
+// remain valid in retired until process exit so live GraphExec ICB args_buf pointers never dangle.  Larger matrices
 // than kDqMax bytes of halves (an output head) and calls of fewer than kDqRows rows stay with poly_mm.
-void* dq_buf=nullptr;
-size_t dq_bytes=0;
+struct DqStore {
+    std::mutex mu;
+    void* buf=nullptr;
+    size_t bytes=0;
+    std::vector<void*> retired;
+    ~DqStore() {
+        if(buf || !retired.empty()) {
+            gpu::device_synchronize();
+            if(buf) gpu::free_device(buf);
+            for(void* p:retired) gpu::free_device(p);
+        }
+    }
+    void* ensure(size_t need) {
+        std::lock_guard<std::mutex> lk(mu);
+        if(need>bytes) {
+            void* next=nullptr;
+            if(gpu::malloc_device_raw(&next,need)!=gpu::kSuccess) return nullptr;
+            if(buf) retired.push_back(buf);
+            buf=next;
+            bytes=need;
+        }
+        return buf;
+    }
+};
+DqStore& dq_store() {
+    static DqStore s;
+    return s;
+}
+struct MoEProfStats { uint64_t act_exp,act_rows; };
+MoEProfStats moe_prof_stats(const int32_t* bounds,int n,int64_t total,int64_t max_rows,bool has_from,void* s) {
+    if(!bounds) return {1ULL,uint64_t(total)};
+    if(gpu::metal::prof_level()>=2) {
+        gpu::stream_synchronize(static_cast<gpu::Stream>(s));
+        if(const auto* hb=static_cast<const int32_t*>(gpu::host_view(bounds))) {
+            uint64_t ae=0,ar=0;
+            bool ok=hb[0]>=0;
+            for(int e=0;e<n && ok;++e) {
+                const int32_t d=hb[e+1]-hb[e];
+                if(d<0) { ok=false; break; }
+                if(d>0) { ar+=uint64_t(d); ++ae; }
+            }
+            if(ok && (has_from || ar<=uint64_t(total))) return {ae,ar};
+        }
+    }
+    const uint64_t ae=std::min<uint64_t>(uint64_t(n),has_from?uint64_t(n)*uint64_t(max_rows):uint64_t(total));
+    const uint64_t ar=has_from?std::min<uint64_t>(uint64_t(total)*8ULL,uint64_t(n)*uint64_t(max_rows))
+                              :std::min<uint64_t>(uint64_t(total),uint64_t(n)*uint64_t(max_rows));
+    return {ae,ar};
+}
 constexpr size_t kDqMax=size_t(64)<<20;
 constexpr int64_t kDqRows=128;
 }
@@ -130,11 +180,12 @@ void qrun(const std::string& name,const QArgs& a,void* s,gpu::metal::Grid groups
         nptrs=4;
         modes[0]=gpu::metal::Access::R; modes[1]=gpu::metal::Access::W;
         modes[2]=gpu::metal::Access::R; modes[3]=gpu::metal::Access::R;
-        const size_t xb=a.rows>1?4ULL*((size_t(a.rows-1)*a.xstride)+size_t(a.ni)):4ULL*size_t(a.ni);
+        const bool has_ids=a.p[2]!=nullptr;
+        const size_t xb=has_ids?0ULL:(a.rows>1?4ULL*((size_t(a.rows-1)*a.xstride)+size_t(a.ni)):4ULL*size_t(a.ni));
         sizes[0]=xb;
         sizes[1]=size_t(a.ni/32)*36ULL*size_t(a.rows);
-        sizes[2]=a.p[2]?4ULL*size_t(a.rows):0;
-        sizes[3]=a.p[3]?4ULL*size_t(a.ni)*size_t(a.rows):0;
+        sizes[2]=has_ids?4ULL*size_t(a.rows):0ULL;
+        sizes[3]=a.p[3]?(has_ids?0ULL:4ULL*size_t(a.ni)*size_t(a.rows)):0ULL;
     } else if(a.kind==8 || a.kind==9) {
         nptrs=size_t(3*a.count);
         const size_t x_b=size_t(a.ni/32)*36ULL*size_t(a.kind==9?a.rows:1);
@@ -153,7 +204,7 @@ void qrun(const std::string& name,const QArgs& a,void* s,gpu::metal::Grid groups
             sizes[1]=size_t(a.ni/32)*36ULL*size_t(a.rows);
             sizes[2]=4ULL*size_t(a.no)*size_t(a.rows);
         } else if(a.kind==1 || a.kind==2 || a.kind==6 || a.kind==7) {
-            sizes[2]=4ULL*((size_t(std::max(a.rows,1)-1)*size_t(a.ystride))+size_t(a.no));
+            sizes[2]=(a.kind!=1 && a.p[3])?0ULL:4ULL*((size_t(std::max(a.rows,1)-1)*size_t(a.ystride))+size_t(a.no));
         }
     }
     dispatch("poly_quantized",source,kernel.c_str(),a,s,groups,32,
@@ -383,7 +434,7 @@ void Mmq::quantize(const float* x,const int32_t* ids,void* q,int,int64_t cols,in
         if(__builtin_expect(gpu::metal::prof_level()>0,0))
             gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize,6ULL*uint64_t(cols)*rows,0});
         const gpu::metal::Access modes[3]={gpu::metal::Access::R,gpu::metal::Access::W,gpu::metal::Access::R};
-        const size_t x_b=rows>1?4ULL*((size_t(rows-1)*size_t(ld))+size_t(cols)):4ULL*size_t(cols);
+        const size_t x_b=ids?0ULL:(rows>1?4ULL*((size_t(rows-1)*size_t(ld))+size_t(cols)):4ULL*size_t(cols));
         const size_t sizes[3]={x_b,2ULL*size_t(cols)*size_t(rows),ids?4ULL*size_t(rows):0ULL};
         dispatch("poly_quantized",source,"poly_tohalf",a,s,{uint32_t((cols/4+threads-1)/threads),uint32_t(rows),1},threads,
                  {a.p,3,true,nullptr,modes,sizes});
@@ -406,14 +457,8 @@ void Mmq::mul(const void* w,int type,int64_t nr,int64_t nc,size_t stride,int n,c
     if(from && (!mm_rows(nc) || !bounds)) throw std::logic_error("Metal MMQ reads no rows by index");
     const size_t half_bytes=size_t(nr)*size_t(nc)*2;
     if(mm_rows(nc) && !bounds && !ids && ld==nr && total>=kDqRows && half_bytes<=kDqMax) {
-        if(half_bytes>dq_bytes) {
-            if(dq_buf) { gpu::stream_synchronize(static_cast<gpu::Stream>(s)); gpu::free_device(dq_buf); }
-            dq_buf=nullptr;dq_bytes=0;
-            if(gpu::malloc_device_raw(&dq_buf,half_bytes)==gpu::kSuccess) dq_bytes=half_bytes;
-            else dq_buf=nullptr;
-        }
-        if(dq_buf) {
-            MArgs m;m.p[0]=w;m.p[1]=dq_buf;m.row_bytes=quant::row_bytes(type,nc);m.ni=int(nc);m.no=int(nr);
+        if(void* cur_dq=dq_store().ensure(half_bytes)) {
+            MArgs m;m.p[0]=w;m.p[1]=cur_dq;m.row_bytes=quant::row_bytes(type,nc);m.ni=int(nc);m.no=int(nr);
             const uint64_t threads=uint64_t(nr)*uint64_t(nc/16);
             if(__builtin_expect(gpu::metal::prof_level()>0,0))
                 gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize,uint64_t(m.row_bytes)*nr+2ULL*uint64_t(nr)*nc,0});
@@ -421,7 +466,7 @@ void Mmq::mul(const void* w,int type,int64_t nr,int64_t nc,size_t stride,int n,c
             const size_t sizes[2]={size_t(m.row_bytes)*size_t(nr),2ULL*size_t(nr)*size_t(nc)};
             dispatch("poly_mm",mm_source(),(std::string("poly_dq_")+quant_name(type)).c_str(),m,s,
                      {uint32_t((threads+255)/256),1,1},256,{m.p,2,true,nullptr,modes,sizes});
-            mm_gemm(x,dq_buf,y,int(total),int(nr),int(nc),false,s);
+            mm_gemm(x,cur_dq,y,int(total),int(nr),int(nc),false,s);
             return;
         }
     }
@@ -436,15 +481,15 @@ void Mmq::mul(const void* w,int type,int64_t nr,int64_t nc,size_t stride,int n,c
         const std::string name=std::string(from?"poly_mm_idx_":"poly_mm_")+quant_name(type)+"_"+std::to_string(t.tm)+"_"+std::to_string(t.tn)+"_"+
                                std::to_string(t.tk)+"_"+std::to_string(t.sg);
         if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
-            const uint64_t act_exp=bounds?std::min<uint64_t>(uint64_t(n),from?uint64_t(n)*uint64_t(max_rows):uint64_t(total)):1ULL;
-            const uint64_t act_rows=bounds?(from?uint64_t(n)*uint64_t(max_rows):std::min<uint64_t>(uint64_t(total),uint64_t(n)*uint64_t(max_rows))):uint64_t(total);
-            const uint64_t b=uint64_t(m.row_bytes)*nr*act_exp+2ULL*act_rows*nc+4ULL*act_rows*nr;
-            gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemmPrefill,b,2ULL*act_rows*nr*nc});
+            const auto st=moe_prof_stats(bounds,n,total,max_rows,from!=nullptr,s);
+            const uint64_t b=uint64_t(m.row_bytes)*nr*st.act_exp+2ULL*st.act_rows*nc+4ULL*st.act_rows*nr;
+            gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemmPrefill,b,2ULL*st.act_rows*nr*nc});
         }
         const gpu::metal::Access modes[6]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
                                            gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R};
-        const size_t y_b=from?0ULL:(4ULL*((size_t(total-1)*size_t(ld))+size_t(nr)));
-        const size_t sizes[6]={bounds?0ULL:size_t(m.row_bytes)*size_t(nr),2ULL*size_t(total)*size_t(nc),y_b,
+        const size_t x_b=from?0ULL:2ULL*size_t(total)*size_t(nc);
+        const size_t y_b=(from || ids)?0ULL:(4ULL*((size_t(total-1)*size_t(ld))+size_t(nr)));
+        const size_t sizes[6]={bounds?0ULL:size_t(m.row_bytes)*size_t(nr),x_b,y_b,
                                ids?(from?0ULL:4ULL*size_t(total)):0ULL,bounds?4ULL*size_t(n+1):0ULL,0ULL};
         dispatch("poly_mm",mm_source(),name.c_str(),m,s,
                  {uint32_t((nr+t.tn-1)/t.tn),uint32_t((rows+t.tm-1)/t.tm),uint32_t(bounds?n:1)},uint32_t(32*t.sg),
@@ -455,10 +500,9 @@ void Mmq::mul(const void* w,int type,int64_t nr,int64_t nc,size_t stride,int n,c
     QArgs a;a.p[0]=w;a.p[1]=x;a.p[2]=y;a.p[3]=ids;a.p[4]=bounds;a.ni=int(nc);a.no=int(nr);a.rows=int(total);a.count=n;
     a.xstride=kernels::native_q8_1_bytes(int(nc));a.ystride=ld;a.stride=stride;a.kind=flat?7:(opt?6:2);
     if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
-        const uint64_t act_exp=bounds?std::min<uint64_t>(uint64_t(n),uint64_t(total)):1ULL;
-        const uint64_t act_rows=bounds?std::min<uint64_t>(uint64_t(total),uint64_t(n)*uint64_t(max_rows)):uint64_t(total);
-        const uint64_t b=uint64_t(quant::row_bytes(type,nc))*nr*act_exp+kernels::native_q8_1_bytes(int(nc),int(total))+4ULL*act_rows*nr;
-        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemvDecode,b,2ULL*act_rows*nr*nc});
+        const auto st=moe_prof_stats(bounds,n,total,max_rows,false,s);
+        const uint64_t b=uint64_t(quant::row_bytes(type,nc))*nr*st.act_exp+kernels::native_q8_1_bytes(int(nc),int(total))+4ULL*st.act_rows*nr;
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemvDecode,b,2ULL*st.act_rows*nr*nc});
     }
     qrun(std::string("poly_mul_")+quant_name(type),a,s,{uint32_t(nr),uint32_t(flat?total:(opt?max_rows:total)),uint32_t(flat?1:n)});
 }

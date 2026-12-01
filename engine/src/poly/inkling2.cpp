@@ -235,9 +235,6 @@ void Inkling2::load_geometry() {
                                  : 0;
     if (attn_type_) guess_type_ = attn_type_;
     ctrl_bf16_ = opt_.loop_bf16;
-#if defined(STRATA_GPU_METAL)
-    if (opt_.metal_optimize) ctrl_bf16_ = true;
-#endif
     if (const char* v = std::getenv("STRATA_INK_LOOP_BF16"); v && *v) ctrl_bf16_ = std::atoi(v) != 0;
     loopcd_hidden_ = opt_.loopcd_hidden;
     if (const char* v = std::getenv("STRATA_INK_LOOPCD_HIDDEN"); v && *v) {

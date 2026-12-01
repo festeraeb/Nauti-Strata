@@ -274,15 +274,17 @@ kernel void ink_flash_128_g(constant Args& a [[buffer(0)]], uint2 tg [[threadgro
 #define INK_FLASH_G(G) INK_FLASH_G_FMT(G, 0) INK_FLASH_G_FMT(G, 1) INK_FLASH_G_FMT(G, 2) INK_FLASH_G_FMT(G, 3)
 INK_FLASH_G(1) INK_FLASH_G(2) INK_FLASH_G(3) INK_FLASH_G(4)
 
-// Direct device-half KC=64 flash kernel for non-ring fp16 full-attention layers (zero kv16 copy, zero TG copy).
-kernel void ink_flash_128_direct(constant Args& a [[buffer(0)]], uint2 tg [[threadgroup_position_in_grid]],
-                                 ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+// Direct device-half KC=64 flash kernel for fp16 layers (zero kv16 copy, zero TG copy on contiguous tiles).
+template <bool RING>
+kernel void ink_flash_128_direct_t(constant Args& a [[buffer(0)]], uint2 tg [[threadgroup_position_in_grid]],
+                                   ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
     constexpr int D = 128, KC_DIR = 64, NSG = D / 64, NTH = NSG * 32;
     threadgroup half qs[QB * D];
     threadgroup float sp[NSG][QB * KC_DIR];
     threadgroup half p[QB * KC_DIR];
     threadgroup float fac[QB], lsum[QB], mrun[QB], sink[QB], rs[QB * NR];
-    const int rows = a.n[0], heads = a.n[1], nkv = a.n[2], extent = a.n[5], window = a.n[6];
+    threadgroup half kv_wrap[RING ? KC_DIR * D : 1];
+    const int rows = a.n[0], heads = a.n[1], nkv = a.n[2], extent = a.n[5], window = a.n[6], ring = a.n[7];
     const int h = int(tg.x), t0 = int(tg.y) * QB, kh = h / (heads / nkv), n = min(QB, rows - t0);
     const long start = a.pos, last = start + t0 + n - 1;
     const long first = window > 0 ? max(0L, start + t0 - window + 1) : 0;
@@ -308,10 +310,12 @@ kernel void ink_flash_128_direct(constant Args& a [[buffer(0)]], uint2 tg [[thre
     matmul2d<dO, execution_simdgroup> opO;
     tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline> tQ(qs, dextents<int32_t, 2>(D, QB));
     tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline> tP(p, dextents<int32_t, 2>(KC_DIR, QB));
-    const long kfirst = first;
+    tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline> tKV_w(kv_wrap, dextents<int32_t, 2>(D, KC_DIR),
+                                                                        array<int32_t, 2>({1, D}));
+    const long kfirst = RING ? 0L : first;
     device half* kb = static_cast<device half*>(a.p[3]) + ulong(kfirst) * nkv * D;
     device half* vb = static_cast<device half*>(a.p[4]) + ulong(kfirst) * nkv * D;
-    const int nkeys = int(start + rows - kfirst);
+    const int nkeys = RING ? ring : int(start + rows - kfirst);
     tensor<device half, dextents<int32_t, 2>, tensor_inline> tK(kb + kh * D, dextents<int32_t, 2>(D, nkeys),
                                                               array<int32_t, 2>({1, nkv * D}));
     tensor<device half, dextents<int32_t, 2>, tensor_inline> tV(vb + kh * D, dextents<int32_t, 2>(D, nkeys),
@@ -334,9 +338,25 @@ kernel void ink_flash_128_direct(constant Args& a [[buffer(0)]], uint2 tg [[thre
     const float4 rs0 = st < n ? srs4[0] : float4(0.0f), rs1 = st < n ? srs4[1] : float4(0.0f),
                  rs2 = st < n ? srs4[2] : float4(0.0f), rs3 = st < n ? srs4[3] : float4(0.0f);
     for (long c0 = first; c0 <= last; c0 += KC_DIR) {
-        const int nc = int(min(long(KC_DIR), last - c0 + 1)), at = int(c0 - kfirst);
+        const int nc = int(min(long(KC_DIR), last - c0 + 1));
+        const long cell0 = RING ? (c0 % ring) : 0L;
+        const bool contiguous = !RING || (cell0 + KC_DIR <= ring);
+        const int at = RING ? int(cell0) : int(c0 - kfirst);
+        if (!contiguous) {
+            for (int it = int(tid); it < KC_DIR * (D / 4); it += NTH) {
+                const int c = it >> 5, d = (it & 31) * 4;
+                threadgroup half4* dst = reinterpret_cast<threadgroup half4*>(kv_wrap + it * 4);
+                if (c < nc) {
+                    const long cell = (c0 + long(c)) % ring;
+                    *dst = *reinterpret_cast<device const half4*>(kb + (ulong(cell) * nkv + kh) * D + d);
+                } else {
+                    *dst = half4(0.0h);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
         {
-            auto rk = tK.slice(d0, at);
+            auto rk = tK.slice(d0, contiguous ? at : 0);
             auto tA = tQ.template slice<32, QB>(d0, 0);
             using AType = __tensor_ops_detail::__remove_addrspace_t<decltype(tA)>;
             using KType = __tensor_ops_detail::__remove_addrspace_t<decltype(rk)>;
@@ -345,8 +365,13 @@ kernel void ink_flash_128_direct(constant Args& a [[buffer(0)]], uint2 tg [[thre
                 if (s.is_valid_element(i)) s[i] = 0.0f;
             for (int k0 = d0; k0 < d0 + 64; k0 += 32) {
                 tA = tQ.template slice<32, QB>(k0, 0);
-                rk = tK.slice(k0, at);
-                opS.run(tA, rk, s);
+                if (contiguous) {
+                    auto rk_dev = tK.slice(k0, at);
+                    opS.run(tA, rk_dev, s);
+                } else {
+                    auto rk_tg = tKV_w.slice(k0, 0);
+                    opS.run(tA, rk_tg, s);
+                }
             }
             tensor<threadgroup float, dextents<int32_t, 2>, tensor_inline> tS(sp[sg], dextents<int32_t, 2>(KC_DIR, QB));
             s.store(tS);
@@ -402,16 +427,35 @@ kernel void ink_flash_128_direct(constant Args& a [[buffer(0)]], uint2 tg [[thre
                 }
             }
         }
+        if (!contiguous) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (int it = int(tid); it < KC_DIR * (D / 4); it += NTH) {
+                const int c = it >> 5, d = (it & 31) * 4;
+                threadgroup half4* dst = reinterpret_cast<threadgroup half4*>(kv_wrap + it * 4);
+                if (c < nc) {
+                    const long cell = (c0 + long(c)) % ring;
+                    *dst = *reinterpret_cast<device const half4*>(vb + (ulong(cell) * nkv + kh) * D + d);
+                } else {
+                    *dst = half4(0.0h);
+                }
+            }
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint16_t i = 0; i < acc.get_capacity(); ++i)
             if (acc.is_valid_element(i)) acc[i] = 0.0f;
         for (int k0 = 0; k0 < KC_DIR; k0 += 32) {
             tPh = tP.template slice<32, QB>(k0, 0);
-            rv = tV.slice(d0, at + k0);
-            opO.run(tPh, rv, acc);
+            if (contiguous) {
+                auto rv_dev = tV.slice(d0, at + k0);
+                opO.run(tPh, rv_dev, acc);
+            } else {
+                auto rv_tg = tKV_w.slice(d0, k0);
+                opO.run(tPh, rv_tg, acc);
+            }
         }
         for (uint16_t i = 0; i < acc.get_capacity(); ++i)
             if (acc.is_valid_element(i)) tot[i] = fma(tot[i], fac[acc.get_multidimensional_index(i)[1]], acc[i]);
+        if (!contiguous) threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     device float* out = static_cast<device float*>(a.p[7]);
     device const float* gate = static_cast<device const float*>(a.p[6]);
@@ -427,3 +471,5 @@ kernel void ink_flash_128_direct(constant Args& a [[buffer(0)]], uint2 tg [[thre
             }
         }
 }
+template [[host_name("ink_flash_128_direct")]] kernel decltype(ink_flash_128_direct_t<false>) ink_flash_128_direct_t<false>;
+template [[host_name("ink_flash_128_direct_ring")]] kernel decltype(ink_flash_128_direct_t<true>) ink_flash_128_direct_t<true>;
