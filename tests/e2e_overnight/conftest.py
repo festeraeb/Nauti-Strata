@@ -18,12 +18,14 @@ from e2e_overnight import FEATURES
 from e2e_overnight.harnesses import (
     FAKE_ENGINE_SCRIPT,
     FAKE_VISION_SCRIPT,
+    _translate_offline_engine_args,
     ensure_terminal_paths,
     probe_binary_capabilities,
     run_cli_probe,
     start_e2e_server,
     start_fake_server,
     start_mock_server,
+    translate_live_cli_args,
 )
 from e2e_overnight.locks import HardwareLock, normalize_target, resolve_lock_path
 
@@ -78,7 +80,7 @@ class E2EConfig:
             pytest.fail("--e2e-mode live requires an existing --mmproj-path / STRATA_E2E_MMPROJ_PATH")
         return self.mmproj_path
 
-    def require_live_draft_model(self, allow_dspark: bool = False) -> Path:
+    def require_live_draft_model(self, allow_dspark: bool = False, require_dflash2: bool = True) -> Path:
         if not self.draft_model_path or not self.draft_model_path.exists():
             pytest.fail("--e2e-mode live requires an existing --draft-model-path / STRATA_E2E_DRAFT_MODEL_PATH")
         if self.draft_model_path.stat().st_size < 1024 * 1024:
@@ -86,10 +88,19 @@ class E2EConfig:
                 f"--draft-model-path {self.draft_model_path} is too small "
                 f"({self.draft_model_path.stat().st_size} bytes < 1 MiB); dummy stubs are forbidden in live mode"
             )
-        if not allow_dspark and "dspark" in self.draft_model_path.name.lower():
+        lname = self.draft_model_path.name.lower()
+        if not allow_dspark and "dspark" in lname:
             pytest.fail(
                 f"obsolete dspark draft model ({self.draft_model_path.name}) rejected; "
                 "use Inkling-2-Mini-DFlash2-mix.safetensors for primary F10 tests"
+            )
+        if require_dflash2 and (
+            self.draft_model_path.suffix.lower() != ".safetensors"
+            or "dflash2" not in lname
+            or lname.startswith("mtp-")
+        ):
+            pytest.fail(
+                f"DFlash2 tests require a *DFlash2*.safetensors draft model, got {self.draft_model_path.name!r}"
             )
         return self.draft_model_path
 
@@ -97,8 +108,11 @@ class E2EConfig:
         from e2e_overnight.harnesses import resolve_kld_bench_path
 
         resolved = resolve_kld_bench_path(self.kld_bench_path)
-        if resolved is None or not resolved.exists():
-            pytest.fail("--e2e-mode live F6/KLD tests require terminal/tools/kld_bench.py (--kld-bench-path / STRATA_E2E_KLD_BENCH_PATH)")
+        if resolved is None or not resolved.is_file():
+            pytest.fail(
+                f"F6/KLD tests require terminal/tools/kld_bench.py "
+                f"(--kld-bench-path / STRATA_E2E_KLD_BENCH_PATH; mode={self.mode}, explicit={self.kld_bench_path})"
+            )
         return resolved
 
     def require_live_build_dir(self) -> Path:
@@ -299,15 +313,28 @@ def run_engine_cli(e2e_config: E2EConfig, tmp_workspace: Path):
         args = list(cli_args)
         if e2e_config.is_live:
             exe = e2e_config.require_live_engine()
-            if inject_model and "--model" not in args and "--help" not in args and "-h" not in args:
-                args = ["--model", str(e2e_config.require_live_model()), *args]
-            return run_cli_probe(exe, args, env=env, timeout=120.0)
-        if inject_model and "--model" not in args and "--help" not in args and "-h" not in args:
-            args = ["--model", str(fake_model), *args]
-        merged = dict(os.environ)
-        if env:
-            merged.update(env)
-        return run_cli_probe(sys.executable, [str(script), *args], env=merged)
+            wants_help = "--help" in args or "-h" in args
+            if wants_help:
+                return run_cli_probe(exe, args, env=env, timeout=120.0)
+            model_for_cli = (
+                e2e_config.require_live_model()
+                if (inject_model and "--model" not in args)
+                else None
+            )
+            live_args, live_env = translate_live_cli_args(
+                args,
+                model_path=model_for_cli,
+                draft_model_path=e2e_config.draft_model_path,
+                cap_flags=e2e_config.probe_live_flags(),
+                pin_dir=tmp_workspace / "cli_pins",
+                env_overrides=env,
+                preserve_explicit_model=True,
+            )
+            return run_cli_probe(exe, live_args, env=live_env, timeout=120.0)
+        off_args, off_env = _translate_offline_engine_args(args, env_overrides=env)
+        if inject_model and "--model" not in off_args and "--help" not in off_args and "-h" not in off_args:
+            off_args = ["--model", str(fake_model), *off_args]
+        return run_cli_probe(sys.executable, [str(script), *off_args], env=off_env)
 
     return _run
 

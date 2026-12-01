@@ -145,28 +145,38 @@ def _run_pass(
 ) -> tuple[int, _ResultCollector]:
     collector = _ResultCollector()
     pytest_args = _build_pytest_args(args, passthrough, mode, target, targets)
-    if mode == "live":
-        lock_file = resolve_lock_path(target, args.lock_path or None)
-        owner_token = f"{os.getpid()}:{lock_file.resolve()}"
-        with HardwareLock(
-            lock_path=lock_file,
-            target=target,
-            timeout_s=30.0,
-            check_headroom=True,
-            force_mac=args.force_mac,
-        ):
-            prev_owner = os.environ.get("STRATA_E2E_LOCK_OWNER")
-            os.environ["STRATA_E2E_LOCK_OWNER"] = owner_token
-            try:
-                rc = int(pytest.main(pytest_args, plugins=[collector]))
-            finally:
-                if prev_owner is None:
-                    os.environ.pop("STRATA_E2E_LOCK_OWNER", None)
-                else:
-                    os.environ["STRATA_E2E_LOCK_OWNER"] = prev_owner
+    prev_kb = os.environ.get("STRATA_E2E_KLD_BENCH_PATH")
+    if args.kld_bench_path:
+        os.environ["STRATA_E2E_KLD_BENCH_PATH"] = args.kld_bench_path
+    try:
+        if mode == "live":
+            lock_file = resolve_lock_path(target, args.lock_path or None)
+            owner_token = f"{os.getpid()}:{lock_file.resolve()}"
+            with HardwareLock(
+                lock_path=lock_file,
+                target=target,
+                timeout_s=30.0,
+                check_headroom=True,
+                force_mac=args.force_mac,
+            ):
+                prev_owner = os.environ.get("STRATA_E2E_LOCK_OWNER")
+                os.environ["STRATA_E2E_LOCK_OWNER"] = owner_token
+                try:
+                    rc = int(pytest.main(pytest_args, plugins=[collector]))
+                finally:
+                    if prev_owner is None:
+                        os.environ.pop("STRATA_E2E_LOCK_OWNER", None)
+                    else:
+                        os.environ["STRATA_E2E_LOCK_OWNER"] = prev_owner
+            return rc, collector
+        rc = int(pytest.main(pytest_args, plugins=[collector]))
         return rc, collector
-    rc = int(pytest.main(pytest_args, plugins=[collector]))
-    return rc, collector
+    finally:
+        if args.kld_bench_path:
+            if prev_kb is None:
+                os.environ.pop("STRATA_E2E_KLD_BENCH_PATH", None)
+            else:
+                os.environ["STRATA_E2E_KLD_BENCH_PATH"] = prev_kb
 
 
 def main(argv: list[str] | None = None) -> int:

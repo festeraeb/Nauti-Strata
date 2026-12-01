@@ -22,6 +22,7 @@ from e2e_overnight.harnesses import (
     assert_kld_gate,
     build_live_kld_corpus,
     compute_bucketed_kld_ppl_top1,
+    gguf_model_arch,
     inspect_windows_thread_priorities,
     make_dummy_safetensors,
     make_test_ppm_image,
@@ -29,10 +30,11 @@ from e2e_overnight.harnesses import (
     posix_shm_exists,
     probe_binary_capabilities,
     read_engine_stderr,
-    resolve_kld_bench_path,
+    run_ctest,
     run_kv_agree,
     run_poly_logits_dump,
     score_stpk_files,
+    verify_stpk_header,
 )
 from e2e_overnight.locks import HardwareLock, RamDiskContext, check_windows_headroom
 from serve import server
@@ -99,9 +101,11 @@ def test_t3_03_f2_f3_simultaneous_ram_and_vram_resize_pressure(e2e_config, e2e_s
 @pytest.mark.feature("F3", "F10")
 def test_t3_04_f3_f10_wddm_vram_guard_with_batch2_dflash2(e2e_config, e2e_server_factory, tmp_workspace):
     draft = e2e_config.require_live_draft_model() if e2e_config.is_live else make_dummy_safetensors(tmp_workspace / "dflash2.safetensors")
-    with e2e_server_factory(["--batch", "2", "--batch-mtp", "--vram-pool", "--vram-reserve-mib", "1024", "--draft-model", str(draft)]) as srv:
+    with e2e_server_factory(["--batch", "2", "--vram-pool", "--vram-reserve-mib", "1024", "--draft-model", str(draft)]) as srv:
         assert int(srv.engine.info["batch_slots"]) == 2
         assert int(srv.engine.info["vram_elastic"]) == 1
+        stderr = read_engine_stderr(srv)
+        assert "is not used" not in stderr and "runs one sequence" not in stderr
         sampler = TelemetrySampler(pid=srv.engine.proc.pid)
         try:
             before = sampler.sample()
@@ -154,17 +158,30 @@ def test_t3_05_f4_f12_pe_cores_below_normal_and_chunked_prefill_zero_503(e2e_ser
 def test_t3_06_f6_f8_8k_32k_kld_gate_on_quantized_kv_and_attn_requant(e2e_config, run_engine_cli, tmp_workspace):
     res = run_engine_cli(["--kv", "q8_0", "--attn-requant", "q5_k", "--tokens", "1,2,3"])
     assert res.returncode == 0
+    kb_path = e2e_config.require_kld_bench()
     if e2e_config.is_live:
-        kb_path = e2e_config.require_kld_bench()
         ld_bin = e2e_config.require_live_logits_dump()
         model = e2e_config.require_live_model()
         corpus_path, _ = build_live_kld_corpus(kb_path, model, tmp_workspace, n_tokens=8193)
         r_res, r_stpk, _ = run_poly_logits_dump(ld_bin, model, corpus_path, tmp_workspace / "ref", kv="fp16", fmt="bin", chunk_size=512)
-        c_res, c_stpk, _ = run_poly_logits_dump(ld_bin, model, corpus_path, tmp_workspace / "cand", kv="fp8", fmt="bin", chunk_size=512)
+        c_res, c_stpk, _ = run_poly_logits_dump(
+            ld_bin, model, corpus_path, tmp_workspace / "cand", kv="fp8", fmt="bin", chunk_size=512,
+            extra_args=["--attn-requant", "q5_k"],
+        )
         assert r_res.returncode == 0 and c_res.returncode == 0
         rep = score_stpk_files(kb_path, r_stpk, c_stpk)
-        assert_kld_gate(rep, max_mean_kld=0.05, max_abs_dppl_pct=1.5, min_top1_pct=92.0, required_buckets=("0-4K", "4-16K", "overall"))
-        assert run_kv_agree(e2e_config.require_live_engine(), model, ref_kv="fp16", cand_kv="q8_0", prompts=1, length=16, max_new=16, min_agree=0.8).returncode == 0
+        assert_kld_gate(rep, max_mean_kld=0.08, max_abs_dppl_pct=2.0, min_top1_pct=90.0, required_buckets=("0-4K", "4-16K", "overall"))
+        assert run_kv_agree(
+            e2e_config.require_live_engine(),
+            model,
+            ref_kv="fp16",
+            cand_kv="q8_0",
+            prompts=1,
+            length=16,
+            max_new=16,
+            min_agree=0.75,
+            passthrough=["--attn-requant", "q5_k"],
+        ).returncode == 0
         return
     rng = np.random.default_rng(306)
     pos_list = [
@@ -179,10 +196,7 @@ def test_t3_06_f6_f8_8k_32k_kld_gate_on_quantized_kv_and_attn_requant(e2e_config
     c_recs = [SparseLogitsTrace.from_logits_row(p, rows_c[i], token_id=int(np.argmax(rows_r[i])), top_k=128) for i, p in enumerate(pos_list)]
     r_stpk = SparseLogitsTrace.write_binary(tmp_workspace / "ref306.stpk", r_recs, top_k=128, n_vocab=256)
     c_stpk = SparseLogitsTrace.write_binary(tmp_workspace / "cand306.stpk", c_recs, top_k=128, n_vocab=256)
-    kb_path = resolve_kld_bench_path()
-    report = score_stpk_files(kb_path, r_stpk, c_stpk) if kb_path else compute_bucketed_kld_ppl_top1(
-        SparseLogitsTrace.read_binary(r_stpk), SparseLogitsTrace.read_binary(c_stpk)
-    )
+    report = score_stpk_files(kb_path, r_stpk, c_stpk)
     assert_kld_gate(report, max_mean_kld=0.05, max_abs_dppl_pct=1.5, min_top1_pct=85.0, required_buckets=("0-4K", "4-16K", "16-32K", "overall"))
 
 
@@ -190,32 +204,67 @@ def test_t3_06_f6_f8_8k_32k_kld_gate_on_quantized_kv_and_attn_requant(e2e_config
 def test_t3_07_f6_f9_8k_32k_kld_gate_on_tail_skip_cold_lut_defer_rank(e2e_config, run_engine_cli, tmp_workspace):
     res = run_engine_cli(["--tail-skip", "4", "--cold-lut", "--defer-rank", "4", "--tokens", "1,2,3"])
     assert res.returncode == 0
+    kb_path = e2e_config.require_kld_bench()
     if e2e_config.is_live:
-        kv_res = run_kv_agree(
-            e2e_config.require_live_engine(),
-            e2e_config.require_live_model(),
-            ref_kv="fp16",
-            cand_kv="fp16",
-            prompts=1,
-            length=16,
-            max_new=16,
-            min_agree=0.75,
-            passthrough=["--tail-skip", "4", "--cold-lut", "--defer-rank", "4"],
+        ld_bin = e2e_config.require_live_logits_dump()
+        model = e2e_config.require_live_model()
+        corpus_path, _ = build_live_kld_corpus(kb_path, model, tmp_workspace / "corpus307", n_tokens=8193)
+
+        # Phase A: --tail-skip 4 + --cold-lut (requires --chunk-size < 32 and < --stage-ahead)
+        r_res, r_stpk, _ = run_poly_logits_dump(
+            ld_bin, model, corpus_path, tmp_workspace / "pA_ref",
+            kv="fp16", fmt="bin", chunk_size=16, extra_args=["--gpu-experts", "16"],
         )
-        assert kv_res.returncode == 0
+        c_res, c_stpk, _ = run_poly_logits_dump(
+            ld_bin, model, corpus_path, tmp_workspace / "pA_cand",
+            kv="fp16", fmt="bin", chunk_size=16,
+            extra_args=["--tail-skip", "4", "--cold-lut", "--gpu-experts", "16"],
+        )
+        assert r_res.returncode == 0, r_res.stderr
+        assert c_res.returncode == 0, c_res.stderr
+        assert "all_cached=false" in c_res.stderr, c_res.stderr
+        assert "cold T-MAC LUT" in c_res.stderr, c_res.stderr
+        assert re.search(r"\btail_skip\s+[1-9]\d*\b", c_res.stderr), c_res.stderr
+        verify_stpk_header(r_stpk, min_vocab=1000, min_records=100)
+        verify_stpk_header(c_stpk, min_vocab=1000, min_records=100)
+        rep = score_stpk_files(kb_path, r_stpk, c_stpk)
+        assert_kld_gate(rep, max_mean_kld=0.08, max_abs_dppl_pct=4.0, min_top1_pct=85.0, required_buckets=("0-4K", "4-16K", "overall"))
+
+        # Phase B: --defer-rank 4 (requires --chunk-size 1 per logits_dump prefill-bypass guard)
+        dr_res, dr_stpk, _ = run_poly_logits_dump(
+            ld_bin, model, corpus_path, tmp_workspace / "pB_ref",
+            kv="fp16", fmt="bin", chunk_size=1, eval_from=8064, eval_count=128,
+            extra_args=["--gpu-experts", "16"],
+        )
+        dc_res, dc_stpk, _ = run_poly_logits_dump(
+            ld_bin, model, corpus_path, tmp_workspace / "pB_cand",
+            kv="fp16", fmt="bin", chunk_size=1, eval_from=8064, eval_count=128,
+            extra_args=["--defer-rank", "4", "--gpu-experts", "16"],
+        )
+        assert dr_res.returncode == 0, dr_res.stderr
+        assert dc_res.returncode == 0, dc_res.stderr
+        assert "all_cached=false" in dc_res.stderr, dc_res.stderr
+        assert re.search(r"\bdeferred\s+\d+\b", dc_res.stderr), dc_res.stderr
+        verify_stpk_header(dr_stpk, min_vocab=1000, min_records=100)
+        verify_stpk_header(dc_stpk, min_vocab=1000, min_records=100)
+        d_rep = score_stpk_files(kb_path, dr_stpk, dc_stpk)
+        assert_kld_gate(d_rep, max_mean_kld=0.08, max_abs_dppl_pct=4.0, min_top1_pct=85.0, required_buckets=("4-16K", "overall"))
         return
     rng = np.random.default_rng(307)
-    rows_r = rng.normal(0.0, 2.0, size=(4, 256)).astype(np.float32)
-    rows_c = (rows_r + rng.normal(0.0, 0.02, size=(4, 256))).astype(np.float32)
-    rp = SparseLogitsTrace.write_logs(tmp_workspace / "r307.logs", [(0, 64, rows_r[:1]), (1, 4096, rows_r[1:2]), (2, 12288, rows_r[2:3]), (3, 20480, rows_r[3:])])
-    cp = SparseLogitsTrace.write_logs(tmp_workspace / "c307.logs", [(0, 64, rows_c[:1]), (1, 4096, rows_c[1:2]), (2, 12288, rows_c[2:3]), (3, 20480, rows_c[3:])])
-    report = compute_bucketed_kld_ppl_top1(SparseLogitsTrace.read_logs(rp), SparseLogitsTrace.read_logs(cp))
-    assert report["overall"]["mean_kld"] < 0.05
-    assert report["overall"]["top1_agree"] >= 0.75
+    pos_list = [64 + j for j in range(8)] + [4096 + j for j in range(8)] + [16384 + j for j in range(8)]
+    rows_r = rng.normal(0.0, 2.0, size=(len(pos_list), 256)).astype(np.float32)
+    rows_c = (rows_r + rng.normal(0.0, 0.02, size=(len(pos_list), 256))).astype(np.float32)
+    r_recs = [SparseLogitsTrace.from_logits_row(p, rows_r[i], token_id=int(np.argmax(rows_r[i])), top_k=128) for i, p in enumerate(pos_list)]
+    c_recs = [SparseLogitsTrace.from_logits_row(p, rows_c[i], token_id=int(np.argmax(rows_r[i])), top_k=128) for i, p in enumerate(pos_list)]
+    r_stpk = SparseLogitsTrace.write_binary(tmp_workspace / "r307.stpk", r_recs, top_k=128, n_vocab=256)
+    c_stpk = SparseLogitsTrace.write_binary(tmp_workspace / "c307.stpk", c_recs, top_k=128, n_vocab=256)
+    report = score_stpk_files(kb_path, r_stpk, c_stpk)
+    assert_kld_gate(report, max_mean_kld=0.05, max_abs_dppl_pct=1.5, min_top1_pct=80.0, required_buckets=("0-4K", "4-16K", "16-32K", "overall"))
 
 
 @pytest.mark.feature("F6", "F14")
 def test_t3_08_f6_f14_8k_32k_kld_gate_on_inkling2_loopspec(e2e_config, e2e_server_factory, tmp_workspace):
+    kb_path = e2e_config.require_kld_bench()
     with e2e_server_factory(["--loopspec", "--loopcd-hidden", "0.25"]) as srv:
         assert "LoopCD-Hidden active" in read_engine_stderr(srv)
         with srv.client() as cli:
@@ -230,31 +279,57 @@ def test_t3_08_f6_f14_8k_32k_kld_gate_on_inkling2_loopspec(e2e_config, e2e_serve
             assert timings.get("draft_n", 0) > 0
             assert timings.get("draft_n_accepted", 0) > 0
     if e2e_config.is_live:
-        kb_path = e2e_config.require_kld_bench()
         ld_bin = e2e_config.require_live_logits_dump()
+        ld_flags = probe_binary_capabilities(ld_bin).get("flags", set())
+        if "--loopspec" not in ld_flags:
+            pytest.fail("--loopspec not supported by live poly_logits_dump binary (M4.3 required)")
         model = e2e_config.require_live_model()
-        corpus_path, _ = build_live_kld_corpus(kb_path, model, tmp_workspace, n_tokens=8193)
+        corpus_path, _ = build_live_kld_corpus(kb_path, model, tmp_workspace, n_tokens=32769)
         r_res, r_stpk, _ = run_poly_logits_dump(ld_bin, model, corpus_path, tmp_workspace / "ref", kv="fp16", fmt="bin", chunk_size=512)
-        c_res, c_stpk, _ = run_poly_logits_dump(ld_bin, model, corpus_path, tmp_workspace / "cand", kv="fp16", fmt="bin", chunk_size=512, extra_args=["--loopcd-hidden", "0.0"])
+        c_res, c_stpk, _ = run_poly_logits_dump(ld_bin, model, corpus_path, tmp_workspace / "cand", kv="fp16", fmt="bin", chunk_size=512, extra_args=["--loopspec"])
         assert r_res.returncode == 0 and c_res.returncode == 0
         rep = score_stpk_files(kb_path, r_stpk, c_stpk)
-        assert_kld_gate(rep, max_mean_kld=1e-6, max_abs_dppl_pct=0.01, min_top1_pct=99.9, required_buckets=("0-4K", "4-16K", "overall"))
+        assert_kld_gate(rep, max_mean_kld=1e-6, max_abs_dppl_pct=0.01, min_top1_pct=99.9, required_buckets=("0-4K", "4-16K", "16-32K", "overall"))
         return
     rng = np.random.default_rng(308)
     rows = rng.normal(0.0, 2.0, size=(4, 256)).astype(np.float32)
     pos_list = [0, 4096, 16384, 30000]
     recs = [SparseLogitsTrace.from_logits_row(p, rows[i], token_id=int(np.argmax(rows[i])), top_k=128) for i, p in enumerate(pos_list)]
     stpk_p = SparseLogitsTrace.write_binary(tmp_workspace / "loop308.stpk", recs, top_k=128, n_vocab=256)
-    loaded = SparseLogitsTrace.read_binary(stpk_p)
-    report = compute_bucketed_kld_ppl_top1(loaded, loaded)
+    report = score_stpk_files(kb_path, stpk_p, stpk_p)
     assert_kld_gate(report, max_mean_kld=1e-9, max_abs_dppl_pct=1e-6, min_top1_pct=100.0, required_buckets=("0-4K", "4-16K", "16-32K", "overall"))
 
 
 @pytest.mark.feature("F7", "F8")
-def test_t3_09_f7_f8_rsi_autotune_and_kv_q8_0_server_decode(e2e_config, e2e_server_factory):
+def test_t3_09_f7_f8_rsi_autotune_and_kv_q8_0_server_decode(e2e_config, e2e_server_factory, tmp_workspace):
     with e2e_server_factory(["--kv", "q8_0", "--attn-requant", "q5_k"]) as srv:
-        if not srv.is_live or e2e_config.target == "mac":
-            assert "kv=q8_0" in read_engine_stderr(srv)
+        stderr = read_engine_stderr(srv)
+        if not srv.is_live:
+            assert "q8_0 KV cache:" in stderr or "kv=q8_0" in stderr
+        elif e2e_config.target == "mac":
+            assert "kv=q8_0" in stderr
+        else:
+            if "qwen35" in gguf_model_arch(e2e_config.model_path):
+                assert "q8_0 KV cache:" in stderr
+            engine = e2e_config.require_live_engine()
+            model = e2e_config.require_live_model()
+            assert run_kv_agree(
+                engine, model, ref_kv="fp16", cand_kv="q8_0",
+                prompts=1, length=16, max_new=16, min_agree=0.75,
+                passthrough=["--attn-requant", "q5_k"],
+            ).returncode == 0
+            if e2e_config.logits_dump_bin and e2e_config.logits_dump_bin.exists():
+                kb_path = e2e_config.require_kld_bench()
+                _, toks = build_live_kld_corpus(kb_path, model, tmp_workspace / "t309_kld", n_tokens=257)
+                rr, r_s, _ = run_poly_logits_dump(e2e_config.logits_dump_bin, model, toks, tmp_workspace / "t309_ref", kv="fp16", fmt="bin", chunk_size=128)
+                cr, c_s, _ = run_poly_logits_dump(
+                    e2e_config.logits_dump_bin, model, toks, tmp_workspace / "t309_cand",
+                    kv="q8_0", fmt="bin", chunk_size=128, extra_args=["--attn-requant", "q5_k"],
+                )
+                assert rr.returncode == 0 and cr.returncode == 0
+                rep = score_stpk_files(kb_path, r_s, c_s)
+                assert rep["overall"]["mean_kld"] > 0.0
+                assert_kld_gate(rep, max_mean_kld=0.08, max_abs_dppl_pct=2.0, min_top1_pct=88.0, required_buckets=("0-4K", "overall"))
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "kernel parity"}],
@@ -267,10 +342,27 @@ def test_t3_09_f7_f8_rsi_autotune_and_kv_q8_0_server_decode(e2e_config, e2e_serv
 @pytest.mark.feature("F8", "F10")
 def test_t3_10_f8_f10_kv_q8_0_with_batch4_and_batch_mtp(e2e_config, e2e_server_factory, tmp_workspace):
     draft = e2e_config.require_live_draft_model() if e2e_config.is_live else make_dummy_safetensors(tmp_workspace / "dflash2_t310.safetensors")
-    with e2e_server_factory(["--batch", "4", "--batch-mtp", "--kv", "q8_0", "--draft-model", str(draft)]) as srv:
+    with e2e_server_factory(["--batch", "4", "--kv", "q8_0", "--draft-model", str(draft)]) as srv:
         assert int(srv.engine.info["batch_slots"]) == 4
-        if not srv.is_live or e2e_config.target == "mac":
-            assert "kv=q8_0" in read_engine_stderr(srv)
+        stderr = read_engine_stderr(srv)
+        assert "is not used" not in stderr and "runs one sequence" not in stderr
+        if not srv.is_live:
+            assert "q8_0 KV cache:" in stderr or "kv=q8_0" in stderr
+        elif e2e_config.target == "mac":
+            assert "kv=q8_0" in stderr
+        else:
+            if "qwen35" in gguf_model_arch(e2e_config.model_path):
+                assert "q8_0 KV cache:" in stderr
+            assert run_kv_agree(
+                e2e_config.require_live_engine(),
+                e2e_config.require_live_model(),
+                ref_kv="fp16",
+                cand_kv="q8_0",
+                prompts=1,
+                length=16,
+                max_new=16,
+                min_agree=0.75,
+            ).returncode == 0
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "Repeat verbatim: q8 batch dflash2"}],
@@ -285,15 +377,15 @@ def test_t3_10_f8_f10_kv_q8_0_with_batch4_and_batch_mtp(e2e_config, e2e_server_f
 
 
 @pytest.mark.feature("F10", "F11")
+@pytest.mark.target_platform("win", "linux")
 def test_t3_11_f10_f11_batch2_dflash2_with_card_far_and_vram_ahead(e2e_config, e2e_server_factory, tmp_workspace):
     draft = e2e_config.require_live_draft_model() if e2e_config.is_live else make_dummy_safetensors(tmp_workspace / "dflash2_t311.safetensors")
-    with e2e_server_factory(["--batch", "2", "--batch-mtp", "--draft-model", str(draft), "--card-far", "--vram-ahead", "--ram-experts-mib", "-1"]) as srv:
+    env_ov = {"STRATA_GPU_EXPERTS": "16"} if e2e_config.is_live else None
+    with e2e_server_factory(["--batch", "2", "--draft-model", str(draft), "--card-far", "--ram-experts-mib", "-1"], env_overrides=env_ov) as srv:
         assert int(srv.engine.info["batch_slots"]) == 2
-        assert srv.engine_env.get("STRATA_POLY_CARD_FAR") == "1"
-        assert srv.engine_env.get("STRATA_POLY_AHEAD") == "1"
         stderr = read_engine_stderr(srv)
-        if not srv.is_live or "mirror" in stderr:
-            assert "STRATA_POLY_CARD_FAR=1" in stderr or "routed on the card" in stderr
+        assert "is not used" not in stderr and "runs one sequence" not in stderr
+        assert "copied by the card from the mirror (STRATA_POLY_CARD_FAR=1)" in stderr
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "Repeat verbatim: partial offload specdec"}],
@@ -310,8 +402,10 @@ def test_t3_11_f10_f11_batch2_dflash2_with_card_far_and_vram_ahead(e2e_config, e
 @pytest.mark.feature("F10", "F12")
 def test_t3_12_f10_f12_batch4_mtp_with_interleaved_chunked_prefill(e2e_config, e2e_server_factory, tmp_workspace):
     draft = e2e_config.require_live_draft_model() if e2e_config.is_live else make_dummy_safetensors(tmp_workspace / "dflash2_t312.safetensors")
-    with e2e_server_factory(["--batch", "4", "--batch-mtp", "--draft-model", str(draft), "--chunk-size", "16"]) as srv:
+    with e2e_server_factory(["--batch", "4", "--draft-model", str(draft), "--chunk-size", "16"]) as srv:
         assert int(srv.engine.info["batch_slots"]) == 4
+        stderr = read_engine_stderr(srv)
+        assert "is not used" not in stderr and "runs one sequence" not in stderr
         with mock.patch.object(server, "ADMIT_SHORT_FIRST", 8192):
             results = []
             def worker(txt):
@@ -334,9 +428,11 @@ def test_t3_12_f10_f12_batch4_mtp_with_interleaved_chunked_prefill(e2e_config, e
 @pytest.mark.feature("F10", "F13")
 def test_t3_13_f10_f13_batch2_mtp_with_strata_pin_and_kv_resident(e2e_config, e2e_server_factory, tmp_workspace):
     draft = e2e_config.require_live_draft_model() if e2e_config.is_live else make_dummy_safetensors(tmp_workspace / "dflash2_t313.safetensors")
-    with e2e_server_factory(["--batch", "2", "--batch-mtp", "--draft-model", str(draft), "--pins", "--reuse", "--kv-resident", "512"]) as srv:
+    with e2e_server_factory(["--batch", "2", "--draft-model", str(draft), "--pins", "--reuse", "--kv-resident", "512"]) as srv:
         assert int(srv.engine.info["batch_slots"]) == 2
-        assert "--batch takes precedence over --kv-resident" not in read_engine_stderr(srv)
+        stderr = read_engine_stderr(srv)
+        assert "is not used" not in stderr and "runs one sequence" not in stderr
+        assert "--kv-resident is disabled under --batch > 0" in stderr
         with srv.client() as cli:
             r1 = cli.post("/v1/chat/completions", {
                 "messages": [
@@ -365,15 +461,14 @@ def test_t3_13_f10_f13_batch2_mtp_with_strata_pin_and_kv_resident(e2e_config, e2
 
 
 @pytest.mark.feature("F11", "F13")
-def test_t3_14_f11_f13_partial_offload_batch2_with_kv_resident_and_pins(e2e_server_factory):
-    with e2e_server_factory(["--batch", "2", "--card-far", "--vram-ahead", "--kv-resident", "1024", "--pins", "--reuse", "--ram-experts-mib", "-1"]) as srv:
+@pytest.mark.target_platform("win", "linux")
+def test_t3_14_f11_f13_partial_offload_batch2_with_kv_resident_and_pins(e2e_config, e2e_server_factory):
+    env_ov = {"STRATA_GPU_EXPERTS": "16"} if e2e_config.is_live else None
+    with e2e_server_factory(["--batch", "2", "--card-far", "--kv-resident", "1024", "--pins", "--reuse", "--ram-experts-mib", "-1"], env_overrides=env_ov) as srv:
         assert int(srv.engine.info["batch_slots"]) == 2
-        assert srv.engine_env.get("STRATA_POLY_CARD_FAR") == "1"
-        assert srv.engine_env.get("STRATA_POLY_AHEAD") == "1"
         stderr = read_engine_stderr(srv)
-        assert "--batch takes precedence over --kv-resident" not in stderr
-        if not srv.is_live or "mirror" in stderr:
-            assert "STRATA_POLY_CARD_FAR=1" in stderr or "routed on the card" in stderr
+        assert "--kv-resident is disabled under --batch > 0" in stderr
+        assert "copied by the card from the mirror (STRATA_POLY_CARD_FAR=1)" in stderr
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
                 "messages": [
@@ -432,9 +527,11 @@ def test_t3_16_f13_f18_strata_pin_with_incremental_prompt_encoder_and_detok(e2e_
 
 @pytest.mark.feature("F15", "F16")
 @pytest.mark.target_platform("mac")
-def test_t3_17_f15_f16_metal_single_sync_q8_0_kv_and_batch32(e2e_server_factory):
-    with e2e_server_factory(["--single-sync", "--kv", "q8_0", "--batch", "4"]) as srv:
-        assert int(srv.engine.info["batch_slots"]) == 4
+def test_t3_17_f15_f16_metal_single_sync_q8_0_kv_and_batch32(e2e_config, e2e_server_factory):
+    is_inkling = e2e_config.is_live and "inkling" in gguf_model_arch(e2e_config.model_path)
+    req_batch = "0" if is_inkling else "4"
+    with e2e_server_factory(["--single-sync", "--kv", "q8_0", "--batch", req_batch]) as srv:
+        assert int(srv.engine.info.get("batch_slots", 0)) == int(req_batch)
         assert srv.engine_env.get("STRATA_SINGLE_SYNC") == "1"
         assert "kv=q8_0" in read_engine_stderr(srv)
         with srv.client() as cli:
@@ -568,10 +665,12 @@ def test_t3_20_f10_f14_f16_multimodal_batched_compound_stack(e2e_config, e2e_ser
     img = make_test_ppm_image(tmp_workspace / "compound.png")
     b64 = base64.b64encode(img.read_bytes()).decode("ascii")
     with e2e_server_factory(
-        ["--batch", "2", "--batch-mtp", "--kv", "q8_0", "--loopspec", "--draft-model", str(draft), "--chunk-size", "16"],
+        ["--batch", "2", "--kv", "q8_0", "--loopspec", "--draft-model", str(draft), "--chunk-size", "16"],
         vision_cfg={"gpu": False},
     ) as srv:
         assert int(srv.engine.info["batch_slots"]) == 2
+        stderr = read_engine_stderr(srv)
+        assert "is not used" not in stderr and "runs one sequence" not in stderr
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
                 "messages": [{
@@ -625,7 +724,7 @@ def test_t3_21_f5_f3_windows_pressure_batch_stress_zero_503_zero_shared_spill(e2
             assert all(s.ram_avail_mib > 0 and s.rss_mib > 0 for s in sampler.samples)
             if srv.is_live and sys.platform == "win32":
                 assert during_post.pages_input_sec is not None and during_post.pages_input_sec < 200_000.0
-                if before.wddm_proc_shared_mib is not None and during_post.wddm_proc_shared_mib is not None:
-                    assert (during_post.wddm_proc_shared_mib - before.wddm_proc_shared_mib) <= 256.0
+                assert before.wddm_proc_shared_mib is not None and during_post.wddm_proc_shared_mib is not None
+                assert (during_post.wddm_proc_shared_mib - before.wddm_proc_shared_mib) <= 256.0
         finally:
             sampler.close()

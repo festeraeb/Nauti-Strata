@@ -576,10 +576,11 @@ _KLD_BENCH_MOD_CACHE: dict[Path, Any] = {}
 
 
 def resolve_kld_bench_path(explicit: Path | None = None) -> Path | None:
-    """Resolve `terminal/tools/kld_bench.py` via CLI/env -> repo tools -> sibling m2-p1-kld worktree."""
-    candidates: list[Path] = []
+    """Resolve `terminal/tools/kld_bench.py` via explicit CLI (fail-closed) -> env -> repo tools -> sibling m2-p1-kld."""
     if explicit is not None:
-        candidates.append(Path(explicit))
+        p = Path(explicit)
+        return p.resolve() if p.is_file() else None
+    candidates: list[Path] = []
     env_p = os.environ.get("STRATA_E2E_KLD_BENCH_PATH", "").strip()
     if env_p:
         candidates.append(Path(env_p))
@@ -1450,7 +1451,8 @@ if draft_model_arg is not None:
 
 non_loop_model = has_flag("--non-loop-model")
 loopspec = has_flag("--loopspec") and not non_loop_model
-batch_mtp = has_flag("--batch-mtp") or (draft_model_arg is not None)
+batch_mtp = has_flag("--batch-mtp")
+dflash2 = draft_model_arg is not None
 card_far = os.environ.get("STRATA_POLY_CARD_FAR") == "1"
 vram_ahead = os.environ.get("STRATA_POLY_AHEAD") == "1"
 kv_resident = int(flag_val("--kv-resident", "0"))
@@ -1461,7 +1463,7 @@ SR = has_flag("--slotread")
 REUSE = has_flag("--reuse")
 READF = has_flag("--readfield")
 PINS_ON = has_flag("--pins") or (flag_val("--pin-dir") is not None)
-DRAFTS = has_flag("--drafts") or batch_mtp or loopspec
+DRAFTS = has_flag("--drafts") or batch_mtp or dflash2 or loopspec
 PPK = int(flag_val("--pp-every", "1"))
 SLOW_PREFILL = has_flag("--slow-prefill")
 FREEZE_GEN = has_flag("--freeze-gen")
@@ -1511,8 +1513,17 @@ def _read_shm_readonly(name, nbytes):
 
 if not want_serve:
     print("111,107,44,32,100,111,110,101,46", flush=True)
-    print("prompt 8 tokens = 0 reused + 8 read in 2.0 ms (4000.0 tok/s), generated 9 tokens in 5.0 ms (1800.0 tok/s)",
-          file=sys.stderr, flush=True)
+    if vram_ahead and not card_far and not batch_mtp and ram_experts_mib == -1:
+        print(
+            "prompt 8 tokens 4000.0 tok/s, generated 9 tokens 1800.0 tok/s (length); experts from VRAM 50.0%, "
+            "CPU experts 1.0 ms/token, router wait 0.1 ms/token, 0 experts swapped into VRAM, "
+            "12 experts uploaded ahead for 6 uses, 0 left out, 0 of 0 guessed tokens right",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        print("prompt 8 tokens = 0 reused + 8 read in 2.0 ms (4000.0 tok/s), generated 9 tokens in 5.0 ms (1800.0 tok/s)",
+              file=sys.stderr, flush=True)
     if cold_lut:
         print("strata-poly: cold T-MAC LUT (native, avx2): repacked 128 cold experts in 0.12 s (1.50 GiB -> 0.90 GiB, 40.0% RAM saved)",
               file=sys.stderr, flush=True)
@@ -1522,6 +1533,11 @@ if not want_serve:
     sys.exit(0)
 
 pe_cores = threads if threads > 0 else 8
+if slots > 0 and kv_resident > 0:
+    print("strata-poly: --kv-resident is disabled under --batch > 0 in this release", file=sys.stderr, flush=True)
+elif slots == 0 and kv_resident > 0:
+    print(f"strata-poly: KV resident: {kv_resident} cells in VRAM, 128 in pinned RAM (ping-pong streaming + GDN prefetch)",
+          file=sys.stderr, flush=True)
 if lock_experts and ram_experts_mib > 0:
     pool_mib = max(1, ram_experts_mib // 2)
     lut_mib = (ram_experts_mib - pool_mib) if cold_lut else 0
@@ -1539,6 +1555,10 @@ if cold_lut:
 if card_far:
     print("strata-poly: experts the card lacks: copied by the card from the mirror (STRATA_POLY_CARD_FAR=1)",
           file=sys.stderr, flush=True)
+if kv_fmt == "q8_0":
+    print("strata-poly: q8_0 KV cache: 2048 bytes a row", file=sys.stderr, flush=True)
+elif kv_fmt == "q4_0":
+    print("strata-poly: q4_0 KV cache: 1024 bytes a row (512 K + 512 V)", file=sys.stderr, flush=True)
 if loopspec or loopcd_hidden > 0.0:
     print(f"strata-poly: LoopCD-Hidden active (omega={loopcd_hidden:.2f}, passes=3)", file=sys.stderr, flush=True)
 elif has_flag("--loopspec") and non_loop_model:
@@ -2698,10 +2718,12 @@ def _translate_offline_engine_args(
         tok = items[i]
         if tok == "--card-far":
             env.setdefault("STRATA_POLY_CARD_FAR", "1")
+            env.setdefault("STRATA_POLY_MIRROR", "1")
             i += 1
             continue
         if tok == "--vram-ahead":
             env.setdefault("STRATA_POLY_AHEAD", "1")
+            env.setdefault("STRATA_POLY_MIRROR", "1")
             i += 1
             continue
         if tok == "--single-sync":
@@ -2814,25 +2836,29 @@ _LIVE_STRIP_BOOL_FLAGS = {
 }
 
 
-def _translate_live_engine_args(
+def translate_live_cli_args(
     extra_args: tuple[str, ...] | list[str],
-    model_path: Path,
-    draft_model_path: Path | None,
-    cap_flags: set[str],
-    pin_dir: Path,
+    model_path: Path | None = None,
+    draft_model_path: Path | None = None,
+    cap_flags: set[str] | None = None,
+    pin_dir: Path | None = None,
     env_overrides: dict[str, str] | None = None,
+    preserve_explicit_model: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     """Translate suite args into genuine `strata-poly` CLI flags and environment variables (fail-closed)."""
-    out: list[str] = ["--model", str(model_path)]
+    out: list[str] = ["--model", str(model_path)] if model_path is not None else []
     env = dict(os.environ)
     if env_overrides:
         env.update(env_overrides)
 
+    flags_set = cap_flags if cap_flags is not None else set()
     items = list(extra_args)
     i = 0
     while i < len(items):
         tok = items[i]
         if tok == "--model" and i + 1 < len(items):
+            if preserve_explicit_model:
+                out.extend(["--model", str(items[i + 1])])
             i += 2
             continue
         if tok == "--chunk-size" and i + 1 < len(items):
@@ -2840,16 +2866,19 @@ def _translate_live_engine_args(
             i += 2
             continue
         if tok == "--pins":
-            pin_dir.mkdir(parents=True, exist_ok=True)
-            out.extend(["--pin-dir", str(pin_dir)])
+            if pin_dir is not None:
+                pin_dir.mkdir(parents=True, exist_ok=True)
+                out.extend(["--pin-dir", str(pin_dir)])
             i += 1
             continue
         if tok == "--card-far":
             env.setdefault("STRATA_POLY_CARD_FAR", "1")
+            env.setdefault("STRATA_POLY_MIRROR", "1")
             i += 1
             continue
         if tok == "--vram-ahead":
             env.setdefault("STRATA_POLY_AHEAD", "1")
+            env.setdefault("STRATA_POLY_MIRROR", "1")
             i += 1
             continue
         if tok == "--single-sync":
@@ -2861,7 +2890,7 @@ def _translate_live_engine_args(
             i += 1
             continue
         if tok == "--loopspec":
-            if "--loopspec" not in cap_flags:
+            if "--loopspec" not in flags_set:
                 raise RuntimeError(
                     "--loopspec requested in live mode, but target strata-poly binary does not advertise --loopspec (M4.3 required)"
                 )
@@ -2877,6 +2906,16 @@ def _translate_live_engine_args(
                 raise ValueError(
                     f"live --draft-model-path {draft_model_path} is too small ({draft_model_path.stat().st_size} B < 1 MiB)"
                 )
+            lname = draft_model_path.name.lower()
+            if "--batch-mtp" not in items and (
+                "dspark" in lname
+                or lname.startswith("mtp-")
+                or draft_model_path.suffix.lower() != ".safetensors"
+                or "dflash2" not in lname
+            ):
+                raise ValueError(
+                    f"live DFlash2 --draft-model requires *DFlash2*.safetensors (got {draft_model_path.name!r})"
+                )
             out.extend(["--draft-model", str(draft_model_path)])
             i += 2
             continue
@@ -2890,6 +2929,24 @@ def _translate_live_engine_args(
         i += 1
 
     return out, env
+
+
+def _translate_live_engine_args(
+    extra_args: tuple[str, ...] | list[str],
+    model_path: Path,
+    draft_model_path: Path | None,
+    cap_flags: set[str],
+    pin_dir: Path,
+    env_overrides: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    return translate_live_cli_args(
+        extra_args,
+        model_path=model_path,
+        draft_model_path=draft_model_path,
+        cap_flags=cap_flags,
+        pin_dir=pin_dir,
+        env_overrides=env_overrides,
+    )
 
 
 _GGUF_TOKENIZER_CACHE: dict[Path, tuple[Any, str | None]] = {}
@@ -2927,6 +2984,18 @@ def _resolve_live_tokenizer_and_template(
     return tok, ChatTemplate(CHAT_TEMPLATE_PATH)
 
 
+def gguf_model_arch(model_path: Path | None) -> str:
+    """Read `general.architecture` from a GGUF file header without loading weights."""
+    if model_path is None or not Path(model_path).is_file():
+        return ""
+    try:
+        from gguf_reader import GGUFFile  # noqa: E402
+
+        return str(GGUFFile(Path(model_path).resolve()).metadata.get("general.architecture", "")).lower()
+    except Exception:
+        return ""
+
+
 @contextlib.contextmanager
 def start_live_server(
     e2e_config: Any,
@@ -2947,7 +3016,7 @@ def start_live_server(
         log_path = tmp / "engine.log"
         vis_log_path = tmp / "vision.log"
         pin_dir = tmp / "pins"
-        live_args, live_env = _translate_live_engine_args(
+        live_args, live_env = translate_live_cli_args(
             extra_args,
             model_path=model,
             draft_model_path=getattr(e2e_config, "draft_model_path", None),

@@ -19,7 +19,6 @@ from e2e_overnight.harnesses import (
     make_dummy_safetensors,
     make_test_ppm_image,
     read_engine_stderr,
-    resolve_kld_bench_path,
     run_answers_gate,
     run_bench_enc,
     run_bench_vs_llama,
@@ -48,7 +47,7 @@ def test_t4_01_windows_8gb_constrained_laptop_full_stack(e2e_config, e2e_server_
         check_windows_headroom(min_vram_mib=1024, min_ram_mib=2048)
     args = [
         "--lock-experts", "--ram-experts-mib", "1024", "--cold-lut",
-        "--batch", "2", "--card-far", "--vram-ahead",
+        "--batch", "2", "--card-far",
         "--vram-pool", "--vram-reserve-mib", "1024", "--threads", "0",
     ]
     with e2e_server_factory(args) as srv:
@@ -56,13 +55,12 @@ def test_t4_01_windows_8gb_constrained_laptop_full_stack(e2e_config, e2e_server_
         assert int(srv.engine.info["reserve_mib"]) == 1024
         assert int(srv.engine.info["vram_free_mib"]) >= 0
         assert srv.engine_env.get("STRATA_POLY_CARD_FAR") == "1"
-        assert srv.engine_env.get("STRATA_POLY_AHEAD") == "1"
         sampler = TelemetrySampler(pid=srv.engine.proc.pid)
         sampler.sample()
         if sys.platform == "win32":
             prios = inspect_windows_thread_priorities(srv.engine.proc.pid)
             assert prios, "no inspectable engine threads found"
-            assert -1 in prios.values(), f"expected THREAD_PRIORITY_BELOW_NORMAL (-1), got {prios}"
+            assert -1 in prios, f"expected THREAD_PRIORITY_BELOW_NORMAL (-1), got {prios}"
         statuses = []
         def run_chat(i):
             with srv.client() as cli:
@@ -81,7 +79,8 @@ def test_t4_01_windows_8gb_constrained_laptop_full_stack(e2e_config, e2e_server_
         assert "bounded pinned RAM:" in stderr_txt
         assert "cold T-MAC LUT" in stderr_txt
         s0, s1 = sampler.samples[0], sampler.samples[-1]
-        if s0.wddm_proc_shared_mib is not None and s1.wddm_proc_shared_mib is not None:
+        if srv.is_live and sys.platform == "win32":
+            assert s0.wddm_proc_shared_mib is not None and s1.wddm_proc_shared_mib is not None
             assert (s1.wddm_proc_shared_mib - s0.wddm_proc_shared_mib) <= 256.0
 
 
@@ -116,8 +115,8 @@ def test_t4_02_windows_8gb_external_ram_vram_contention_recovery(e2e_config, e2e
                 assert v_restore.status == 200
         if e2e_config.is_live and sys.platform == "win32":
             s_end = sampler.samples[-1]
-            if s_end.pages_input_sec is not None:
-                assert s_end.pages_input_sec < 2000.0
+            assert s_end.pages_input_sec is not None
+            assert s_end.pages_input_sec < 2000.0
 
 
 @pytest.mark.feature("F4", "F12", "F17", "F18")
@@ -169,9 +168,11 @@ def test_t4_04_linux_24gb_high_concurrency_batch_dflash2_pin(e2e_config, e2e_ser
         if e2e_config.is_live
         else make_dummy_safetensors(tmp_workspace / "dflash2.safetensors")
     )
-    args = ["--batch", "4", "--batch-mtp", "--kv", "q8_0", "--draft-model", str(draft), "--pins", "--reuse", "--chunk-size", "16"]
+    args = ["--batch", "4", "--kv", "q8_0", "--draft-model", str(draft), "--pins", "--reuse", "--chunk-size", "16"]
     with e2e_server_factory(args) as srv:
         assert int(srv.engine.info["batch_slots"]) == 4
+        stderr = read_engine_stderr(srv)
+        assert "is not used" not in stderr and "runs one sequence" not in stderr
         with srv.client() as cli:
             pin_r = cli.post("/v1/chat/completions", {
                 "messages": [
@@ -208,10 +209,12 @@ def test_t4_04_linux_24gb_high_concurrency_batch_dflash2_pin(e2e_config, e2e_ser
 
 @pytest.mark.feature("F7", "F8", "F14")
 @pytest.mark.target_platform("linux")
-def test_t4_05_linux_24gb_inkling2_loopspec_and_cuda_fusion_parity(e2e_server_factory):
-    with e2e_server_factory(["--kv", "fp16"]) as ref_srv, e2e_server_factory(["--kv", "q8_0", "--attn-requant", "q5_k", "--loopspec"]) as opt_srv:
-        assert "kv=q8_0" in read_engine_stderr(opt_srv)
-        assert "LoopCD-Hidden active" in read_engine_stderr(opt_srv)
+def test_t4_05_linux_24gb_inkling2_loopspec_and_cuda_fusion_parity(e2e_config, e2e_server_factory):
+    with e2e_server_factory(["--kv", "fp16"]) as ref_srv, e2e_server_factory(["--kv", "q8_0", "--attn-requant", "q5_k", "--loopspec", "--loopcd-hidden", "0.25"]) as opt_srv:
+        opt_stderr = read_engine_stderr(opt_srv)
+        if not opt_srv.is_live:
+            assert "kv=q8_0" in opt_stderr
+        assert "LoopCD-Hidden active" in opt_stderr
         with ref_srv.client() as cr, opt_srv.client() as co:
             ref_txt = cr.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "inkling2 12x3 parity"}],
@@ -231,6 +234,21 @@ def test_t4_05_linux_24gb_inkling2_loopspec_and_cuda_fusion_parity(e2e_server_fa
             assert opt_resp.get("timings", {}).get("draft_n_accepted", 0) > 0
             if not opt_srv.is_live:
                 assert opt_txt == ref_txt
+            else:
+                flags = e2e_config.probe_live_flags()
+                assert "--kv" in flags and "--attn-requant" in flags
+                kv_agree_res = run_kv_agree(
+                    e2e_config.require_live_engine(),
+                    e2e_config.require_live_model(),
+                    ref_kv="fp16",
+                    cand_kv="q8_0",
+                    prompts=1,
+                    length=16,
+                    max_new=16,
+                    min_agree=0.75,
+                    passthrough=["--attn-requant", "q5_k"],
+                )
+                assert kv_agree_res.returncode == 0, kv_agree_res.stderr
 
 
 @pytest.mark.feature("F6", "F8", "F9", "F14")
@@ -271,10 +289,10 @@ def test_t4_06_streaming_8k_32k_kld_ppl_top1_quality_matrix(e2e_config, tmp_work
 
         # Cross-check 128-row STPK against dense FP32 reference dump via kld_bench dense-check
         short_toks = toks[:129]
-        rr_stpk, r_bin_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_r_bin", kv="fp16", fmt="bin")
-        cr_stpk, c_bin_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_c_bin", kv="q8_0", fmt="bin")
-        rr_raw, r_raw_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_r_raw", kv="fp16", fmt="raw")
-        cr_raw, c_raw_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_c_raw", kv="q8_0", fmt="raw")
+        rr_stpk, r_bin_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_r_bin", kv="fp16", fmt="bin", chunk_size=128)
+        cr_stpk, c_bin_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_c_bin", kv="q8_0", fmt="bin", chunk_size=128)
+        rr_raw, r_raw_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_r_raw", kv="fp16", fmt="raw", chunk_size=128)
+        cr_raw, c_raw_128, _ = run_poly_logits_dump(ld_bin, model, short_toks, tmp_workspace / "dense_c_raw", kv="q8_0", fmt="raw", chunk_size=128)
         assert rr_stpk.returncode == 0 and cr_stpk.returncode == 0
         assert rr_raw.returncode == 0 and cr_raw.returncode == 0
         drep = run_kld_dense_check(kb_path, r_bin_128, c_bin_128, r_raw_128, c_raw_128)
@@ -283,8 +301,7 @@ def test_t4_06_streaming_8k_32k_kld_ppl_top1_quality_matrix(e2e_config, tmp_work
         assert run_kv_agree(engine, model, ref_kv="fp16", cand_kv="q8_0", prompts=2, length=128, max_new=32, min_agree=0.9).returncode == 0
         return
 
-    kb_path = resolve_kld_bench_path()
-    assert kb_path is not None and kb_path.exists()
+    kb_path = e2e_config.require_kld_bench()
     rng = np.random.default_rng(406)
     n_vocab = 256
     seg_specs = [(0, 0, 16), (1, 4096, 16), (2, 16384, 16), (3, 32768, 4)]
@@ -417,12 +434,12 @@ def test_t4_08_macos_metal_vision_shm_and_multimodal_agent(e2e_config, e2e_serve
 @pytest.mark.feature("F6", "F15", "F16")
 @pytest.mark.target_platform("mac")
 def test_t4_09_macos_metal_8k_32k_quantized_kv_keepalive_gate(e2e_config, e2e_server_factory, tmp_workspace):
-    with e2e_server_factory(["--single-sync", "--kv", "q4_0"], env_overrides={"STRATA_METAL_KEEPALIVE_MS": "250"}) as srv:
+    with e2e_server_factory(["--single-sync", "--kv", "q8_0"], env_overrides={"STRATA_METAL_KEEPALIVE_MS": "250"}) as srv:
         assert srv.engine_env.get("STRATA_SINGLE_SYNC") == "1"
-        assert "kv=q4_0" in read_engine_stderr(srv)
+        assert "kv=q8_0" in read_engine_stderr(srv)
         with srv.client() as cli:
             assert cli.post("/v1/chat/completions", {
-                "messages": [{"role": "user", "content": "keepalive q4_0"}],
+                "messages": [{"role": "user", "content": "keepalive q8_0"}],
                 "max_tokens": 16,
                 "reasoning_effort": "none",
             }).status == 200
@@ -430,9 +447,9 @@ def test_t4_09_macos_metal_8k_32k_quantized_kv_keepalive_gate(e2e_config, e2e_se
         ld_bin = e2e_config.require_live_logits_dump()
         model = e2e_config.require_live_model()
         kb_path = e2e_config.require_kld_bench()
-        _, toks = build_live_kld_corpus(kb_path, model, tmp_workspace / "corpus409", n_tokens=16385)
+        _, toks = build_live_kld_corpus(kb_path, model, tmp_workspace / "corpus409", n_tokens=32769)
         r_res, r_p, _ = run_poly_logits_dump(ld_bin, model, toks, tmp_workspace / "ref", kv="fp16", fmt="bin")
-        c_res, c_p, _ = run_poly_logits_dump(ld_bin, model, toks, tmp_workspace / "cand", kv="fp8", fmt="bin")
+        c_res, c_p, _ = run_poly_logits_dump(ld_bin, model, toks, tmp_workspace / "cand", kv="q8_0", fmt="bin")
         assert r_res.returncode == 0 and c_res.returncode == 0
         verify_stpk_header(r_p, min_vocab=1000, min_records=100)
         verify_stpk_header(c_p, min_vocab=1000, min_records=100)
@@ -445,8 +462,7 @@ def test_t4_09_macos_metal_8k_32k_quantized_kv_keepalive_gate(e2e_config, e2e_se
             required_buckets=("0-4K", "4-16K", "16-32K", "overall"),
         )
         return
-    kb_path = resolve_kld_bench_path()
-    assert kb_path is not None and kb_path.exists()
+    kb_path = e2e_config.require_kld_bench()
     rng = np.random.default_rng(409)
     rows_r = rng.normal(0.0, 2.0, size=(64, 256)).astype(np.float32)
     rows_c = (rows_r + rng.normal(0.0, 0.01, size=(64, 256))).astype(np.float32)

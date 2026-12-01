@@ -29,7 +29,6 @@ from e2e_overnight.harnesses import (
     posix_shm_exists,
     read_engine_stderr,
     read_sve1,
-    resolve_kld_bench_path,
     run_ctest,
     score_stpk_files,
 )
@@ -375,7 +374,7 @@ def test_t2_f05_missing_vram_requirement_raises_headroom_error():
 # =========================================================================== F6: Streaming 8K-32K Bucketed KLD / PPL / Top-1 Tool
 
 @pytest.mark.feature("F6")
-def test_t2_f06_truncated_sparse_trace_raises_value_error(tmp_workspace):
+def test_t2_f06_truncated_sparse_trace_raises_value_error(e2e_config, tmp_workspace):
     ref, _ = generate_synthetic_logits_pair([0, 100], top_k=128)
     p = SparseLogitsTrace.write_binary(tmp_workspace / "trunc.stpk", ref, top_k=128, n_vocab=32768)
     data = p.read_bytes()
@@ -389,10 +388,9 @@ def test_t2_f06_truncated_sparse_trace_raises_value_error(tmp_workspace):
     bad_cnt.write_bytes(bad_hdr + data[STPK_HEADER_BYTES:])
     with pytest.raises(ValueError, match="truncated|does not match"):
         SparseLogitsTrace.read_binary(bad_cnt)
-    kb_path = resolve_kld_bench_path()
-    if kb_path is not None:
-        with pytest.raises(ValueError):
-            score_stpk_files(kb_path, p, bad_cnt)
+    kb_path = e2e_config.require_kld_bench()
+    with pytest.raises(ValueError):
+        score_stpk_files(kb_path, p, bad_cnt)
 
     # Also verify LOGS (0x53474F4C) truncation detection
     rows = np.zeros((1, 16), dtype=np.float32)
@@ -705,14 +703,13 @@ def test_t2_f11_vram_ahead_with_zero_free_vram_floor_guard():
 
 
 @pytest.mark.feature("F11")
-def test_t2_f11_card_far_single_stream_batch0_still_works(e2e_server_factory):
-    with e2e_server_factory(["--batch", "0", "--card-far", "--vram-ahead", "--ram-experts-mib", "-1"]) as srv:
+@pytest.mark.target_platform("win", "linux")
+def test_t2_f11_card_far_single_stream_batch0_still_works(e2e_config, e2e_server_factory):
+    env_ov = {"STRATA_GPU_EXPERTS": "16"} if e2e_config.is_live else None
+    with e2e_server_factory(["--batch", "0", "--card-far", "--ram-experts-mib", "-1"], env_overrides=env_ov) as srv:
         assert int(srv.engine.info.get("batch_slots", 0)) == 0
-        assert srv.engine_env.get("STRATA_POLY_CARD_FAR") == "1"
-        assert srv.engine_env.get("STRATA_POLY_AHEAD") == "1"
         stderr = read_engine_stderr(srv)
-        if not srv.is_live or "mirror" in stderr:
-            assert "STRATA_POLY_CARD_FAR=1" in stderr or "routed on the card" in stderr
+        assert "copied by the card from the mirror (STRATA_POLY_CARD_FAR=1)" in stderr
         with srv.client() as cli:
             assert cli.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "batch0 card_far"}],
