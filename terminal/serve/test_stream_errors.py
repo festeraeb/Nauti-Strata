@@ -59,7 +59,12 @@ class StreamErrors(unittest.TestCase):
         try:
             c.request("POST", api[0], json.dumps(api[1]), {"Content-Type": "application/json"})
             r = c.getresponse()
-            body = r.read()
+            try:
+                body = r.read()
+            except http.client.IncompleteRead as e:
+                if not isinstance(failure, server.ClientGone):
+                    raise
+                body = e.partial
         finally:
             c.close()
         self.assertEqual(r.status, 200, body)

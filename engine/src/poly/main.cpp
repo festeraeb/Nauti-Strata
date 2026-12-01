@@ -38,6 +38,8 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -361,39 +363,54 @@ std::string take_pictures(const std::string& path, int32_t pad, int n_embd, std:
 // stdin on its own thread, so a STOP is seen while a request runs
 class Lines {
 public:
+    struct Item {
+        std::string line;
+        std::vector<int32_t> ids;
+    };
+
     Lines() : th_([this] { read(); }) { th_.detach(); }
 
     std::string pop() {
         std::unique_lock<std::mutex> l(m_);
         cv_.wait(l, [this] { return !q_.empty(); });
-        std::string s = std::move(q_.front());
+        Item it = std::move(q_.front());
         q_.pop_front();
-        return s;
+        last_ids_ = std::move(it.ids);
+        return std::move(it.line);
     }
     /// The next line when there is one.
-    bool try_pop(std::string& s) {
+    bool try_pop(std::string& line) {
         std::lock_guard<std::mutex> l(m_);
         if (q_.empty()) return false;
-        s = std::move(q_.front());
+        Item it = std::move(q_.front());
         q_.pop_front();
+        last_ids_ = std::move(it.ids);
+        line = std::move(it.line);
         return true;
     }
     /// The next line when one comes within `ms`.
-    bool pop_for(std::string& s, double ms) {
+    bool pop_for(std::string& line, double ms) {
         std::unique_lock<std::mutex> l(m_);
         if (!cv_.wait_for(l, std::chrono::duration<double, std::milli>(ms), [this] { return !q_.empty(); }))
             return false;
-        s = std::move(q_.front());
+        Item it = std::move(q_.front());
         q_.pop_front();
+        last_ids_ = std::move(it.ids);
+        line = std::move(it.line);
         return true;
+    }
+    std::vector<int32_t> take_last_ids() {
+        std::vector<int32_t> out = std::move(last_ids_);
+        last_ids_.clear();
+        return out;
     }
     /// The lines waiting that start with `head`, out of the queue, the others left in their order.
     std::vector<std::string> take(const char* head) {
         std::lock_guard<std::mutex> l(m_);
         std::vector<std::string> out;
         for (auto it = q_.begin(); it != q_.end();) {
-            if (it->rfind(head, 0) == 0) {
-                out.push_back(std::move(*it));
+            if (it->line.rfind(head, 0) == 0) {
+                out.push_back(std::move(it->line));
                 it = q_.erase(it);
             } else {
                 ++it;
@@ -403,32 +420,112 @@ public:
     }
 
     std::atomic<bool> stop{false};
+    std::atomic<uint64_t> stop_seq{0};
 
 private:
+    static bool read_line(std::string& out) {
+        out.clear();
+        char buf[4096];
+        while (std::fgets(buf, sizeof buf, stdin) != nullptr) {
+            const size_t len = std::strlen(buf);
+            if (len > 0 && buf[len - 1] == '\n') {
+                out.append(buf, len - 1);
+                if (!out.empty() && out.back() == '\r') out.pop_back();
+                return true;
+            }
+            out.append(buf, len);
+        }
+        if (!out.empty()) {
+            if (out.back() == '\r') out.pop_back();
+            return true;
+        }
+        return false;
+    }
+
+    static bool is_bin_cmd(const std::string& l) {
+        return l.rfind("GEN ", 0) == 0 || l.rfind("BGEN ", 0) == 0 || l.rfind("GENI ", 0) == 0 ||
+               l.rfind("BGENI ", 0) == 0 || l.rfind("BCO ", 0) == 0;
+    }
+
     void read() {
         std::string l;
         bool quit = false;
-        while (std::getline(std::cin, l)) {
-            if (!l.empty() && l.back() == '\r') l.pop_back();
+        while (read_line(l)) {
             quit = quit || l == "QUIT";
-            if (l == "STOP") stop.store(true);
-            else push(l);
+            if (l == "STOP") {
+                stop.store(true);
+                stop_seq.fetch_add(1);
+                continue;
+            }
+            std::vector<int32_t> ids;
+            if (is_bin_cmd(l)) {
+                const size_t sp = l.rfind(' ');
+                if (sp != std::string::npos && l.compare(sp + 1, 4, "bin=") == 0 && sp + 5 < l.size()) {
+                    bool digits = true;
+                    for (size_t k = sp + 5; k < l.size(); ++k) {
+                        if (!std::isdigit((unsigned char) l[k])) {
+                            digits = false;
+                            break;
+                        }
+                    }
+                    if (digits) {
+                        char* end = nullptr;
+                        const unsigned long long n_tok = std::strtoull(l.c_str() + sp + 5, &end, 10);
+                        if (end != l.c_str() + sp + 5 && *end == '\0') {
+                            if (n_tok > (1ULL << 21)) {
+                                std::fprintf(stderr, "strata-poly: binary token frame too large (%llu); closing\n", n_tok);
+                                break;
+                            }
+                            if (n_tok >= 1) {
+                                l.resize(sp);
+                                ids.resize((size_t) n_tok);
+                                const size_t need = (size_t) n_tok * sizeof(int32_t);
+                                uint8_t* dst = reinterpret_cast<uint8_t*>(ids.data());
+                                size_t got_total = 0;
+                                const uint64_t stop_seq0 = stop_seq.load();
+                                bool cancelled_mid = false;
+                                uint8_t drain_buf[65536];
+                                while (got_total < need) {
+                                    const size_t chunk = std::min<size_t>(need - got_total, sizeof(drain_buf));
+                                    if (!cancelled_mid && stop_seq.load() != stop_seq0) {
+                                        cancelled_mid = true;
+                                    }
+                                    uint8_t* target = cancelled_mid ? drain_buf : (dst + got_total);
+                                    const size_t got = std::fread(target, 1, chunk, stdin);
+                                    if (got == 0) break;
+                                    got_total += got;
+                                }
+                                if (got_total != need) {
+                                    std::fprintf(stderr, "strata-poly: short binary token frame (%zu of %zu bytes)\n",
+                                                 got_total, need);
+                                    break;
+                                }
+                                if (cancelled_mid) {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            push(Item{std::move(l), std::move(ids)});
         }
         // The server closes the input after its QUIT; without one, the server is gone (#195: the engine then
         // ended with nothing in its log)
         if (!quit)
             std::fprintf(stderr, "strata-poly: the engine's input closed without a QUIT (the server ended, or was "
                                  "ended); the engine ends\n");
-        push("QUIT");
+        push(Item{"QUIT", {}});
     }
-    void push(std::string s) {
-        { std::lock_guard<std::mutex> l(m_); q_.push_back(std::move(s)); }
+    void push(Item it) {
+        { std::lock_guard<std::mutex> l(m_); q_.push_back(std::move(it)); }
         cv_.notify_one();
     }
 
     std::mutex m_;
     std::condition_variable cv_;
-    std::deque<std::string> q_;
+    std::deque<Item> q_;
+    std::vector<int32_t> last_ids_;
     std::thread th_;
 };
 
@@ -775,7 +872,8 @@ bool parse_img_keys(const char* v, std::vector<uint64_t>& out) {
 }
 
 bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t& pad, int64_t& turn_at,
-               std::string& pictures, std::vector<int32_t>& ids, bool& prefill_only, std::vector<uint64_t>& img_keys) {
+               std::string& pictures, std::vector<int32_t>& ids, bool& prefill_only, std::vector<uint64_t>& img_keys,
+               const std::vector<int32_t>* bin_ids = nullptr) {
     const bool geni = line.rfind("GENI ", 0) == 0;
     prefill_only = false;
     img_keys.clear();
@@ -814,6 +912,20 @@ bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t
     }
     if (prefill_only ? (max_new != 0 || geni) : max_new < 1) return false;
     pictures.clear();
+    if (bin_ids && !bin_ids->empty()) {
+        while (*p == ' ') ++p;
+        if (geni) {
+            const char* end = p;
+            while (*end != '\0' && *end != ' ') ++end;
+            if (end == p || pad < 0) return false;
+            pictures.assign(p, (size_t) (end - p));
+            p = const_cast<char*>(end);
+            while (*p == ' ') ++p;
+        }
+        if (*p != '\0') return false;
+        ids = *bin_ids;
+        return !ids.empty();
+    }
     if (geni) {
         const char* end = std::strchr(p, ' ');
         if (!end || end == p || pad < 0) return false;
@@ -1181,7 +1293,7 @@ int serve(Session& ss) {
     engine.trim();
     std::printf("INFO context=%d expert_slots=%d expert_cache_mib=%lld pool_workers=%d conversation_cache_mib=%lld "
                 "conversation_cache_slots=%d conversation_cache_min_free_mib=%lld reserve_mib=%d vram_free_mib=%lld vram_elastic=1 "
-                "batch_slots=%d co_read=%d sessions=1 vision_shm=1 pinned_tokens=%lld pinned_slots=%zu engine=" STRATA_VERSION "\n",
+                "batch_slots=%d co_read=%d sessions=1 vision_shm=1 bin_tok=1 pinned_tokens=%lld pinned_slots=%zu engine=" STRATA_VERSION "\n",
                 engine.max_context(), engine.cached_experts(), (long long) (engine.cached_gib() * 1024.0),
                 engine.threads(), (long long) ss.flags.o.park_mib, ss.flags.o.park_slots, ss.flags.min_free_mib,
                 engine.reserve_mib(), (long long) engine.vram_free_mib(), (int) slots.size(),
@@ -1193,6 +1305,9 @@ int serve(Session& ss) {
     std::fprintf(stderr, "strata-poly: ready for requests (context %d); an engine that waits for one uses no CPU\n",
                  engine.max_context());
 
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
     static Lines lines;   // its thread may still be in a read when this function returns
     Pictures pictures;    // the engine reads the last request's until the next one's are set
     // the experts' use (--expert-profile): as if it was last saved long ago, so that the first answer saves it
@@ -1394,6 +1509,7 @@ int serve(Session& ss) {
             if (!step()) return 1;
             continue;
         }
+        std::vector<int32_t> bin_ids = lines.take_last_ids();
         if (line == "QUIT") break;
         if (line.empty()) continue;
         // BSTOP <slot>: the slot ends with its next token.  BYIELD: a long read gives way to a shorter one in the
@@ -1408,17 +1524,25 @@ int serve(Session& ss) {
             CoReq cr;
             char* e1 = nullptr;
             cr.slot = (int) std::strtol(line.c_str() + 4, &e1, 10);
-            for (const char* q = e1; q != nullptr && *q != '\0';) {
-                while (*q == ' ' || *q == ',') ++q;
-                if (*q == '\0') break;
-                char* e2 = nullptr;
-                const long long t = std::strtoll(q, &e2, 10);
-                if (e2 == q || t < 0 || t >= engine.n_vocab()) {
-                    cr.ids.clear();
-                    break;
+            if (!bin_ids.empty()) {
+                while (e1 && *e1 == ' ') ++e1;
+                if (e1 && *e1 == '\0' &&
+                    std::all_of(bin_ids.begin(), bin_ids.end(), [&](int32_t t) { return t >= 0 && t < engine.n_vocab(); })) {
+                    cr.ids = std::move(bin_ids);
                 }
-                cr.ids.push_back((int32_t) t);
-                q = e2;
+            } else {
+                for (const char* q = e1; q != nullptr && *q != '\0';) {
+                    while (*q == ' ' || *q == ',') ++q;
+                    if (*q == '\0') break;
+                    char* e2 = nullptr;
+                    const long long t = std::strtoll(q, &e2, 10);
+                    if (e2 == q || t < 0 || t >= engine.n_vocab()) {
+                        cr.ids.clear();
+                        break;
+                    }
+                    cr.ids.push_back((int32_t) t);
+                    q = e2;
+                }
             }
             if (cr.slot >= 0 && cr.slot < (int) slots.size() && cr.ids.size() >= 3) co_pending.push_back(std::move(cr));
             continue;
@@ -1679,7 +1803,7 @@ int serve(Session& ss) {
         }
         bool req_prefill_only = false;
         std::vector<uint64_t> img_keys;
-        if (!parse_gen(line, max_new, s, pad, turn_at, file, ids, req_prefill_only, img_keys)) {
+        if (!parse_gen(line, max_new, s, pad, turn_at, file, ids, req_prefill_only, img_keys, &bin_ids)) {
             std::printf("ERR bad request\n");
             std::fflush(stdout);
             continue;
@@ -1696,7 +1820,7 @@ int serve(Session& ss) {
             std::fflush(stdout);
             continue;
         }
-        if (std::any_of(ids.begin(), ids.end(), [&](int32_t t) { return t >= engine.n_vocab(); })) {
+        if (std::any_of(ids.begin(), ids.end(), [&](int32_t t) { return t < 0 || t >= engine.n_vocab(); })) {
             std::printf("ERR a token id is outside the vocabulary\n");
             std::fflush(stdout);
             continue;

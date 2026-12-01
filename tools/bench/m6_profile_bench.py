@@ -11,6 +11,7 @@ Measures genuine repository code paths across four server axes and vision encode
 from __future__ import annotations
 
 import argparse
+import array
 import hashlib
 import http.client
 import json
@@ -37,8 +38,8 @@ for _p in (str(TERMINAL_DIR), str(TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from serve.frontend import ChatTemplate, OutputParser, mark_think_literals, unmark_think_literals  # noqa: E402
-from serve.server import ByteTokenizer, MockEngine, Service, Vision, load_tokenizer, serve  # noqa: E402
+from serve.frontend import ChatTemplate, InklingOutputParser, OutputParser, mark_think_literals, unmark_think_literals  # noqa: E402
+from serve.server import ByteTokenizer, MockEngine, Service, Vision, _fast_stream, load_tokenizer, serve  # noqa: E402
 from serve.server_parts.base import write_temporary  # noqa: E402
 from serve.server_parts.core import Detokenizer, StopMatcher, ToolMarkupHold  # noqa: E402
 from strata_tokenizer import PromptEncoder  # noqa: E402
@@ -129,20 +130,22 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
     httpd = serve(svc, host="127.0.0.1", port=0)
     port = httpd.server_address[1]
 
-    def do_health_once() -> tuple[float, int, str]:
+    def do_health_conn(conn: http.client.HTTPConnection) -> tuple[float, int, str, int]:
         t0 = time.perf_counter()
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        _ = resp.read()
+        conn_hdr = (resp.getheader("Connection") or "").lower()
+        return (time.perf_counter() - t0) * 1000.0, resp.status, conn_hdr, resp.version
+
+    def do_health_once() -> tuple[float, int, str, int]:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         try:
-            conn.request("GET", "/health")
-            resp = conn.getresponse()
-            _ = resp.read()
-            conn_hdr = (resp.getheader("Connection") or "").lower()
-            status = resp.status
+            return do_health_conn(conn)
         finally:
             conn.close()
-        return (time.perf_counter() - t0) * 1000.0, status, conn_hdr
 
-    def do_chat_once(stream: bool) -> tuple[float, float, int]:
+    def do_chat_conn(conn: http.client.HTTPConnection, stream: bool) -> tuple[float, float, int]:
         payload = json.dumps({
             "model": svc.model,
             "messages": [{"role": "user", "content": "Reply with one word: ok."}],
@@ -152,27 +155,25 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
         headers = {"Content-Type": "application/json", "Content-Length": str(len(payload))}
         t0 = time.perf_counter()
         ttft_ms = 0.0
+        conn.request("POST", "/v1/chat/completions", body=payload, headers=headers)
+        resp = conn.getresponse()
+        if not stream:
+            _ = resp.read()
+            ttft_ms = (time.perf_counter() - t0) * 1000.0
+        else:
+            raw = resp.read()
+            ttft_ms = (time.perf_counter() - t0) * 1000.0
+            if b"data: [DONE]" not in raw:
+                raise RuntimeError(f"missing [DONE] in SSE response: {raw[:200]!r}")
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        return total_ms, ttft_ms or total_ms, resp.status
+
+    def do_chat_once(stream: bool) -> tuple[float, float, int]:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         try:
-            conn.request("POST", "/v1/chat/completions", body=payload, headers=headers)
-            resp = conn.getresponse()
-            if not stream:
-                _ = resp.read()
-                ttft_ms = (time.perf_counter() - t0) * 1000.0
-            else:
-                while True:
-                    line = resp.readline()
-                    if not line:
-                        break
-                    if ttft_ms == 0.0 and line.startswith(b"data: ") and b'"choices"' in line:
-                        ttft_ms = (time.perf_counter() - t0) * 1000.0
-                    if line.strip() == b"data: [DONE]":
-                        break
-            status = resp.status
+            return do_chat_conn(conn, stream)
         finally:
             conn.close()
-        total_ms = (time.perf_counter() - t0) * 1000.0
-        return total_ms, ttft_ms or total_ms, status
 
     try:
         # Warmup
@@ -181,39 +182,63 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
         do_chat_once(False)
         do_chat_once(True)
 
-        # 1) GET /health 100 sequential
+        # 1) GET /health 100 sequential (new TCP per req, legacy comparison)
         h_seq_ms: list[float] = []
         conn_hdrs: set[str] = set()
+        http_vers: set[int] = set()
         t0 = time.perf_counter()
         for _ in range(100):
-            ms, st, ch = do_health_once()
+            ms, st, ch, ver = do_health_once()
             if st != 200:
                 raise RuntimeError(f"GET /health returned {st}")
             h_seq_ms.append(ms)
+            http_vers.add(ver)
             if ch:
                 conn_hdrs.add(ch)
         h_seq_wall = time.perf_counter() - t0
 
-        # 2) GET /health 4 threads x 50
+        # 1b) GET /health 100 sequential over 1 HTTP/1.1 Keep-Alive connection
+        ka_h_seq_ms: list[float] = []
+        ka_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            do_health_conn(ka_conn)
+            t0 = time.perf_counter()
+            for _ in range(100):
+                ms, st, _, _ = do_health_conn(ka_conn)
+                if st != 200:
+                    raise RuntimeError(f"keepalive GET /health returned {st}")
+                ka_h_seq_ms.append(ms)
+            ka_h_seq_wall = time.perf_counter() - t0
+        finally:
+            ka_conn.close()
+
+        # 2) GET /health 4 threads x 50 (new TCP per req + keepalive)
         h_conc_ms: list[float] = []
+        ka_h_conc_ms: list[float] = []
         errs: list[str] = []
         lock = threading.Lock()
 
-        def worker():
+        def worker(keepalive: bool, sink: list[float]):
             local_ms = []
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30) if keepalive else None
             try:
+                if c is not None:
+                    do_health_conn(c)
                 for _ in range(50):
-                    ms, st, _ = do_health_once()
+                    ms, st, _, _ = do_health_conn(c) if c is not None else do_health_once()
                     if st != 200:
                         raise RuntimeError(f"GET /health returned {st}")
                     local_ms.append(ms)
             except Exception as exc:  # noqa: BLE001
                 with lock:
                     errs.append(repr(exc))
+            finally:
+                if c is not None:
+                    c.close()
             with lock:
-                h_conc_ms.extend(local_ms)
+                sink.extend(local_ms)
 
-        threads = [threading.Thread(target=worker) for _ in range(4)]
+        threads = [threading.Thread(target=worker, args=(False, h_conc_ms)) for _ in range(4)]
         t0 = time.perf_counter()
         for th in threads:
             th.start()
@@ -223,7 +248,17 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
         if errs:
             raise RuntimeError(f"health_4_conc errors: {errs}")
 
-        # 3) POST /v1/chat/completions non-stream 50 seq
+        threads = [threading.Thread(target=worker, args=(True, ka_h_conc_ms)) for _ in range(4)]
+        t0 = time.perf_counter()
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        ka_h_conc_wall = time.perf_counter() - t0
+        if errs:
+            raise RuntimeError(f"keepalive_health_4_conc errors: {errs}")
+
+        # 3) POST /v1/chat/completions non-stream 50 seq (new TCP & keepalive)
         ns_ms: list[float] = []
         t0 = time.perf_counter()
         for _ in range(50):
@@ -233,7 +268,34 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
             ns_ms.append(ms)
         ns_wall = time.perf_counter() - t0
 
-        # 4) POST /v1/chat/completions stream=True 1-tok 50 seq
+        ka_ns_ms: list[float] = []
+        ka_chat = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            do_chat_conn(ka_chat, False)
+            t0 = time.perf_counter()
+            for _ in range(50):
+                ms, _, st = do_chat_conn(ka_chat, False)
+                if st != 200:
+                    raise RuntimeError(f"keepalive non-stream chat returned {st}")
+                ka_ns_ms.append(ms)
+            ka_ns_wall = time.perf_counter() - t0
+
+            # 4b) keepalive stream chunked SSE 50 seq
+            ka_st_tot_ms: list[float] = []
+            ka_st_ttft_ms: list[float] = []
+            do_chat_conn(ka_chat, True)
+            t0 = time.perf_counter()
+            for _ in range(50):
+                ms, ttft, st = do_chat_conn(ka_chat, True)
+                if st != 200:
+                    raise RuntimeError(f"keepalive stream chat returned {st}")
+                ka_st_tot_ms.append(ms)
+                ka_st_ttft_ms.append(ttft)
+            ka_st_wall = time.perf_counter() - t0
+        finally:
+            ka_chat.close()
+
+        # 4) POST /v1/chat/completions stream=True 1-tok 50 seq (new TCP)
         st_tot_ms: list[float] = []
         st_ttft_ms: list[float] = []
         t0 = time.perf_counter()
@@ -246,7 +308,7 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
         st_wall = time.perf_counter() - t0
 
         return {
-            "protocol_version": "HTTP/1.0" if "close" in conn_hdrs or not conn_hdrs else "HTTP/1.1",
+            "protocol_version": "HTTP/1.1" if 11 in http_vers else "HTTP/1.0",
             "connection_headers_observed": sorted(conn_hdrs),
             "health_100_seq": {
                 "requests": 100,
@@ -254,6 +316,13 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
                 "wall_ms": round(h_seq_wall * 1000.0, 2),
                 "req_per_s": round(100.0 / h_seq_wall, 1),
                 **_stats_ms(h_seq_ms),
+            },
+            "keepalive_health_100_seq": {
+                "requests": 100,
+                "tcp_connections": 1,
+                "wall_ms": round(ka_h_seq_wall * 1000.0, 2),
+                "req_per_s": round(100.0 / ka_h_seq_wall, 1),
+                **_stats_ms(ka_h_seq_ms),
             },
             "health_4_conc": {
                 "threads": 4,
@@ -263,12 +332,27 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
                 "req_per_s": round(200.0 / h_conc_wall, 1),
                 **_stats_ms(h_conc_ms),
             },
+            "keepalive_health_4_conc": {
+                "threads": 4,
+                "requests": 200,
+                "tcp_connections": 4,
+                "wall_ms": round(ka_h_conc_wall * 1000.0, 2),
+                "req_per_s": round(200.0 / ka_h_conc_wall, 1),
+                **_stats_ms(ka_h_conc_ms),
+            },
             "chat_nonstream_seq": {
                 "requests": 50,
                 "tcp_connections": 50,
                 "wall_ms": round(ns_wall * 1000.0, 2),
                 "req_per_s": round(50.0 / ns_wall, 1),
                 **_stats_ms(ns_ms),
+            },
+            "keepalive_chat_nonstream_seq": {
+                "requests": 50,
+                "tcp_connections": 1,
+                "wall_ms": round(ka_ns_wall * 1000.0, 2),
+                "req_per_s": round(50.0 / ka_ns_wall, 1),
+                **_stats_ms(ka_ns_ms),
             },
             "chat_stream_1tok": {
                 "requests": 50,
@@ -277,6 +361,14 @@ def bench_http_roundtrip(tok, tpl: ChatTemplate) -> dict:
                 "req_per_s": round(50.0 / st_wall, 1),
                 "total": _stats_ms(st_tot_ms),
                 "ttft": _stats_ms(st_ttft_ms),
+            },
+            "keepalive_chat_stream_1tok": {
+                "requests": 50,
+                "tcp_connections": 1,
+                "wall_ms": round(ka_st_wall * 1000.0, 2),
+                "req_per_s": round(50.0 / ka_st_wall, 1),
+                "total": _stats_ms(ka_st_tot_ms),
+                "ttft": _stats_ms(ka_st_ttft_ms),
             },
         }
     finally:
@@ -434,9 +526,13 @@ _CPP_PARSE_PROBE = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <iostream>
+#include <cstring>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 static bool parse_ids(const char* s, std::vector<int32_t>& out) {
     out.clear();
@@ -454,15 +550,49 @@ static bool parse_ids(const char* s, std::vector<int32_t>& out) {
     return !out.empty();
 }
 
+static bool read_line_fp(FILE* fp, std::string& out) {
+    out.clear();
+    char buf[4096];
+    while (std::fgets(buf, sizeof(buf), fp)) {
+        size_t len = std::strlen(buf);
+        if (len > 0 && buf[len - 1] == '\n') {
+            --len;
+            if (len > 0 && buf[len - 1] == '\r') --len;
+            out.append(buf, len);
+            return true;
+        }
+        out.append(buf, len);
+    }
+    return !out.empty();
+}
+
 int main() {
-    std::ios::sync_with_stdio(false);
-    std::cin.tie(nullptr);
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
     std::string line;
     std::vector<int32_t> ids;
-    while (std::getline(std::cin, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+    while (read_line_fp(stdin, line)) {
         if (line == "QUIT") break;
         const char* p = line.c_str();
+        const char* bin_p = std::strstr(p, "bin=");
+        if (bin_p && (bin_p == p || bin_p[-1] == ' ')) {
+            char* end = nullptr;
+            const long long n = std::strtoll(bin_p + 4, &end, 10);
+            if (end == bin_p + 4 || (*end != '\0' && *end != ' ') || n <= 0 || n > (1 << 24)) {
+                std::printf("ERR bad_bin\n");
+                std::fflush(stdout);
+                continue;
+            }
+            auto t0 = std::chrono::steady_clock::now();
+            ids.resize((size_t) n);
+            size_t got = std::fread(ids.data(), sizeof(int32_t), (size_t) n, stdin);
+            auto t1 = std::chrono::steady_clock::now();
+            double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            std::printf("%s %zu %.3f\n", got == (size_t) n ? "OK" : "ERR", got, ms);
+            std::fflush(stdout);
+            continue;
+        }
         while (*p && *p != ' ') ++p;
         while (*p == ' ') ++p;
         while (*p && *p != ' ') ++p;
@@ -547,9 +677,15 @@ def bench_token_ipc(iters: int, warmup: int, enable_cpp_parse: bool) -> dict:
     tmp_dir = Path(tempfile.mkdtemp(prefix="m6_ipc_probe_"))
     py_reader_code = (
         "import sys\n"
-        "for line in sys.stdin.buffer:\n"
-        "    if line == b'QUIT\\n': break\n"
-        "    sys.stdout.buffer.write(f'OK {len(line)}\\n'.encode())\n"
+        "while True:\n"
+        "    line = sys.stdin.buffer.readline()\n"
+        "    if not line or line == b'QUIT\\n': break\n"
+        "    if b' bin=' in line:\n"
+        "        n = int(line.strip().split()[-1][4:])\n"
+        "        raw = sys.stdin.buffer.read(n * 4)\n"
+        "        sys.stdout.buffer.write(f'OK {len(line) + len(raw)}\\n'.encode())\n"
+        "    else:\n"
+        "        sys.stdout.buffer.write(f'OK {len(line)}\\n'.encode())\n"
         "    sys.stdout.buffer.flush()\n"
     )
     py_proc = subprocess.Popen(
@@ -566,16 +702,17 @@ def bench_token_ipc(iters: int, warmup: int, enable_cpp_parse: bool) -> dict:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
         )
 
     try:
         for n in lengths:
             ids = [rng.randint(0, 151935) for _ in range(n)]
             fmt_ms, pipe_ms, cpp_total_ms, cpp_parse_ms = [], [], [], []
+            bin_fmt_ms, bin_pipe_ms, bin_cpp_total_ms, bin_cpp_read_ms = [], [], [], []
             payload_bytes = 0
+            bin_payload_bytes = 0
             for it in range(warmup + iters):
-                # Exact server.py:2398,2768 expression
+                # CSV path
                 t0 = time.perf_counter()
                 payload = f"GEN 128 {','.join(str(int(t)) for t in ids)}\n".encode("utf-8")
                 t1 = time.perf_counter()
@@ -593,23 +730,58 @@ def bench_token_ipc(iters: int, warmup: int, enable_cpp_parse: bool) -> dict:
                 if cpp_proc is not None:
                     assert cpp_proc.stdin and cpp_proc.stdout
                     c0 = time.perf_counter()
-                    cpp_proc.stdin.write(payload.decode("ascii"))
+                    cpp_proc.stdin.write(payload)
                     cpp_proc.stdin.flush()
-                    c_ack = cpp_proc.stdout.readline().strip().split()
+                    c_ack = cpp_proc.stdout.readline().decode("ascii").strip().split()
                     c1 = time.perf_counter()
                     if not c_ack or c_ack[0] != "OK" or int(c_ack[1]) != n:
                         raise RuntimeError(f"cpp parse_ids ack failed: {c_ack}")
                     c_parse = float(c_ack[2])
 
+                # Binary IPC path (bin_tok=1)
+                bt0 = time.perf_counter()
+                arr = array.array("i", ids)
+                if sys.byteorder != "little":
+                    arr.byteswap()
+                bhead = f"GEN 128 bin={n}\n".encode("ascii")
+                bpayload = bhead + arr.tobytes()
+                bt1 = time.perf_counter()
+                bin_payload_bytes = len(bpayload)
+
+                bp0 = time.perf_counter()
+                py_proc.stdin.write(bpayload)
+                py_proc.stdin.flush()
+                back = py_proc.stdout.readline()
+                bp1 = time.perf_counter()
+                if not back.startswith(b"OK "):
+                    raise RuntimeError(f"bin pipe ack failed: {back!r}")
+
+                if cpp_proc is not None:
+                    assert cpp_proc.stdin and cpp_proc.stdout
+                    bc0 = time.perf_counter()
+                    cpp_proc.stdin.write(bpayload)
+                    cpp_proc.stdin.flush()
+                    bc_ack = cpp_proc.stdout.readline().decode("ascii").strip().split()
+                    bc1 = time.perf_counter()
+                    if not bc_ack or bc_ack[0] != "OK" or int(bc_ack[1]) != n:
+                        raise RuntimeError(f"cpp bin ack failed: {bc_ack}")
+                    bc_read = float(bc_ack[2])
+
                 if it >= warmup:
                     fmt_ms.append((t1 - t0) * 1000.0)
                     pipe_ms.append((p1 - p0) * 1000.0)
+                    bin_fmt_ms.append((bt1 - bt0) * 1000.0)
+                    bin_pipe_ms.append((bp1 - bp0) * 1000.0)
                     if cpp_proc is not None:
                         cpp_total_ms.append((c1 - c0) * 1000.0)
                         cpp_parse_ms.append(c_parse)
+                        bin_cpp_total_ms.append((bc1 - bc0) * 1000.0)
+                        bin_cpp_read_ms.append(bc_read)
 
             med_fmt = statistics.median(fmt_ms)
             med_pipe = statistics.median(pipe_ms)
+            med_bfmt = statistics.median(bin_fmt_ms)
+            med_bpipe = statistics.median(bin_pipe_ms)
             entry = {
                 "tokens": n,
                 "payload_bytes": payload_bytes,
@@ -618,17 +790,27 @@ def bench_token_ipc(iters: int, warmup: int, enable_cpp_parse: bool) -> dict:
                 "python_format_mb_s": round((payload_bytes / 1e6) / (med_fmt / 1000.0), 1) if med_fmt > 0 else 0.0,
                 "pipe_roundtrip_ms": _stats_ms(pipe_ms),
                 "pipe_roundtrip_mb_s": round((payload_bytes / 1e6) / (med_pipe / 1000.0), 1) if med_pipe > 0 else 0.0,
+                "bin_payload_bytes": bin_payload_bytes,
+                "bin_bytes_per_token": round(bin_payload_bytes / n, 2),
+                "bin_python_format_ms": _stats_ms(bin_fmt_ms),
+                "bin_python_format_mb_s": round((bin_payload_bytes / 1e6) / (med_bfmt / 1000.0), 1) if med_bfmt > 0 else 0.0,
+                "bin_pipe_roundtrip_ms": _stats_ms(bin_pipe_ms),
+                "bin_pipe_roundtrip_mb_s": round((bin_payload_bytes / 1e6) / (med_bpipe / 1000.0), 1) if med_bpipe > 0 else 0.0,
             }
             if cpp_proc is not None:
                 med_parse = statistics.median(cpp_parse_ms)
+                med_bread = statistics.median(bin_cpp_read_ms)
                 entry["cpp_parse_ids_ms"] = _stats_ms(cpp_parse_ms)
                 entry["cpp_parse_ids_mb_s"] = round((payload_bytes / 1e6) / (med_parse / 1000.0), 1) if med_parse > 0 else 0.0
                 entry["cpp_pipe_plus_parse_ms"] = _stats_ms(cpp_total_ms)
+                entry["bin_cpp_read_ms"] = _stats_ms(bin_cpp_read_ms)
+                entry["bin_cpp_read_mb_s"] = round((bin_payload_bytes / 1e6) / (med_bread / 1000.0), 1) if med_bread > 0 else 0.0
+                entry["bin_cpp_pipe_plus_read_ms"] = _stats_ms(bin_cpp_total_ms)
             else:
                 entry["cpp_parse_ids_ms"] = "skipped"
             results[f"tokens_{n}"] = entry
     finally:
-        for p, qmsg in ((py_proc, b"QUIT\n"), (cpp_proc, "QUIT\n")):
+        for p, qmsg in ((py_proc, b"QUIT\n"), (cpp_proc, b"QUIT\n")):
             if p is not None:
                 try:
                     if p.stdin:
@@ -683,20 +865,67 @@ def _sse_encode_events(evs: list, cid: str, created: int, model: str) -> int:
     return total_bytes
 
 
+def _sse_encode_events_fast(evs: list, meta_pfx: tuple[bytes, bytes, bytes], cid: str, created: int, model: str, fast_ext) -> int:
+    total_bytes = 0
+    for ev in evs:
+        if ev.kind == "reasoning" and ev.text:
+            frame = fast_ext.sse_delta_frame(meta_pfx[1], ev.text, meta_pfx[2]) if fast_ext is not None else None
+            if frame is not None:
+                total_bytes += len(frame)
+                continue
+            delta = {"reasoning_content": ev.text}
+        elif ev.kind == "content" and ev.text:
+            frame = fast_ext.sse_delta_frame(meta_pfx[0], ev.text, meta_pfx[2]) if fast_ext is not None else None
+            if frame is not None:
+                total_bytes += len(frame)
+                continue
+            delta = {"content": ev.text}
+        elif ev.kind == "tool_start":
+            delta = {"tool_calls": [{"index": 0, "id": ev.call.id, "type": "function",
+                                     "function": {"name": ev.call.name, "arguments": ""}}]}
+        elif ev.kind == "tool_args":
+            delta = {"tool_calls": [{"index": 0, "function": {"arguments": ev.text}}]}
+        elif ev.kind == "tool_call":
+            delta = {"tool_calls": [{"index": 0, "id": ev.call.id, "type": "function",
+                                     "function": {"name": ev.call.name, "arguments": json.dumps(ev.call.arguments, ensure_ascii=False)}}]}
+        else:
+            continue
+        chunk = {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+        total_bytes += len(b"data: " + json.dumps(chunk, ensure_ascii=False).encode("utf-8") + b"\n\n")
+    return total_bytes
+
+
 def bench_output_pipeline_gil(tok, tpl: ChatTemplate, iters: int, warmup: int) -> dict:
     tools = _sample_tools()
     svc = Service(MockEngine(tok, "ok", max_context=32768), tok, tpl)
     token_ids = _build_output_token_sequence(tok, min_tokens=2048)
     n_tok = len(token_ids)
+    fast_ext = _fast_stream()
+
+    def make_parser():
+        if svc.call_format == "inkling":
+            return InklingOutputParser(thinking=True, tools=tools, stream_tools=True)
+        return OutputParser(thinking=True, tools=tools, stream_tools=True, call_format=svc.call_format)
+
+    def make_meta(cid: str, created: int) -> tuple[bytes, bytes, bytes]:
+        head = (
+            b'data: {"id": ' + json.dumps(cid, ensure_ascii=False).encode("utf-8")
+            + b', "object": "chat.completion.chunk", "created": ' + str(created).encode("ascii")
+            + b', "model": ' + json.dumps(svc.model, ensure_ascii=False).encode("utf-8")
+            + b', "choices": [{"index": 0, "delta": {'
+        )
+        return head + b'"content": ', head + b'"reasoning_content": ', b'}, "finish_reason": null}]}\n\n'
 
     # Detailed single-stream stage breakdown
     detok_s, parser_s, cut_s, sse_s = [], [], [], []
     for it in range(warmup + max(3, iters)):
         detok = Detokenizer(tok)
-        parser = OutputParser(thinking=True, tools=tools, stream_tools=True, call_format=svc.call_format)
+        parser = make_parser()
         stops = StopMatcher(["<|STOP_MARKER|>"])
         hold = ToolMarkupHold(armed=True)
         cid, created = "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
+        meta = make_meta(cid, created)
         d_acc = p_acc = c_acc = s_acc = 0.0
         for t in token_ids:
             a0 = time.perf_counter()
@@ -719,7 +948,7 @@ def bench_output_pipeline_gil(tok, tpl: ChatTemplate, iters: int, warmup: int) -
                     cut_evs.append(ev)
             final_evs = hold.push(cut_evs)
             a3 = time.perf_counter()
-            _ = _sse_encode_events(final_evs, cid, created, svc.model)
+            _ = _sse_encode_events_fast(final_evs, meta, cid, created, svc.model, fast_ext)
             a4 = time.perf_counter()
             d_acc += a1 - a0
             p_acc += a2 - a1
@@ -743,10 +972,11 @@ def bench_output_pipeline_gil(tok, tpl: ChatTemplate, iters: int, warmup: int) -
 
             def stream_worker():
                 detok = Detokenizer(tok)
-                parser = OutputParser(thinking=True, tools=tools, stream_tools=True, call_format=svc.call_format)
+                parser = make_parser()
                 stops = StopMatcher(["<|STOP_MARKER|>"])
                 hold = ToolMarkupHold(armed=True)
                 cid, created = "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
+                meta = make_meta(cid, created)
                 local_us = []
                 barrier.wait()
                 w0 = time.perf_counter()
@@ -768,7 +998,7 @@ def bench_output_pipeline_gil(tok, tpl: ChatTemplate, iters: int, warmup: int) -
                                 cut_evs.append(type(ev)("content", held))
                             cut_evs.append(ev)
                     final_evs = hold.push(cut_evs)
-                    _ = _sse_encode_events(final_evs, cid, created, svc.model)
+                    _ = _sse_encode_events_fast(final_evs, meta, cid, created, svc.model, fast_ext)
                     local_us.append((time.perf_counter() - t0) * 1e6)
                 dt = time.perf_counter() - w0
                 with lock:
@@ -804,6 +1034,44 @@ def bench_output_pipeline_gil(tok, tpl: ChatTemplate, iters: int, warmup: int) -
     s1 = run_streams(1)
     s4 = run_streams(4)
     scaling = s4["aggregate_tok_per_s"] / (4.0 * s1["aggregate_tok_per_s"]) if s1["aggregate_tok_per_s"] > 0 else 0.0
+
+    # Also measure GIL-released C batch fast path (feed_tokens_plain_sse) when available
+    batch_gil = None
+    if fast_ext is not None:
+        detok_probe = Detokenizer(tok)
+        for tid in token_ids:
+            detok_probe.push(tid)
+        if isinstance(detok_probe._str_table, list):
+            plain_ids = [tid for tid in token_ids if 0 <= tid < len(detok_probe._str_table) and detok_probe._str_table[tid] and "<" not in detok_probe._str_table[tid] and "`" not in detok_probe._str_table[tid] and "\n" not in detok_probe._str_table[tid]]
+            if len(plain_ids) >= 256:
+                plain_ids = (plain_ids * ((2048 // len(plain_ids)) + 1))[:2048]
+                def run_batch(n_th: int) -> float:
+                    rates_b = []
+                    for it in range(warmup + iters):
+                        bar = threading.Barrier(n_th)
+                        def bw():
+                            meta = make_meta("chatcmpl-batch", 1)
+                            bar.wait()
+                            for off in range(0, len(plain_ids), 16):
+                                _ = fast_ext.feed_tokens_plain_sse(plain_ids[off:off + 16], detok_probe._str_table, meta[0], meta[2], b"<", True)
+                        ths = [threading.Thread(target=bw) for _ in range(n_th)]
+                        t0 = time.perf_counter()
+                        for th in ths:
+                            th.start()
+                        for th in ths:
+                            th.join()
+                        dt = time.perf_counter() - t0
+                        if it >= warmup:
+                            rates_b.append((n_th * len(plain_ids)) / dt)
+                    return statistics.median(rates_b)
+                b1 = run_batch(1)
+                b4 = run_batch(4)
+                batch_gil = {
+                    "tokens_per_stream": len(plain_ids),
+                    "stream_1_tok_per_s": round(b1, 1),
+                    "stream_4_tok_per_s": round(b4, 1),
+                    "gil_scaling_efficiency": round(b4 / (4.0 * b1), 3) if b1 > 0 else 0.0,
+                }
     d_med = statistics.median(detok_s)
     p_med = statistics.median(parser_s)
     c_med = statistics.median(cut_s)
@@ -811,6 +1079,7 @@ def bench_output_pipeline_gil(tok, tpl: ChatTemplate, iters: int, warmup: int) -
     stage_sum = max(1e-6, d_med + p_med + c_med + se_med)
     return {
         "tokens": n_tok,
+        "fast_stream_enabled": fast_ext is not None,
         "stage_breakdown_1stream": {
             "detokenizer_ms": round(d_med, 3),
             "output_parser_ms": round(p_med, 3),
@@ -827,6 +1096,7 @@ def bench_output_pipeline_gil(tok, tpl: ChatTemplate, iters: int, warmup: int) -
         "stream_1": s1,
         "stream_4": s4,
         "gil_scaling_efficiency": round(scaling, 3),
+        "fast_sse_batch_gil": batch_gil,
     }
 
 

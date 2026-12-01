@@ -12,6 +12,7 @@ import ctypes
 import itertools
 import mmap
 import os
+import secrets
 import sys
 import threading
 from pathlib import Path
@@ -31,12 +32,14 @@ def next_shm_name(prefix: str = "sv") -> str:
         seq = next(_SEQ)
     pid_x = f"{os.getpid():x}"
     seq_x = f"{seq:x}"
+    rand_x = secrets.token_hex(8)
     if os.name == "nt":
-        return f"Local\\{prefix}_{pid_x}_{seq_x}"
-    name = f"/{prefix}_{pid_x}_{seq_x}"
+        return f"Local\\{prefix}_{pid_x}_{seq_x}_{rand_x}"
+    name = f"/{prefix}_{pid_x}_{seq_x}_{rand_x}"
     if len(name) > 30:
         # Keep strictly under macOS PSHMNAMLEN (31 bytes including null terminator)
-        name = f"/{prefix}_{pid_x[-6:]}_{seq_x}"
+        # while retaining hex PID prefix for orphan sweep and random entropy suffix.
+        name = f"/{prefix}_{pid_x[-4:]}_{seq_x}_{rand_x}"
     return name[:30]
 
 
@@ -166,11 +169,14 @@ class VisionShmIn:
             if not h:
                 err = ctypes.get_last_error()
                 raise OSError(f"OpenFileMappingW({name}) failed ({err})")
-            p = _MapViewOfFile(h, _FILE_MAP_WRITE, 0, 0, capacity)
-            if not p:
-                err = ctypes.get_last_error()
+            try:
+                p = _MapViewOfFile(h, _FILE_MAP_WRITE, 0, 0, capacity)
+                if not p:
+                    err = ctypes.get_last_error()
+                    raise OSError(f"MapViewOfFile({name}) failed ({err})")
+            except BaseException:
                 _CloseHandle(h)
-                raise OSError(f"MapViewOfFile({name}) failed ({err})")
+                raise
             self._handle = h
             self._ptr = p
         else:
@@ -180,8 +186,15 @@ class VisionShmIn:
             if fd < 0:
                 err = ctypes.get_errno()
                 raise OSError(err, os.strerror(err), name)
+            with _LIVE_LOCK:
+                _LIVE_POSIX_SHM.add(name)
             try:
                 self._mm = mmap.mmap(fd, capacity, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+            except BaseException:
+                with _LIVE_LOCK:
+                    _LIVE_POSIX_SHM.discard(name)
+                _posix_unlink(name)
+                raise
             finally:
                 os.close(fd)
 
@@ -213,6 +226,9 @@ class VisionShmIn:
             if self._mm is not None:
                 self._mm.close()
                 self._mm = None
+            with _LIVE_LOCK:
+                _LIVE_POSIX_SHM.discard(self.name)
+            _posix_unlink(self.name)
 
     def __del__(self):
         try:

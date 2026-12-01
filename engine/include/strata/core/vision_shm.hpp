@@ -174,8 +174,14 @@ struct ShmRegion {
         const DWORD hi = (DWORD) (((uint64_t) nbytes) >> 32);
         const DWORD lo = (DWORD) (((uint64_t) nbytes) & 0xFFFFFFFFull);
         HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, hi, lo, wname.c_str());
+        const DWORD create_err = GetLastError();
         if (!h) {
-            err = "CreateFileMappingW failed (error " + std::to_string(GetLastError()) + ")";
+            err = "CreateFileMappingW failed (error " + std::to_string(create_err) + ")";
+            return false;
+        }
+        if (create_err == ERROR_ALREADY_EXISTS) {
+            CloseHandle(h);
+            err = "shared memory segment already exists: " + shm_name;
             return false;
         }
         void* p = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, nbytes);
