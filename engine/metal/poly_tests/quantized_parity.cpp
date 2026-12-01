@@ -152,6 +152,71 @@ int main(){
         char label[64];std::snprintf(label,sizeof label,"gemm_f32 %d outputs",no5);
         bad+=compare(out.read(rows5*no5),ref,label,1e-5f);
     }
+    // gemm_bf16 across skinny-N (32, 96 -> 16x32x1, 16x64x2) and wide (256 -> 128x64x4) tiles
+    for(int no6:{32,96,256}) {
+        const int ni6=256,rows6=200;
+        auto wf=values(no6*ni6,.3f),x6=values(rows6*ni6,.5f);
+        std::vector<uint16_t> wbf(wf.size());
+        auto to_bf=[](float f){ uint32_t u;std::memcpy(&u,&f,4);return uint16_t(u>>16); };
+        auto from_bf=[](uint16_t b){ uint32_t u=uint32_t(b)<<16;float f;std::memcpy(&f,&u,4);return f; };
+        for(size_t i=0;i<wf.size();++i) wbf[i]=to_bf(wf[i]);
+        Buffer dw(wbf.size()*2),dx6(x6),xh(size_t(rows6)*ni6*2),out(size_t(rows6)*no6*4);
+        dw.put(wbf.data(),wbf.size()*2);
+        g::metal::set_optimize(true);p::metal_detail::allow_mm_rows(true);
+        if(!p::gemm_bf16(dw.as<uint16_t>(),dx6.as(),nullptr,xh.ptr,size_t(rows6)*ni6*2,out.as(),ni6,no6,no6,rows6,stream)) {
+            std::printf("gemm_bf16 %d outputs skipped (matrix units unavailable)\n",no6);
+        } else {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(size_t(rows6)*no6);
+            for(int r=0;r<rows6;++r)for(int o=0;o<no6;++o){
+                double sum=0;
+                for(int i=0;i<ni6;++i)sum+=double(from_bf(wbf[size_t(o)*ni6+i]))*double(float(_Float16(x6[size_t(r)*ni6+i])));
+                ref[size_t(r)*no6+o]=float(sum);
+            }
+            char label[64];std::snprintf(label,sizeof label,"gemm_bf16 %d outputs",no6);
+            bad+=compare(out.read(size_t(rows6)*no6),ref,label,1e-2f);
+        }
+    }
+    // Fused half-output activations (situ_half_rows, swiglu_clamp_half_rows, geglu_half_rows)
+    if(p::metal_detail::mm_rows(128)) {
+        const int n=128,rows=4;
+        auto gu=values(size_t(rows)*2*n,2.f);
+        Buffer dgu(gu),oh(size_t(rows)*n*2);
+        auto check_h=[&](const char* nm,const std::vector<float>& ref){
+            auto got=oh.read<_Float16>(ref.size());
+            std::vector<float> gf(ref.size());
+            for(size_t i=0;i<ref.size();++i) gf[i]=float(got[i]);
+            bad+=compare(gf,ref,nm,2e-3f);
+        };
+        if(p::situ_half_rows(dgu.as(),oh.ptr,n,rows,4.f,25.f,stream)) {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(rows*n);
+            for(int r=0;r<rows;++r)for(int i=0;i<n;++i){
+                float g0=gu[r*2*n+i],u0=gu[r*2*n+n+i];
+                float h=4.f*std::tanh(g0/4.f)/(1.f+std::exp(-g0))*(25.f*std::tanh(u0/25.f));
+                ref[r*n+i]=float(_Float16(h));
+            }
+            check_h("situ_half_rows",ref);
+        }
+        if(p::swiglu_clamp_half_rows(dgu.as(),oh.ptr,n,rows,7.f,stream)) {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(rows*n);
+            for(int r=0;r<rows;++r)for(int i=0;i<n;++i){
+                float g0=std::min(gu[r*2*n+i],7.f),u0=std::clamp(gu[r*2*n+n+i],-7.f,7.f);
+                ref[r*n+i]=float(_Float16(g0/(1.f+std::exp(-g0))*u0));
+            }
+            check_h("swiglu_clamp_half_rows",ref);
+        }
+        if(p::geglu_half_rows(dgu.as(),oh.ptr,n,rows,stream)) {
+            ck(g::stream_synchronize(stream));
+            std::vector<float> ref(rows*n);
+            for(int r=0;r<rows;++r)for(int i=0;i<n;++i){
+                float g0=gu[r*2*n+i],u0=gu[r*2*n+n+i];
+                ref[r*n+i]=float(_Float16(0.5f*g0*(1.f+std::tanh(0.7978845608028654f*g0*(1.f+0.044715f*g0*g0)))*u0));
+            }
+            check_h("geglu_half_rows",ref);
+        }
+    }
     p::metal_detail::allow_mm_rows(true);
     ck(g::stream_synchronize(stream));ck(g::stream_destroy(stream));ggml_quantize_free();return bad?1:0;
 }

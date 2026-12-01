@@ -33,11 +33,11 @@ bool mm_ready() {
 }
 struct MmTile { int tm=64,tn=64,tk=64,sg=4; };   // mm.metal's tile: rows, outputs, values a step, SIMD groups
 struct MArgs {   // mm.metal's MmArgs
-    const void* p[5]{};
+    const void* p[6]{};
     uint64_t stride=0,row_bytes=0,ld=0;
     int ni=0,no=0,total=0;
 };
-static_assert(sizeof(MArgs)==80);
+static_assert(sizeof(MArgs)==88);
 struct GArgs {   // mm.metal's GemmArgs
     const void* p[3]{};
     int m=0,n=0,k=0,pad=0;
@@ -60,21 +60,52 @@ void set_mm_tile(const char* tile) {
     if(tile) std::sscanf(tile,"%d,%d,%d,%d",&mm_tile.tm,&mm_tile.tn,&mm_tile.tk,&mm_tile.sg);
 }
 bool mm_rows(int64_t cols) { return mm_allowed && cols>0 && cols%mm_tile.tk==0 && gpu::metal::optimize() && mm_ready(); }
-bool mm_gemm(const void* a,const void* b,float* y,int m,int n,int k,bool f32,void* s) {
+bool mm_gemm_ready() { return mm_allowed && gpu::metal::optimize() && mm_ready(); }
+bool mm_gemm_ex(const void* a,const void* b,float* y,int m,int n,int k,GemmPrec prec,void* s) {
     if(!mm_allowed || m<=0 || n<=0 || k<=0 || !gpu::metal::optimize() || !mm_ready()) return false;
     GArgs g;g.p[0]=a;g.p[1]=b;g.p[2]=y;g.m=m;g.n=n;g.k=k;
-    const int tn=n<=32?32:64;
-    const std::string name=std::string("poly_gemm_")+(f32?"float":"half")+"_64_"+std::to_string(tn)+"_4";
-    const uint64_t eb=f32?4ULL:2ULL;
+    int tm=64,tn=64,sg=4;
+    if(prec==GemmPrec::F32) {
+        tn=n<=32?32:64;
+    } else if(n<=32) {
+        tm=16;tn=32;sg=1;
+    } else if(n<=128) {
+        tm=16;tn=64;sg=2;
+    } else if(m>=128 && n>=128) {
+        tm=128;tn=64;sg=4;
+    }
+    const char* pfx=prec==GemmPrec::F32?"poly_gemm_float_":
+                    prec==GemmPrec::F16?"poly_gemm_half_half_":
+                    prec==GemmPrec::F16_BF16?"poly_gemm_half_bfloat_":"poly_gemm_bfloat_bfloat_";
+    const std::string name=prec==GemmPrec::F32
+        ? std::string(pfx)+"64_"+std::to_string(tn)+"_4"
+        : std::string(pfx)+std::to_string(tm)+"_"+std::to_string(tn)+"_"+std::to_string(sg);
+    const uint64_t eb=prec==GemmPrec::F32?4ULL:2ULL;
     if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
         const uint64_t bytes=eb*(uint64_t(m)*k+uint64_t(k)*n)+4ULL*uint64_t(m)*n;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemmPrefill,bytes,2ULL*uint64_t(m)*n*k});
     }
     const gpu::metal::Access modes[3]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W};
     const size_t sizes[3]={size_t(eb)*size_t(m)*size_t(k),size_t(eb)*size_t(k)*size_t(n),4ULL*size_t(m)*size_t(n)};
-    dispatch("poly_mm",mm_source(),name.c_str(),g,s,{uint32_t((n+tn-1)/tn),uint32_t((m+63)/64),1},128,
+    dispatch("poly_mm",mm_source(),name.c_str(),g,s,{uint32_t((n+tn-1)/tn),uint32_t((m+tm-1)/tm),1},uint32_t(sg*32),
              {g.p,3,true,nullptr,modes,sizes});
     return true;
+}
+bool mm_gemm(const void* a,const void* b,float* y,int m,int n,int k,bool f32,void* s) {
+    return mm_gemm_ex(a,b,y,m,n,k,f32?GemmPrec::F32:GemmPrec::F16,s);
+}
+void to_half(const float* x,void* out_h,int64_t cols,int64_t ld,int64_t rows,void* s) {
+    if(rows<=0 || cols<=0) return;
+    QArgs a;a.p[0]=x;a.p[1]=out_h;a.ni=int(cols);a.rows=int(rows);a.xstride=ld;
+    static const auto source=quant_source();
+    const uint32_t threads=uint32_t(std::clamp<int64_t>(cols/4,1,256));
+    if(__builtin_expect(gpu::metal::prof_level()>0,0))
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize,6ULL*uint64_t(cols)*rows,0});
+    const gpu::metal::Access modes[2]={gpu::metal::Access::R,gpu::metal::Access::W};
+    const size_t x_b=rows>1?4ULL*((size_t(rows-1)*size_t(ld))+size_t(cols)):4ULL*size_t(cols);
+    const size_t sizes[2]={x_b,2ULL*size_t(cols)*size_t(rows)};
+    dispatch("poly_quantized",source,"poly_tohalf",a,s,{uint32_t((cols/4+threads-1)/threads),uint32_t(rows),1},threads,
+             {a.p,2,true,nullptr,modes,sizes});
 }
 void qrun(const std::string& name,const QArgs& a,void* s,gpu::metal::Grid groups,size_t w_bytes) {
     static const auto source=quant_source();
@@ -362,14 +393,17 @@ void Mmq::quantize(const float* x,const int32_t* ids,void* q,int,int64_t cols,in
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::Quantize,4ULL*uint64_t(cols)*rows+kernels::native_q8_1_bytes(int(cols),int(rows)),2ULL*uint64_t(cols)*rows});
     qrun("poly_quantize",a,s,{uint32_t(cols/32),uint32_t(rows),1});
 }
-bool Mmq::reads_by_index(int,int64_t) { return false; }
+bool Mmq::reads_by_index(int,int64_t cols) {
+    static const bool on = std::getenv("STRATA_METAL_MM_INDEXED") && std::string(std::getenv("STRATA_METAL_MM_INDEXED")) == "1";
+    return on && mm_rows(cols);
+}
 bool Mmq::int8(int,int64_t) { return false; }   // rows in q8_1 or fp16 here, never gemm_iq_i8_quantize's
 void Mmq::mul(const void* w,int type,int64_t nr,int64_t nc,size_t stride,int n,const void* x,
               const int32_t* bounds,const int32_t* ids,int64_t total,int64_t max_rows,float* y,int64_t ld,void* s,
               const int32_t* from) {
-    if(from) throw std::logic_error("Metal MMQ reads no rows by index");
     if(n<=0 || total<=0 || max_rows<=0) return;
     if(!fits(type,nr,nc)) throw std::invalid_argument("Metal MMQ shape");
+    if(from && (!mm_rows(nc) || !bounds)) throw std::logic_error("Metal MMQ reads no rows by index");
     const size_t half_bytes=size_t(nr)*size_t(nc)*2;
     if(mm_rows(nc) && !bounds && !ids && ld==nr && total>=kDqRows && half_bytes<=kDqMax) {
         if(half_bytes>dq_bytes) {
@@ -392,28 +426,29 @@ void Mmq::mul(const void* w,int type,int64_t nr,int64_t nc,size_t stride,int n,c
         }
     }
     if(mm_rows(nc)) {   // TM rows of one matrix and TN outputs a threadgroup, the rows past a matrix's bounds idle
-        MArgs m;m.p[0]=w;m.p[1]=x;m.p[2]=y;m.p[3]=ids;m.p[4]=bounds;
+        MArgs m;m.p[0]=w;m.p[1]=x;m.p[2]=y;m.p[3]=ids;m.p[4]=bounds;m.p[5]=from;
         m.stride=stride;m.row_bytes=quant::row_bytes(type,nc);m.ld=uint64_t(ld);m.ni=int(nc);m.no=int(nr);m.total=int(total);
         const int64_t rows=bounds?max_rows:total;
         // matrices of 32 rows or fewer (most of Qwen3.6's 256 experts in a batch of 1,024 tokens) leave half of a
         // 64-row tile empty: the 32-row one.  The products are the same to the bit whatever the tile.
         MmTile t=mm_tile;
         if(rows<=32 && t.tm==64 && t.tn==64 && t.tk==64 && t.sg==4) t.tm=32;
-        const std::string name=std::string("poly_mm_")+quant_name(type)+"_"+std::to_string(t.tm)+"_"+std::to_string(t.tn)+"_"+
+        const std::string name=std::string(from?"poly_mm_idx_":"poly_mm_")+quant_name(type)+"_"+std::to_string(t.tm)+"_"+std::to_string(t.tn)+"_"+
                                std::to_string(t.tk)+"_"+std::to_string(t.sg);
         if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
-            const uint64_t act_exp=bounds?std::min<uint64_t>(uint64_t(n),uint64_t(total)):1ULL;
-            const uint64_t b=uint64_t(m.row_bytes)*nr*act_exp+2ULL*uint64_t(total)*nc+4ULL*uint64_t(total)*nr;
-            gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemmPrefill,b,2ULL*uint64_t(total)*nr*nc});
+            const uint64_t act_exp=bounds?std::min<uint64_t>(uint64_t(n),from?uint64_t(n)*uint64_t(max_rows):uint64_t(total)):1ULL;
+            const uint64_t act_rows=bounds?(from?uint64_t(n)*uint64_t(max_rows):std::min<uint64_t>(uint64_t(total),uint64_t(n)*uint64_t(max_rows))):uint64_t(total);
+            const uint64_t b=uint64_t(m.row_bytes)*nr*act_exp+2ULL*act_rows*nc+4ULL*act_rows*nr;
+            gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemmPrefill,b,2ULL*act_rows*nr*nc});
         }
-        const gpu::metal::Access modes[5]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
-                                           gpu::metal::Access::R,gpu::metal::Access::R};
-        const size_t y_b=4ULL*((size_t(total-1)*size_t(ld))+size_t(nr));
-        const size_t sizes[5]={bounds?0ULL:size_t(m.row_bytes)*size_t(nr),2ULL*size_t(total)*size_t(nc),y_b,
-                               ids?4ULL*size_t(total):0ULL,bounds?4ULL*size_t(n+1):0ULL};
+        const gpu::metal::Access modes[6]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
+                                           gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R};
+        const size_t y_b=from?0ULL:(4ULL*((size_t(total-1)*size_t(ld))+size_t(nr)));
+        const size_t sizes[6]={bounds?0ULL:size_t(m.row_bytes)*size_t(nr),2ULL*size_t(total)*size_t(nc),y_b,
+                               ids?(from?0ULL:4ULL*size_t(total)):0ULL,bounds?4ULL*size_t(n+1):0ULL,0ULL};
         dispatch("poly_mm",mm_source(),name.c_str(),m,s,
                  {uint32_t((nr+t.tn-1)/t.tn),uint32_t((rows+t.tm-1)/t.tm),uint32_t(bounds?n:1)},uint32_t(32*t.sg),
-                 {m.p,5,true,nullptr,modes,sizes});
+                 {m.p,6,true,nullptr,modes,sizes});
         return;
     }
     const bool opt=gpu::metal::optimize(), flat=opt && bounds && total<max_rows*n;
@@ -421,9 +456,13 @@ void Mmq::mul(const void* w,int type,int64_t nr,int64_t nc,size_t stride,int n,c
     a.xstride=kernels::native_q8_1_bytes(int(nc));a.ystride=ld;a.stride=stride;a.kind=flat?7:(opt?6:2);
     if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
         const uint64_t act_exp=bounds?std::min<uint64_t>(uint64_t(n),uint64_t(total)):1ULL;
-        const uint64_t b=uint64_t(quant::row_bytes(type,nc))*nr*act_exp+kernels::native_q8_1_bytes(int(nc),int(total))+4ULL*uint64_t(total)*nr;
-        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemvDecode,b,2ULL*uint64_t(total)*nr*nc});
+        const uint64_t act_rows=bounds?std::min<uint64_t>(uint64_t(total),uint64_t(n)*uint64_t(max_rows)):uint64_t(total);
+        const uint64_t b=uint64_t(quant::row_bytes(type,nc))*nr*act_exp+kernels::native_q8_1_bytes(int(nc),int(total))+4ULL*act_rows*nr;
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemvDecode,b,2ULL*act_rows*nr*nc});
     }
     qrun(std::string("poly_mul_")+quant_name(type),a,s,{uint32_t(nr),uint32_t(flat?total:(opt?max_rows:total)),uint32_t(flat?1:n)});
 }
+}
+namespace strata::poly {
+bool mm_rows_active(int64_t cols) { return metal_detail::mm_rows(cols); }
 }

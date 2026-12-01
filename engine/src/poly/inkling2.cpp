@@ -235,6 +235,10 @@ void Inkling2::load_geometry() {
                                  : 0;
     if (attn_type_) guess_type_ = attn_type_;
     ctrl_bf16_ = opt_.loop_bf16;
+#if defined(STRATA_GPU_METAL)
+    if (opt_.metal_optimize) ctrl_bf16_ = true;
+#endif
+    if (const char* v = std::getenv("STRATA_INK_LOOP_BF16"); v && *v) ctrl_bf16_ = std::atoi(v) != 0;
     loopcd_hidden_ = opt_.loopcd_hidden;
     if (const char* v = std::getenv("STRATA_INK_LOOPCD_HIDDEN"); v && *v) {
         char* end = nullptr;
@@ -320,9 +324,6 @@ void Inkling2::load_geometry() {
     // products.  Opt-in, off by default: the codes round the keys and values.
     kvq8_ = opt_.kv_format == KvFmt::kQ8_0;
     need(!kvq8_ || head_dim_ % 32 == 0, "--kv q8_0 needs heads of a multiple of 32 values");
-#if defined(STRATA_GPU_METAL)
-    need(!kvq8_, "--kv q8_0 has no Metal kernels for Inkling 2 yet");
-#endif
     // --kv q4_0: the caches in Q4_0, a half scale for each block of 32 values and the codes packed as ggml's
     // block_q4_0 packs them (ink_kvq4_row()): 576 bytes a row for Inkling 2 Mini's 8 heads of 128, where fp8 takes
     // 1,056.  As --kv fp8, the token kernels and the flash kernel read it; prompt batches go to ink_attend_batch()
@@ -331,8 +332,8 @@ void Inkling2::load_geometry() {
     need(!kvq4_ || head_dim_ % 32 == 0, "--kv q4_0 needs heads of a multiple of 32 values");
     need(!kvq4_ || (ink_kv8_ok() && head_dim_ == 128 && n_rel_ == 16),
          "--kv q4_0 needs ink_attend_batch(): an NVIDIA card from Ampere on, STRATA_INK_FLASH not 0");
-#if defined(STRATA_GPU_METAL) || defined(__HIPCC__)
-    need(!kvq4_, "--kv q4_0 has no Metal or HIP kernels for Inkling 2 yet");
+#if defined(__HIPCC__)
+    need(!kvq4_, "--kv q4_0 has no HIP kernels for Inkling 2 yet");
 #endif
     // STRATA_KV_INT8=1 (the name of Kolibri's opt-in and of our first engine's), with --kv q8_0: a decoded token (a
     // call of one row, or a window's guesses; never a prompt's rows) of a full layer that reads 32,768 keys or more
@@ -2789,12 +2790,32 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
     if (!project(B, x, n, quantized, branch ? nullptr : &extras)) {
 #if defined(STRATA_GPU_METAL)
         flush_pending_convs();
-#endif
+        if (const void* xh0 = prepare_half_x(x[0], n_embd_, n)) {
+            lin_half(B.wq, x[0], q_, n, xh0);
+            lin_half(B.rel, x[0], rr_, n, xh0);
+            lin_half(B.gate, x[0], gate_, n, xh0);
+            if (!branch && !extras) lin_half(B.sink, x[0], sink_, n, xh0);
+            const void* xh1 = (x[1] == x[0]) ? xh0 : prepare_half_x(x[1], n_embd_, n);
+            lin_half(B.wk, x[1], kraw_, n, xh1);
+            if (!B.swa && !branch && !extras) lin_half(B.k_dyn, x[1], kdyn_, n, xh1);
+            const void* xh2 = (x[2] == x[1]) ? xh1 : prepare_half_x(x[2], n_embd_, n);
+            lin_half(B.wv, x[2], vraw_, n, xh2);
+            if (!B.swa && !branch && !extras) lin_half(B.v_dyn, x[2], vdyn_, n, xh2);
+            if (!branch) extras = true;
+        } else {
+            lin(B.wq, x[0], q_, n);
+            lin(B.wk, x[1], kraw_, n);
+            lin(B.wv, x[2], vraw_, n);
+            lin(B.rel, x[0], rr_, n);
+            lin(B.gate, x[0], gate_, n);
+        }
+#else
         lin(B.wq, x[0], q_, n);
         lin(B.wk, x[1], kraw_, n);
         lin(B.wv, x[2], vraw_, n);
         lin(B.rel, x[0], rr_, n);
         lin(B.gate, x[0], gate_, n);
+#endif
     }
     if (branch) join();
     else if (!extras) lin(B.sink, x[0], sink_, n);

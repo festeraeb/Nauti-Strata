@@ -2193,9 +2193,9 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     if (o.kv_resident > 0 && !qwen35)
         throw std::runtime_error("--kv-resident is supported for qwen35moe models in v1; this is a '" + name + "' model");
 #if defined(STRATA_GPU_METAL)
-    // their kernels (store_q4, dequant_q4_to_q8, merge_attn_piece) are CUDA and HIP only (metal/src/poly/unported.cpp)
-    if (o.kv_format == KvFmt::kQ4_0 || o.kv_resident > 0)
-        throw std::runtime_error("--kv q4_0 and --kv-resident have no Metal kernels yet");
+    // --kv-resident host-PCIe cache streaming is for discrete GPUs (UMA shares host/GPU memory)
+    if (o.kv_resident > 0)
+        throw std::runtime_error("--kv-resident is not supported on Metal unified memory");
 #endif
     // Inkling 2: the inkling2_loop files llama.cpp runs, or Unsloth's own layout of the same weights ("inkling2")
     const bool inkling = name == "inkling2_loop" || name == "inkling2";
@@ -4320,6 +4320,7 @@ void Engine::alloc() {
         mq2_ = base + at[5];
         if (mixed_tiles) mqu_ = base + at[6];
         mqx_ = base + at[7];
+        mqx_bytes_ = sizes[7];
         if (two_scratch_) {
             scratch_batch_ = (float*) (base + at[8]);
             use_scratch(false);
@@ -4973,8 +4974,26 @@ void Engine::dbg(const char* name, int il, const float* dev, int n) {
 // y = w x for n tokens.  xq is x already in Q8_1, when the caller has it.  rows_per_x below n_out gives each group
 // of rows its own input (see gemv_f32); only the float types take it.
 void Engine::lin(const Dev& w, const float* x, float* y, int n, const void* xq, int rows_per_x) {
-    lin_raw(w, x, y, n, xq, rows_per_x);
+    lin_raw(w, x, y, n, xq, rows_per_x, false);
     if (w.scale != 1.0f) axpy(y, w.scale, y, n * w.n_out, false, st_);
+}
+
+void Engine::lin_half(const Dev& w, const float* x, float* y, int n, const void* x_h, int rows_per_x) {
+    lin_raw(w, x, y, n, x_h, rows_per_x, true);
+    if (w.scale != 1.0f) axpy(y, w.scale, y, n * w.n_out, false, st_);
+}
+
+const void* Engine::prepare_half_x(const float* x, int64_t cols, int n, bool require_mm_rows) const {
+#if defined(STRATA_GPU_METAL)
+    if (!mmq_ || !mqx_ || n < kStageRows || cols <= 0 || (cols % 4) != 0) return nullptr;
+    if ((size_t) n * (size_t) cols * 2 > mqx_bytes_) return nullptr;
+    if (require_mm_rows ? !mm_rows_active(cols) : !opt_.metal_optimize) return nullptr;
+    to_half(x, mqx_, cols, cols, n, st_);
+    return mqx_;
+#else
+    (void) x, (void) cols, (void) n, (void) require_mm_rows;
+    return nullptr;
+#endif
 }
 
 // Two Q8_0 matrices on one input, a few tokens' worth (Unsloth's files keep attention, the recurrent layers'
@@ -4994,6 +5013,15 @@ void Engine::lin_pair(const Dev& w1, const Dev& w2, const float* x, float* y1, f
                       w2.scale == 1.0f && !(mmq_ && n >= kStageRows);
     if (pair && kernels::native_mmvq_pair((int) w1.type, w1.p, w2.p, xq, y1, y2, w1.n_in, w1.n_out, n, st_, w2.n_out))
         return;
+#else
+    if (n >= kStageRows && w1.n_in == w2.n_in) {
+        const bool bf16_pair = (w1.type == kTypeBF16 && w2.type == kTypeBF16);
+        if (const void* xh = prepare_half_x(x, w1.n_in, n, !bf16_pair)) {
+            lin_half(w1, x, y1, n, xh);
+            lin_half(w2, x, y2, n, xh);
+            return;
+        }
+    }
 #endif
     lin(w1, x, y1, n, xq);
     lin(w2, x, y2, n, xq);
@@ -5008,12 +5036,18 @@ ExpertScales Engine::expert_scales(const Layer& L, const int32_t* ids) const {
     return s;
 }
 
-void Engine::lin_raw(const Dev& w, const float* x, float* y, int n, const void* xq, int rows_per_x) {
+void Engine::lin_raw(const Dev& w, const float* x, float* y, int n, const void* xq, int rows_per_x, bool xq_is_half) {
     if (w.type == kTypeF32 || w.type == kTypeBF16) {
         const int per = rows_per_x ? rows_per_x : w.n_out;
         const size_t count = (size_t) w.n_in * w.n_out;
         // A prompt batch: one matrix product.  The kernel below has a block for every output of every token,
         // and GLM 5.3 Flash's per-head projections are 32,768 outputs a token.
+#if defined(STRATA_GPU_METAL)
+        if (n >= kStageRows && w.type == kTypeBF16 &&
+            gemm_bf16((const uint16_t*) w.p, x, xq_is_half ? xq : nullptr, mqx_, mqx_bytes_, y, w.n_in, w.n_out, per, n,
+                      st_))
+            return;
+#endif
         if (n >= kStageRows && (w.type == kTypeF32 || (wf_ && count <= bf16_max_))) {
             const float* wf = fp(w);
             if (w.type == kTypeBF16) {
@@ -5032,6 +5066,10 @@ void Engine::lin_raw(const Dev& w, const float* x, float* y, int n, const void* 
         // A row too large for the halves its blocks keep their sums in goes in divided by a power of two, and x is
         // left as it was for whatever reads it next (both exact): its product comes out divided by the same.
         const bool guard = half_sum_guard_ && Mmq::half_sums((int) w.type);
+        if (!guard && xq_is_half && xq && mm_rows_active(w.n_in)) {
+            mmq_->mul(w.p, (int) w.type, w.n_out, w.n_in, 0, 1, xq, nullptr, nullptr, n, n, y, w.n_out, st_);
+            return;
+        }
         float* xs = const_cast<float*>(x);
         if (guard) guard_half_sums(xs, w.n_in, w.n_in, n, hf_, st_);
         Mmq::quantize(x, nullptr, mqx_, (int) w.type, w.n_in, w.n_in, n, st_);
@@ -7949,11 +7987,19 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             if (fused) {
                 swiglu_clamp_i8_rows(gu_, mq2_, n_ff_exp_, rc, limit, st_, &es);
             } else {
-                if (situ_beta_ > 0) situ_rows(gu_, hx_, n_ff_exp_, rc, situ_beta_, situ_lb_, st_, nullptr, &es);
-                else if (gelu_) geglu_rows(gu_, hx_, n_ff_exp_, rc, st_, &es);
-                else swiglu_clamp_rows(gu_, hx_, n_ff_exp_, rc, limit, st_, &es);
-                if (guard) guard_half_sums(hx_, ff, n_ff_exp_, rc, hf_, st_);
-                Mmq::quantize(hx_, nullptr, mq2_, dt, ff, ff, rc, st_);
+                bool act_half = false;
+                if (!guard) {
+                    if (situ_beta_ > 0) act_half = situ_half_rows(gu_, mq2_, n_ff_exp_, rc, situ_beta_, situ_lb_, st_, &es);
+                    else if (gelu_) act_half = geglu_half_rows(gu_, mq2_, n_ff_exp_, rc, st_, &es);
+                    else act_half = swiglu_clamp_half_rows(gu_, mq2_, n_ff_exp_, rc, limit, st_, &es);
+                }
+                if (!act_half) {
+                    if (situ_beta_ > 0) situ_rows(gu_, hx_, n_ff_exp_, rc, situ_beta_, situ_lb_, st_, nullptr, &es);
+                    else if (gelu_) geglu_rows(gu_, hx_, n_ff_exp_, rc, st_, &es);
+                    else swiglu_clamp_rows(gu_, hx_, n_ff_exp_, rc, limit, st_, &es);
+                    if (guard) guard_half_sums(hx_, ff, n_ff_exp_, rc, hf_, st_);
+                    Mmq::quantize(hx_, nullptr, mq2_, dt, ff, ff, rc, st_);
+                }
             }
         }
         if (by_at) {
@@ -8044,13 +8090,24 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             if (fused) {
                 swiglu_clamp_i8_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, limit, st_, &er);
             } else {
-                if (situ_beta_ > 0)
-                    situ_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, situ_beta_, situ_lb_, st_, nullptr,
-                              &er);
-                else if (gelu_) geglu_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, st_, &er);
-                else swiglu_clamp_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, limit, st_, &er);
-                if (guard) guard_half_sums(hx_ + (size_t) r0 * ff, ff, n_ff_exp_, rows, hf_ + r0, st_);
-                Mmq::quantize(hx_ + (size_t) r0 * ff, nullptr, mq2_, dt, ff, ff, rows, st_);
+                bool act_half = false;
+                if (!guard) {
+                    if (situ_beta_ > 0)
+                        act_half = situ_half_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, situ_beta_, situ_lb_, st_, &er);
+                    else if (gelu_)
+                        act_half = geglu_half_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, st_, &er);
+                    else
+                        act_half = swiglu_clamp_half_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, limit, st_, &er);
+                }
+                if (!act_half) {
+                    if (situ_beta_ > 0)
+                        situ_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, situ_beta_, situ_lb_, st_, nullptr,
+                                  &er);
+                    else if (gelu_) geglu_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, st_, &er);
+                    else swiglu_clamp_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, limit, st_, &er);
+                    if (guard) guard_half_sums(hx_ + (size_t) r0 * ff, ff, n_ff_exp_, rows, hf_ + r0, st_);
+                    Mmq::quantize(hx_ + (size_t) r0 * ff, nullptr, mq2_, dt, ff, ff, rows, st_);
+                }
             }
             each_class([&](int k, int top) {
                 const int32_t* b = (n_tile == 1 ? d_rel + (g0 - n_cached + r)

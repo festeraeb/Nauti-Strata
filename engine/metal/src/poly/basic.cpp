@@ -65,11 +65,11 @@ void element(const BasicArgs& a, void* stream) {
     } else if (a.kind == 4) {
         nptrs = 2; modes[0] = A::R; modes[1] = A::RW;
         sizes[0] = 4ULL * size_t(a.n); sizes[1] = 4ULL * a.count;
-    } else if (a.kind == 5 || a.kind == 6) {
+    } else if (a.kind == 5 || a.kind == 6 || a.kind == 15 || a.kind == 16) {
         nptrs = 3; modes[0] = A::R; modes[1] = A::R; modes[2] = A::W;
         sizes[0] = a.p[1] ? 4ULL * a.count : 8ULL * a.count;
         sizes[1] = a.p[1] ? 4ULL * a.count : 0ULL;
-        sizes[2] = 4ULL * a.count;
+        sizes[2] = (a.kind >= 15 ? 2ULL : 4ULL) * a.count;
     } else if (a.kind == 7) {
         nptrs = 3; modes[0] = A::R; modes[1] = A::R; modes[2] = A::W;
         const size_t rows = a.n ? size_t(a.count / uint64_t(a.n)) : 0ULL;
@@ -214,6 +214,21 @@ void gemm_f32(void* blas, const float* w, const float* x, float* y, int ni, int 
     if (group == no && metal_detail::mm_gemm(x, w, y, rows, no, ni, true, s)) return;
     gemv_f32(w,x,y,ni,no,group,rows,s);
 }
+bool gemm_bf16(const uint16_t* w, const float* x, const void* x_h, void* scratch_h, size_t scratch_bytes,
+               float* y, int ni, int no, int group, int rows, void* s) {
+    if (group != no || !w || !y || rows <= 0 || ni <= 0 || no <= 0) return false;
+    if (!metal_detail::mm_gemm_ready()) return false;
+    const void* a_h = x_h;
+    if (!a_h) {
+        if (!x || !scratch_h || (ni % 4) != 0 || size_t(rows) * size_t(ni) * 2 > scratch_bytes) return false;
+        metal_detail::to_half(x, scratch_h, ni, ni, rows, s);
+        a_h = scratch_h;
+    }
+    return metal_detail::mm_gemm_ex(a_h, w, y, rows, no, ni, metal_detail::GemmPrec::F16_BF16, s);
+}
+void to_half(const float* x, void* out_h, int64_t cols, int64_t ld, int64_t rows, void* s) {
+    metal_detail::to_half(x, out_h, cols, ld, rows, s);
+}
 static void activation(const float* gate, const float* up, float* out, int n, int rows, float limit,
                        int kind, void* stream) {
     BasicArgs a{{gate,up,out}}; a.n=n; a.count=uint64_t(n)*rows; a.scale=limit; a.kind=kind;
@@ -246,7 +261,7 @@ void expert_rows(const float* gu, float* out, int n, int rows, const ExpertScale
                                           kind == 1 ? gpu::metal::Access::RW : gpu::metal::Access::W,
                                           gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R};
     const size_t sizes[5] = {kind == 1 ? 0ULL : 8ULL * size_t(n) * size_t(rows),
-                             kind == 1 ? 4ULL * size_t(rows) : (kind ? 4ULL : 8ULL) * size_t(n) * size_t(rows),
+                             kind == 1 ? 4ULL * size_t(rows) : ((kind >= 15 ? 2ULL : (kind ? 4ULL : 8ULL)) * size_t(n) * size_t(rows)),
                              0ULL, 0ULL, 4ULL * size_t(rows)};
     launch("poly_expert_rows", a, stream, {uint32_t((count + 255) / 256), 1, 1}, 256,
            {a.p, 5, true, nullptr, modes, sizes});
@@ -259,10 +274,24 @@ void swiglu_clamp_rows(const float* gu,float* o,int n,int rows,float limit,void*
     if (scaled(sc)) expert_rows(gu,o,n,rows,*sc,5,limit,s);
     else activation(gu,nullptr,o,n,rows,limit,5,s);
 }
+bool swiglu_clamp_half_rows(const float* gu,void* out_h,int n,int rows,float limit,void* s,const ExpertScales* sc) {
+    if (!metal_detail::mm_rows(n)) return false;
+    if (rows <= 0) return true;
+    if (scaled(sc)) expert_rows(gu,static_cast<float*>(out_h),n,rows,*sc,15,limit,s);
+    else activation(gu,nullptr,static_cast<float*>(out_h),n,rows,limit,15,s);
+    return true;
+}
 void geglu(const float* g,const float* u,float* o,int n,void* s) { activation(g,u,o,n,1,0,6,s); }
 void geglu_rows(const float* gu,float* o,int n,int rows,void* s,const ExpertScales* sc) {
     if (scaled(sc)) expert_rows(gu,o,n,rows,*sc,6,0,s);
     else activation(gu,nullptr,o,n,rows,0,6,s);
+}
+bool geglu_half_rows(const float* gu,void* out_h,int n,int rows,void* s,const ExpertScales* sc) {
+    if (!metal_detail::mm_rows(n)) return false;
+    if (rows <= 0) return true;
+    if (scaled(sc)) expert_rows(gu,static_cast<float*>(out_h),n,rows,*sc,16,0,s);
+    else activation(gu,nullptr,static_cast<float*>(out_h),n,rows,0,16,s);
+    return true;
 }
 void expert_weights(float* w,const float* scale,const int32_t* ids,int rows,void* s) {
     ExpertScales sc; sc.gate = scale; sc.ids = ids;

@@ -131,10 +131,12 @@ struct AttnCase {
     int rows, pos, window, ring, extent;
     bool at;
     bool batch = false;   ///< ink_attend_batch(): the matrix units' kernel, q and the weights in fp16
+    int nh = 6;
+    int fmt = 0;          ///< 0 fp16, 1 fp8, 2 q8_0, 3 q4_0
 };
 
 int attention(const AttnCase& c) {
-    const int nh = 6, nkv = 2, dim = 128, nrel = 16, per = nh / nkv;
+    const int nh = c.nh, nkv = 2, dim = 128, nrel = 16, per = nh / nkv;
     const int cells = c.ring ? c.ring : c.pos + c.rows;
     const float scale = 1 / std::sqrt(float(dim));
     auto q = values((size_t) c.rows * nh * dim, .6f), r = values((size_t) c.rows * nh * nrel, .4f),
@@ -142,8 +144,65 @@ int attention(const AttnCase& c) {
          gate = values((size_t) c.rows * nh * dim, 2.f);
     auto kf = values((size_t) cells * nkv * dim, .8f), vf = values((size_t) cells * nkv * dim, 1.1f);
     for (size_t i = 0; i < kf.size(); ++i) kf[i] += 0.2f * std::cos(float(i) * 0.013f);
-    std::vector<uint16_t> kh(kf.size()), vh(vf.size());
-    for (size_t i = 0; i < kf.size(); ++i) kh[i] = to_half(kf[i]), vh[i] = to_half(vf[i]);
+    const size_t row_b = c.fmt == 0 ? size_t(nkv) * dim * 2
+                       : c.fmt == 1 ? ink_kv8_row(nkv, dim)
+                       : c.fmt == 2 ? ink_kvq8_row(nkv, dim)
+                                    : ink_kvq4_row(nkv, dim);
+    Buffer Q(q), R(r), SK(sink), B(bias), G(gate), K(size_t(cells) * row_b), V(size_t(cells) * row_b),
+        O((size_t) c.rows * nh * dim * 4), SC(4 * 1024), AT(2 * c.rows * 8), Q8(kernels::native_q8_1_bytes(nh * dim));
+    std::vector<float> kd(kf.size()), vd(vf.size());
+    if (c.fmt == 0) {
+        std::vector<uint16_t> kh(kf.size()), vh(vf.size());
+        for (size_t i = 0; i < kf.size(); ++i) {
+            kh[i] = to_half(kf[i]); vh[i] = to_half(vf[i]);
+            kd[i] = from_half(kh[i]); vd[i] = from_half(vh[i]);
+        }
+        K.put(kh.data(), kh.size() * 2);
+        V.put(vh.data(), vh.size() * 2);
+    } else {
+        // Store through ink_clips (exercises GPU quantization) and decode on CPU for exact reference!
+        Buffer KF(kf), VF(vf);
+        InkClips cl;
+        cl.x[0] = KF.as(), cl.x[1] = VF.as();
+        cl.dim[0] = cl.dim[1] = dim;
+        cl.heads[0] = cl.heads[1] = nkv;
+        cl.thr[0] = 1e6f; cl.rms[1] = true; cl.eps = 1e-6f;
+        cl.cache[0] = K.as<uint16_t>(); cl.cache[1] = V.as<uint16_t>();
+        cl.rows = cells; cl.ring = 0;
+        cl.kv8 = (c.fmt == 1); cl.kvq8 = (c.fmt == 2); cl.kvq4 = (c.fmt == 3);
+        ink_clips(cl, nullptr);
+        auto e4m3 = [](uint8_t u) -> float {
+            uint32_t s = uint32_t(u >> 7) << 31, e = (u >> 3) & 15u, m = u & 7u;
+            if (e == 0u) return m ? std::ldexp(float(m), -9) * (s ? -1.f : 1.f) : 0.f;
+            if (e == 15u && m == 7u) return NAN;
+            uint32_t bits = s | ((e + 120u) << 23) | (m << 20);
+            float f; std::memcpy(&f, &bits, 4); return f;
+        };
+        auto dec = [&](const std::vector<uint8_t>& raw, std::vector<float>& out) {
+            for (int row = 0; row < cells; ++row) {
+                const uint8_t* rp = raw.data() + size_t(row) * row_b;
+                for (int h = 0; h < nkv; ++h)
+                    for (int i = 0; i < dim; ++i) {
+                        const size_t idx = (size_t(row) * nkv + h) * dim + i;
+                        if (c.fmt == 1) {
+                            float sc; std::memcpy(&sc, rp + size_t(nkv) * dim + size_t(h) * 4, 4);
+                            out[idx] = e4m3(rp[size_t(h) * dim + i]) * sc;
+                        } else if (c.fmt == 2) {
+                            uint16_t sh; std::memcpy(&sh, rp + size_t(nkv) * dim + ((size_t(h) * dim + i) >> 5) * 2, 2);
+                            out[idx] = float(int8_t(rp[size_t(h) * dim + i])) * from_half(sh);
+                        } else {
+                            const size_t blk = (size_t(h) * dim + i) >> 5;
+                            uint16_t sh; std::memcpy(&sh, rp + size_t(nkv) * dim / 2 + blk * 2, 2);
+                            const uint8_t byte = rp[blk * 16 + (i & 15)];
+                            const int qv = ((i & 31) < 16 ? (byte & 15) : (byte >> 4)) - 8;
+                            out[idx] = float(qv) * from_half(sh);
+                        }
+                    }
+            }
+        };
+        dec(K.read<uint8_t>(size_t(cells) * row_b), kd);
+        dec(V.read<uint8_t>(size_t(cells) * row_b), vd);
+    }
     std::vector<float> ref((size_t) c.rows * nh * dim);
     for (int t = 0; t < c.rows; ++t) {
         const long p = c.pos + t, lo = c.window > 0 ? std::max<long>(0, p - c.window + 1) : 0;
@@ -155,7 +214,7 @@ int attention(const AttnCase& c) {
                 const size_t cell = size_t(c.ring ? j % c.ring : j);
                 double d = 0;
                 for (int i = 0; i < dim; ++i)
-                    d += double(q[((size_t) t * nh + h) * dim + i]) * scale * from_half(kh[(cell * nkv + g) * dim + i]);
+                    d += double(q[((size_t) t * nh + h) * dim + i]) * scale * kd[(cell * nkv + g) * dim + i];
                 const long dist = p - j;
                 if (dist < c.extent)
                     for (int i = 0; i < nrel; ++i) d += double(r[((size_t) t * nh + h) * nrel + i]) * bias[dist * nrel + i];
@@ -169,7 +228,7 @@ int attention(const AttnCase& c) {
                 const size_t cell = size_t(c.ring ? j % c.ring : j);
                 const double w = std::exp(sc[size_t(j - lo)] - m);
                 total += w;
-                for (int i = 0; i < dim; ++i) acc[i] += w * from_half(vh[(cell * nkv + g) * dim + i]);
+                for (int i = 0; i < dim; ++i) acc[i] += w * vd[(cell * nkv + g) * dim + i];
             }
             for (int i = 0; i < dim; ++i) {
                 const size_t at = ((size_t) t * nh + h) * dim + i;
@@ -177,10 +236,6 @@ int attention(const AttnCase& c) {
             }
         }
     }
-    Buffer Q(q), R(r), SK(sink), B(bias), G(gate), K(kh.size() * 2), V(vh.size() * 2), O(ref.size() * 4),
-        SC(4 * 1024), AT(2 * c.rows * 8), Q8(kernels::native_q8_1_bytes(nh * dim));
-    K.put(kh.data(), kh.size() * 2);
-    V.put(vh.data(), vh.size() * 2);
     std::vector<long long> at(2 * (size_t) c.rows);
     for (int t = 0; t < c.rows; ++t) at[2 * t] = c.pos + t;
     AT.put(at.data(), at.size() * 8);
@@ -190,6 +245,7 @@ int attention(const AttnCase& c) {
     a.pos = c.at ? 0 : c.pos, a.at = c.at ? AT.as<long long>() : nullptr, a.room = c.at ? c.pos + c.rows : 0;
     a.rows = c.rows, a.n_head = nh, a.n_kv = nkv, a.dim = dim, a.n_rel = nrel, a.extent = c.extent;
     a.window = c.window, a.ring = c.ring, a.scale = scale;
+    a.kv8 = (c.fmt == 1); a.kvq8 = (c.fmt == 2); a.kvq4 = (c.fmt == 3);
     if (c.rows == 1) a.q8 = Q8.as();
     if (c.batch) {
         strata::gpu::metal::set_optimize(true);
@@ -802,6 +858,16 @@ int main() {
     bad += attention({"ink_attend: 4 tokens, positions on the card, a ring", 4, 500, 128, 136, 128, true});
     bad += attention({"ink_attend_batch: 100 tokens after 300", 100, 300, 0, 0, 64, false, true});
     bad += attention({"ink_attend_batch: 70 tokens, a window of 128 in a ring", 70, 500, 128, 198, 128, false, true});
+    // Native fp8 / q8_0 / q4_0 + ring > 0 + per = 4, 8 GQA
+    for (int fmt : {1, 2, 3}) {
+        const char* nm = fmt == 1 ? "fp8" : fmt == 2 ? "q8_0" : "q4_0";
+        bad += attention({nm, 1, 700, 256, 260, 256, false, false, 6, fmt});
+        bad += attention({nm, 4, 2400, 0, 0, 128, false, false, 6, fmt});
+        bad += attention({nm, 70, 500, 128, 198, 128, false, true, 6, fmt});
+    }
+    bad += attention({"ink_attend: per=4 GQA", 1, 2400, 0, 0, 128, false, false, 8, 0});
+    bad += attention({"ink_attend: per=8 GQA", 4, 2400, 0, 0, 128, false, false, 16, 0});
+    bad += attention({"ink_attend_batch: per=8 GQA", 70, 500, 128, 198, 128, false, true, 16, 0});
     bad += convolutions(5) + convolutions(40);
     bad += conv_mixes(1, 1) + conv_mixes(1, 3) + conv_mixes(4, 1) + conv_mixes(4, 3);
     bad += qkv();

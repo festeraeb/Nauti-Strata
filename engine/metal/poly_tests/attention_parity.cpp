@@ -79,5 +79,66 @@ int main(){
             for(int i=0;i<dim;++i){double value=x[h*dim+i]*inv*w[i];if(i<rot){int j=i%(rot/2);double theta=(axes?axis[(h/heads)*3+(j%6)%3]:7+h/heads)*std::pow(.91,j)/freq[j];double a=x[h*dim+j]*inv*w[j],b=x[h*dim+j+rot/2]*inv*w[j+rot/2];value=i<rot/2?a*std::cos(theta)-b*std::sin(theta):a*std::sin(theta)+b*std::cos(theta);}ref[h*dim+i]=value;}}
         p::head_norm_rope(dx.as(),dim,dw.as(),dx.as(),dim,heads,rot,.91f,7,rows,1e-5f,s,df.as(),axes?da.as<int32_t>():nullptr,6);ck(g::stream_synchronize(s));bad+=compare(dx.read(x.size()),ref,"rope");
     }
+    // GQA grouping per=3,4,8 for both attend() and attend_batch()
+    for(int per:{3,4,8})for(bool quant:{false,true})for(bool batch:{false,true}){
+        attention(128,quant,700,1024,false,per*2,2,batch?40:3,1200,false,0,batch);
+    }
+    // store_q4, store_q4_at, dequant_q4_to_q8, merge_attn_piece parity
+    {
+        const int n=128,rows=4,ring=6,nb=n/32;
+        auto x=values(size_t(rows)*n,1.2f);
+        Buffer dx(x),q4(size_t(ring)*nb*18),codes(size_t(ring)*n),scales(size_t(ring)*nb*2),at(8);
+        long long pos=4;at.put(&pos,8);
+        p::store_q4_at(dx.as(),q4.as<p::block_q4_0>(),n,at.as<long long>(),rows,ring,s);
+        ck(g::stream_synchronize(s));
+        auto got_q4=q4.read<uint8_t>(size_t(ring)*nb*18);
+        for(int r=0;r<rows;++r){
+            const int cell=(int(pos)+r)%ring;
+            for(int b=0;b<nb;++b){
+                float amax=0,mval=0;
+                for(int j=0;j<32;++j){float v=x[r*n+b*32+j],av=std::abs(v);if(av>amax||(av==amax&&v>mval)){amax=av;mval=v;}}
+                float d=mval/-8.f,id=d!=0.f?1.f/d:0.f;
+                const uint8_t* ptr=got_q4.data()+(size_t(cell)*nb+b)*18;
+                _Float16 hd;std::memcpy(&hd,ptr,2);
+                bad+=float(hd)!=float(_Float16(d));
+                for(int j=0;j<16;++j){
+                    int q0=std::clamp(int(std::trunc(x[r*n+b*32+j]*id+8.5f)),0,15);
+                    int q1=std::clamp(int(std::trunc(x[r*n+b*32+j+16]*id+8.5f)),0,15);
+                    bad+=ptr[2+j]!=uint8_t(q0|(q1<<4));
+                }
+            }
+        }
+        Buffer q4b(size_t(rows)*nb*18),c2(size_t(rows)*n),s2(size_t(rows)*nb*2);
+        p::store_q4(dx.as(),q4b.as<p::block_q4_0>(),n,0,rows,s);
+        p::dequant_q4_to_q8(q4b.as<p::block_q4_0>(),c2.as<int8_t>(),s2.as<uint16_t>(),n,rows,s,nullptr);
+        ck(g::stream_synchronize(s));
+        auto gb=q4b.read<uint8_t>(size_t(rows)*nb*18);
+        auto gc=c2.read<int8_t>(size_t(rows)*n);
+        auto gs=s2.read<_Float16>(size_t(rows)*nb);
+        for(int r=0;r<rows;++r)for(int b=0;b<nb;++b){
+            const uint8_t* ptr=gb.data()+(size_t(r)*nb+b)*18;
+            _Float16 hd;std::memcpy(&hd,ptr,2);
+            bad+=float(gs[r*nb+b])!=float(hd);
+            for(int j=0;j<16;++j){
+                bad+=gc[r*n+b*32+j]!=int8_t(int(ptr[2+j]&15)-8);
+                bad+=gc[r*n+b*32+j+16]!=int8_t(int(ptr[2+j]>>4)-8);
+            }
+        }
+        const int mr=2,mh=3,md=64;
+        auto ao=values(mr*mh*md,1.f),po=values(mr*mh*md,.8f),am=values(mr*mh*2,1.5f),pm=values(mr*mh*2,1.2f);
+        for(int i=0;i<mr*mh;++i){am[2*i+1]=std::abs(am[2*i+1])+0.5f;pm[2*i+1]=std::abs(pm[2*i+1])+0.5f;}
+        std::vector<float> r_ao=ao,r_am=am;
+        for(int i=0;i<mr*mh;++i){
+            float m0=r_am[2*i],s0=r_am[2*i+1],m1=pm[2*i],s1=pm[2*i+1],mx=std::max(m0,m1);
+            float w0=s0*std::exp(m0-mx),w1=s1*std::exp(m1-mx),ss=w0+w1;
+            for(int d=0;d<md;++d) r_ao[i*md+d]=(w0*ao[i*md+d]+w1*po[i*md+d])/ss;
+            r_am[2*i]=mx;r_am[2*i+1]=ss;
+        }
+        Buffer bao(ao),bam(am),bpo(po),bpm(pm);
+        p::merge_attn_piece(bao.as(),bam.as(),bpo.as(),bpm.as(),mr,mh,md,s);
+        ck(g::stream_synchronize(s));
+        bad+=compare(bao.read(r_ao.size()),r_ao,"merge_attn_piece out",1e-5f);
+        bad+=compare(bam.read(r_am.size()),r_am,"merge_attn_piece ml",1e-5f);
+    }
     ck(g::stream_destroy(s));return bad?1:0;
 }

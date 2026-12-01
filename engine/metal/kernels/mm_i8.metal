@@ -20,6 +20,6 @@ kernel void mpp_mm_t(device T* A [[buffer(0)]], device T* B [[buffer(1)]], devic
 }
 
 #define MPPT(T, D, M, N, S) template [[host_name("mpp_" #T "_" #D "_" #M "_" #N "_" #S)]] kernel decltype(mpp_mm_t<T, D, M, N, S>) mpp_mm_t<T, D, M, N, S>;
-MPPT(char, int, 64, 64, 4) MPPT(char, int, 128, 64, 4) MPPT(char, int, 64, 128, 4)
+MPPT(int8_t, int32_t, 64, 64, 4) MPPT(int8_t, int32_t, 128, 64, 4) MPPT(int8_t, int32_t, 64, 128, 4) MPPT(int8_t, int32_t, 128, 128, 4)
 MPPT(half, half, 64, 64, 4) MPPT(half, half, 128, 64, 4)
 MPPT(half, float, 64, 64, 4) MPPT(half, float, 128, 64, 4)

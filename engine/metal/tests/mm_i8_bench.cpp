@@ -23,7 +23,7 @@ int main() {
     mtl::Buffer A = cx.alloc((size_t) MAX * MAX * 2), B = cx.alloc((size_t) MAX * MAX * 2), C = cx.alloc((size_t) MAX * MAX * 4);
     for (size_t i = 0; i < (size_t) MAX * MAX * 2; ++i) { A.as<uint8_t>()[i] = (uint8_t) (i * 2654435761u >> 24); B.as<uint8_t>()[i] = (uint8_t) (i * 40503u >> 8); }
     struct K { std::string name; int tm, tn, sg; };
-    const std::vector<K> ks = {{"mpp_char_int_64_64_4", 64, 64, 4}, {"mpp_char_int_128_64_4", 128, 64, 4}, {"mpp_char_int_64_128_4", 64, 128, 4},
+    const std::vector<K> ks = {{"mpp_int8_t_int32_t_64_64_4", 64, 64, 4}, {"mpp_int8_t_int32_t_128_64_4", 128, 64, 4}, {"mpp_int8_t_int32_t_64_128_4", 64, 128, 4}, {"mpp_int8_t_int32_t_128_128_4", 128, 128, 4},
                                {"mpp_half_half_64_64_4", 64, 64, 4}, {"mpp_half_half_128_64_4", 128, 64, 4},
                                {"mpp_half_float_64_64_4", 64, 64, 4}, {"mpp_half_float_128_64_4", 128, 64, 4}};
     struct Shape { const char* name; int M, N, K; };

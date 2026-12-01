@@ -155,7 +155,9 @@ int main(int argc, char** argv) {
                 const std::string f = val();
                 if (f == "fp16") o.kv_format = strata::poly::KvFmt::kFp16;
                 else if (f == "fp8") o.kv_format = strata::poly::KvFmt::kFp8;
-                else throw std::runtime_error("--kv is fp16 or fp8");
+                else if (f == "q8_0") o.kv_format = strata::poly::KvFmt::kQ8_0;
+                else if (f == "q4_0") o.kv_format = strata::poly::KvFmt::kQ4_0;
+                else throw std::runtime_error("--kv is fp16, fp8, q8_0, or q4_0");
             } else if (a == "--threads") o.threads = number(a, val(), 0);
             else if (a == "--no-graphs") o.graphs = false;
             else if (a == "--no-gpu-experts") o.gpu_experts = false;
