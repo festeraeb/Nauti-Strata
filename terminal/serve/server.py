@@ -8524,50 +8524,58 @@ def make_handler(svc: Service):
             is read, so a huge announced chunk is never allocated), BadBody 400 for a malformed one.  keep=False reads
             and drops it (the drain); `deadline` (monotonic) ends the read early."""
             parts, total = [], 0
-            while True:
-                if deadline is not None:
-                    wait = deadline - time.monotonic()
-                    if wait <= 0:
-                        self.close_connection = True
-                        return b"".join(parts)
-                    self.connection.settimeout(wait)
-                line = self.rfile.readline(1025)
-                if not line.endswith(b"\n"):
-                    raise BadBody(400, "malformed chunked request body")
-                try:
-                    size = int(line.split(b";", 1)[0].strip(), 16)
-                except ValueError:
-                    raise BadBody(400, "malformed chunk size in the request body") from None
-                if size < 0:
-                    raise BadBody(400, "malformed chunk size in the request body")
-                if size == 0:
-                    for _ in range(64):                       # the trailers, including the final blank line
-                        trailer = self.rfile.readline(8193)
-                        if trailer == b"\r\n":
+            try:
+                while True:
+                    if deadline is not None:
+                        wait = deadline - time.monotonic()
+                        if wait <= 0:
+                            self.close_connection = True
                             return b"".join(parts)
-                        if not trailer.endswith(b"\r\n"):
-                            raise BadBody(400, "malformed or incomplete chunked request trailers")
-                    raise BadBody(400, "too many chunked request trailers")
-                total += size
-                if total > limit:
-                    self.close_connection = True
-                    raise BadBody(413, f"the request body is larger than {limit >> 20} MiB")
-                left = size
-                while left > 0:
-                    piece = self.rfile.read(min(left, 1 << 20))
-                    if not piece:
-                        raise BadBody(400, "the chunked request body ended early")
-                    left -= len(piece)
-                    if keep:
-                        parts.append(piece)
-                if self.rfile.read(2) != b"\r\n":
-                    raise BadBody(400, "malformed chunked request body")
+                        self.connection.settimeout(wait)
+                    line = self.rfile.readline(1025)
+                    if not line.endswith(b"\n"):
+                        raise BadBody(400, "malformed chunked request body")
+                    try:
+                        size = int(line.split(b";", 1)[0].strip(), 16)
+                    except ValueError:
+                        raise BadBody(400, "malformed chunk size in the request body") from None
+                    if size < 0:
+                        raise BadBody(400, "malformed chunk size in the request body")
+                    if size == 0:
+                        for _ in range(64):                       # the trailers, including the final blank line
+                            trailer = self.rfile.readline(8193)
+                            if trailer == b"\r\n":
+                                return b"".join(parts)
+                            if not trailer.endswith(b"\r\n"):
+                                raise BadBody(400, "malformed or incomplete chunked request trailers")
+                        raise BadBody(400, "too many chunked request trailers")
+                    total += size
+                    if total > limit:
+                        self.close_connection = True
+                        raise BadBody(413, f"the request body is larger than {limit >> 20} MiB")
+                    left = size
+                    while left > 0:
+                        piece = self.rfile.read(min(left, 1 << 20))
+                        if not piece:
+                            raise BadBody(400, "the chunked request body ended early")
+                        left -= len(piece)
+                        if keep:
+                            parts.append(piece)
+                    if self.rfile.read(2) != b"\r\n":
+                        raise BadBody(400, "malformed chunked request body")
+            except (BadBody, OSError):
+                self.close_connection = True
+                raise
 
         def _body(self) -> bytes:
             self.body_read = True
             limit = body_limit()
             if self._chunked():
-                return self._read_chunked(limit)
+                try:
+                    return self._read_chunked(limit)
+                except (BadBody, OSError):
+                    self.close_connection = True
+                    raise
             length = int(getattr(self, "_content_length", 0))
             if length < 0:
                 self.close_connection = True
@@ -9197,6 +9205,7 @@ def make_handler(svc: Service):
             try:
                 self._post()
             except BadBody as e:                              # #893: a malformed or oversized chunked body
+                self.close_connection = True
                 self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
 
         def _post(self):
@@ -9502,9 +9511,11 @@ def make_handler(svc: Service):
                     self.connection.settimeout(2.0)
                     self._read_chunked(65536, keep=False)
                 except BadBody as e:
+                    self.close_connection = True
                     self._json(e.status, {"error": {"message": f"control request: {e}"}})
                     return False
                 except OSError:
+                    self.close_connection = True
                     self._json(400, {"error": {"message": "incomplete control request body"}})
                     return False
                 return True
@@ -9523,6 +9534,7 @@ def make_handler(svc: Service):
                 self.connection.settimeout(timeout)
                 self.body_read = True                    # nothing left for the drain to wait for (#594)
             if not complete:
+                self.close_connection = True
                 self._json(400, {"error": {"message": "incomplete control request body"}})
             return complete
 

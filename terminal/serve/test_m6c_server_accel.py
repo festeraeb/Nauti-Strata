@@ -681,6 +681,90 @@ class TestHttpKeepAliveRequestSmuggling(unittest.TestCase):
         self.assertIn("connection: close", head.lower())
         self.assertNotIn("connection: keep-alive", head.lower())
 
+    def test_malformed_chunked_body_closes_connection_and_blocks_smuggling(self):
+        smuggled_get = (
+            f"GET /health HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        cases = [
+            ("chat_missing_crlf_after_data", "/v1/chat/completions", b"5\r\nhelloXX"),
+            ("chat_bad_hex_size", "/v1/chat/completions", b"ZZZZ\r\n"),
+            ("chat_bad_trailer", "/v1/chat/completions", b"0\r\nX-Foo: bar\n"),
+            ("unload_missing_crlf_after_data", "/unload", b"5\r\nhelloXX"),
+        ]
+        for label, path, bad_chunked in cases:
+            with self.subTest(label=label):
+                req = (
+                    f"POST {path} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.port}\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Transfer-Encoding: chunked\r\n\r\n"
+                ).encode("ascii") + bad_chunked + smuggled_get
+                with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+                    s.sendall(req)
+                    chunks = []
+                    while True:
+                        data = s.recv(4096)
+                        if not data:
+                            break
+                        chunks.append(data)
+                raw = b"".join(chunks)
+                self.assertEqual(raw.count(b"HTTP/1."), 1, f"{label}: expected 1 response, got {raw!r}")
+                head, _, _ = raw.partition(b"\r\n\r\n")
+                head_str = head.decode("latin1")
+                status = int(head_str.splitlines()[0].split(" ", 2)[1])
+                self.assertEqual(status, 400, head_str)
+                self.assertIn("connection: close", head_str.lower(), head_str)
+                self.assertNotIn("connection: keep-alive", head_str.lower(), head_str)
+
+    def test_valid_chunked_request_preserves_keepalive(self):
+        payload = json.dumps({
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }).encode("utf-8")
+        chunked_body = f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n0\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            s.sendall(
+                f"POST /v1/chat/completions HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.port}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Transfer-Encoding: chunked\r\n\r\n".encode("ascii")
+                + chunked_body
+            )
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                d = s.recv(4096)
+                self.assertTrue(d)
+                buf += d
+            head, rest = buf.split(b"\r\n\r\n", 1)
+            head_str = head.decode("latin1")
+            self.assertTrue(head_str.startswith("HTTP/1.1 200 "), head_str)
+            self.assertIn("connection: keep-alive", head_str.lower(), head_str)
+            cl = next(
+                int(ln.split(":", 1)[1])
+                for ln in head_str.splitlines()[1:]
+                if ln.lower().startswith("content-length:")
+            )
+            while len(rest) < cl:
+                d = s.recv(4096)
+                self.assertTrue(d)
+                rest += d
+            s.sendall(
+                f"GET /health HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.port}\r\n"
+                f"Connection: close\r\n\r\n".encode("ascii")
+            )
+            tail = b""
+            while True:
+                d = s.recv(4096)
+                if not d:
+                    break
+                tail += d
+            self.assertTrue(tail.startswith(b"HTTP/1.1 200 "), tail)
+            self.assertIn(b"ok", tail)
+
 
 class TestFreezeValAndCacheIsolation(unittest.TestCase):
     def test_freeze_val_distinguishes_bool_from_int_and_handles_mixed_dicts(self):
