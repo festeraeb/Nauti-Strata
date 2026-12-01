@@ -19,6 +19,18 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef far
+#undef far
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef OUT
+#undef OUT
+#endif
+#ifdef IN
+#undef IN
+#endif
 #else
 #include <fcntl.h>
 #include <sys/mman.h>

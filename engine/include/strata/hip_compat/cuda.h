@@ -2,7 +2,29 @@
 // Included only by STRATA_ENABLE_HIP builds (the hip_compat directory precedes the ROCm includes on the
 // include path).  It maps the CUDA driver API surface strata-poly uses for its virtual-memory-managed VRAM
 // (cuMemCreate, cuMemMap, ...) onto HIP's memory management API, which the HIP runtime provides.
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
 #include <hip/hip_runtime.h>
+#if defined(_WIN32)
+#ifdef far
+#undef far
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef OUT
+#undef OUT
+#endif
+#ifdef IN
+#undef IN
+#endif
+#endif
 
 // ROCm gives the VRAM of a released handle back only when the addresses it was mapped at are freed, and frees only
 // a whole reservation (#13): Engine::vmm_unmap() reserves the addresses again for the pieces it keeps.  Measured on

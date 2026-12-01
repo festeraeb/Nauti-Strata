@@ -15,6 +15,18 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#ifdef far
+#undef far
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef OUT
+#undef OUT
+#endif
+#ifdef IN
+#undef IN
+#endif
 #endif
 
 namespace strata::poly {

@@ -12,6 +12,21 @@
 #include <cstdlib>
 #include <hip/hip_runtime.h>
 #include <hip/hip_version.h>
+#if defined(_WIN32)
+// <windows.h> (via <minwindef.h>) defines empty legacy macros that collide with locals and template parameters.
+#ifdef far
+#undef far
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef OUT
+#undef OUT
+#endif
+#ifdef IN
+#undef IN
+#endif
+#endif
 // Do not let HIP's legacy macro corrupt libstdc++ attribute names.
 #ifdef __noinline__
 #undef __noinline__
