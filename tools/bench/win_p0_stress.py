@@ -1830,6 +1830,7 @@ def run_scenario_d_dyn(
         label="d_dyn_pool",
     )
     hog_pool: PressureChild | None = None
+    hog_pool_stats: dict[str, Any] = {}
     t_load0 = t_wall0
     t_press0 = t_wall0
     hog_ready_pool = ""
@@ -1872,6 +1873,7 @@ def run_scenario_d_dyn(
         all_reqs.extend([res_box[0], res_box[1]])
 
         sampler_pool.set_phase("d_dyn_pool_recover")
+        hog_pool_stats = hog_pool.status_summary(since_mono=t_press0)
         hog_pool.stop()
         hog_pool = None
         sampler_pool.set_hog_pid(None)
@@ -1883,8 +1885,6 @@ def run_scenario_d_dyn(
         if hog_pool is not None:
             hog_pool_stats = hog_pool.status_summary(since_mono=t_press0)
             hog_pool.stop()
-        else:
-            hog_pool_stats = {}
         srv_pool.stop()
         sampler_pool.stop()
 

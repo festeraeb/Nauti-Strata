@@ -133,9 +133,12 @@ std::optional<uint64_t> available_host_bytes();
 /// parked in 8 GiB in the report), in steps of 256, and 0 (off) when less than 1024 would be left to give.  Unknown telemetry: 0.
 inline int64_t auto_conversation_cache_mib(std::optional<uint64_t> available, int64_t min_free_mib) {
     if (!available) return 0;
-    const int64_t usable = (int64_t) (*available >> 20) - min_free_mib;
-    if (usable <= 0) return 0;
-    int64_t mib = usable * 2 / 5;
+    const uint64_t avail_mib = *available >> 20;
+    const uint64_t floor_mib = min_free_mib > 0 ? static_cast<uint64_t>(min_free_mib) : 0;
+    if (avail_mib <= floor_mib) return 0;
+    const uint64_t usable_mib = avail_mib - floor_mib;
+    const uint64_t capped_usable = std::min<uint64_t>(usable_mib, uint64_t(8192) * 5 / 2 + 512);
+    int64_t mib = static_cast<int64_t>(capped_usable * 2 / 5);
     if (mib > 8192) mib = 8192;
     mib -= mib % 256;
     return mib >= 1024 ? mib : 0;

@@ -157,6 +157,33 @@ void test_saturating_arithmetic_near_size_max() {
     CHECK(cands[plan.selected_lut_indices[0]].expert == 1);
 }
 
+void test_plan_pool_classes_no_wrap_or_hang() {
+    // Single class where slot_bytes * outside_count > SIZE_MAX: must never wrap past budget.
+    const size_t sb50 = size_t(1) << 50;
+    const size_t oc50 = (size_t(1) << 14) + 10;
+    const size_t budget = std::numeric_limits<size_t>::max() - 10;
+    std::vector<ColdExpertCand> cands;
+    const BoundedPinnedPlan p1 = compute_bounded_pinned_plan(budget, false, {{sb50, oc50}}, cands, 32);
+    CHECK(p1.pool_total_slots <= 16383);
+    CHECK(p1.pool_alloc_bytes <= budget);
+    CHECK(p1.pool_total_slots == 16383);
+    CHECK(p1.pool_alloc_bytes == size_t(16383) * sb50);
+
+    // Two overflowing classes: combined slots must still respect budget without wraparound.
+    const BoundedPinnedPlan p2 =
+        compute_bounded_pinned_plan(budget, false, {{sb50, oc50}, {sb50, oc50}}, cands, 32);
+    CHECK(p2.pool_total_slots <= 16383);
+    CHECK(p2.pool_alloc_bytes <= budget);
+    CHECK(p2.pool_alloc_bytes == size_t(p2.pool_total_slots) * sb50);
+
+    // Small slot size at SIZE_MAX budget: must complete in O(classes) without hanging.
+    const size_t oc4k = (std::numeric_limits<size_t>::max() / 4096) + 100;
+    const BoundedPinnedPlan p3 =
+        compute_bounded_pinned_plan(std::numeric_limits<size_t>::max(), false, {{4096, oc4k}}, cands, 32);
+    CHECK(p3.pool_total_slots == std::numeric_limits<size_t>::max() / 4096);
+    CHECK(p3.pool_alloc_bytes == p3.pool_total_slots * size_t(4096));
+}
+
 }  // namespace
 
 int main() {
@@ -165,6 +192,7 @@ int main() {
     test_cold_lut_full_fit_skips_pool();
     test_cold_lut_partial_fit_hottest_first_and_budget_invariant();
     test_saturating_arithmetic_near_size_max();
+    test_plan_pool_classes_no_wrap_or_hang();
     if (failed) {
         std::fprintf(stderr, "poly_cold_budget_test: %d failed\n", failed);
         return 1;

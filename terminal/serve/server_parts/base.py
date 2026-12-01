@@ -303,6 +303,8 @@ STALL_FAULTS_EPS = 256      # page faults (mapped-file / pagefile paging on Wind
 
 def engine_frozen(base: tuple[float, ...], now: tuple[float, ...]) -> bool:
     """#1317: True when two activity samples (cpu_s, io_bytes[, page_faults]) show no work between them."""
+    if not base or not now or len(base) < 2 or len(now) < 2:
+        return False
     if (now[0] - base[0]) > STALL_CPU_EPS_S or (now[1] - base[1]) > STALL_IO_EPS_B:
         return False
     if len(base) >= 3 and len(now) >= 3 and (now[2] - base[2]) > STALL_FAULTS_EPS:

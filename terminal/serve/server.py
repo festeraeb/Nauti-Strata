@@ -2340,25 +2340,28 @@ class StrataEngine:
                             deadline = getattr(cancel, "_strata_queue_deadline", None)
                             if deadline is not None and time.monotonic() >= deadline:
                                 raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
-                            with self.slot_cv:
-                                slot = self.pick_slot(prompt)
-                                if slot is not None:
-                                    self._claim_slot(slot)
-                                    if admit_wait:
-                                        admit_wait = False
-                                        self.admitting = max(0, self.admitting - 1)
-                                        if PAR_COUNTERS:                # STRATA_PAR_COUNTERS=1: time spent waiting for a free slot
-                                            self.par_counters["queued"] += 1
-                                            self.par_counters["queue_wait_s"] += time.monotonic() - admit_since
-                                    break
-                                if not admit_wait:          # #1603: counted while it waits for a slot (it holds no
-                                    admit_wait, admit_since = True, time.monotonic()   # control lines then)
-                                    self.admitting += 1
                             if holding:
+                                with self.slot_cv:
+                                    slot = self.pick_slot(prompt)
+                                    if slot is not None:
+                                        self._claim_slot(slot)
+                                        if admit_wait:
+                                            admit_wait = False
+                                            self.admitting = max(0, self.admitting - 1)
+                                            if PAR_COUNTERS:                # STRATA_PAR_COUNTERS=1: time spent waiting for a free slot
+                                                self.par_counters["queued"] += 1
+                                                self.par_counters["queue_wait_s"] += time.monotonic() - admit_since
+                                        break
+                                    if not admit_wait:          # #1603: counted while it waits for a slot (it holds no
+                                        admit_wait, admit_since = True, time.monotonic()   # control lines then)
+                                        self.admitting += 1
                                 self.ctl.release()
                                 holding = False
                             with self.slot_cv:
                                 if self.pick_slot(prompt) is None:
+                                    if not admit_wait:          # #1603: counted while it waits for a slot (it holds no
+                                        admit_wait, admit_since = True, time.monotonic()   # control lines then)
+                                        self.admitting += 1
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
                                         # the stall check of #1317 only watches a request on the control lines; one
                                         # waiting here is covered by looking for a slot nobody owns, and by saying so
@@ -3011,8 +3014,11 @@ class StrataEngine:
         effective_stall = stall_s * 2.0 if phase in ("prefill", "admit") else stall_s
         age = time.monotonic() - heard
         if state.get("base") is None:
-            state["base"] = self._activity()
-            state["base_phase"] = phase
+            act = self._activity()
+            if act is not None:
+                state["base"] = act
+                state["next"] = age + effective_stall
+                state["base_phase"] = phase
             return
         threshold = state.get("next")
         if threshold is None:
@@ -3038,7 +3044,7 @@ class StrataEngine:
                       "ended (the limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower.",
                       flush=True)
         else:
-            state["next"] = float("inf")   # no reading (psutil missing): nothing to decide on
+            state["next"] = age + effective_stall
 
     def _silent(self, what: str) -> EngineSilent:
         """#481: end an engine that lost step with the server (its main thread waits for a command the server never

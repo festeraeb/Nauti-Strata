@@ -276,6 +276,114 @@ class PhaseWatchdogTests(unittest.TestCase):
         self.assertEqual(toks, [30, 31])
         eng.proc.kill.assert_not_called()
 
+    def test_bgen_refusal_race_reacquires_ctl_before_claim(self):
+        eng = self._bare_batched(batch=2)
+        eng.slot_busy[0] = True
+        eng.slot_claims.add(0)
+        eng._send_for = mock.Mock()
+        ctl_locked_at_bgen = []
+        refused_once = [False]
+        orig_pick = eng.pick_slot
+        pick_calls = [0]
+
+        def racing_pick(prompt):
+            pick_calls[0] += 1
+            res = orig_pick(prompt)
+            # Call #1: initial claim of slot 1.
+            # Call #2: has_free check right after ERR BGEN (returns None).
+            # Immediately free slot 0 before the retry loop checks pick_slot() so the old code
+            # would claim slot 0 with holding=False and crash on self.ctl.release().
+            if refused_once[0] and pick_calls[0] == 2:
+                def release_slot0_after_ctl_drop():
+                    # Wait briefly until generate_batched releases eng.ctl.
+                    deadline = time.monotonic() + 1.0
+                    while eng.ctl.locked() and time.monotonic() < deadline:
+                        time.sleep(0.001)
+                    with eng.slot_cv:
+                        eng.slot_busy[0] = False
+                        eng.slot_claims.discard(0)
+                        eng.slot_cv.notify_all()
+                threading.Thread(target=release_slot0_after_ctl_drop, daemon=True).start()
+                time.sleep(0.02)
+            return res
+
+        def fake_send(msg):
+            if msg.startswith("BGEN "):
+                ctl_locked_at_bgen.append(eng.ctl.locked())
+                slot = int(msg.split()[1])
+                if not refused_once[0]:
+                    refused_once[0] = True
+                    eng.lines.put(f"ERR BGEN: no such free slot {slot}")
+                else:
+                    eng.lines.put("T 41")
+                    eng.lines.put("DONE 1 1 1 1 length")
+                    eng.lines.put(f"BADM {slot} 1")
+                    eng.slot_q[slot].put(f"BDONE {slot} 1 stop 1.0")
+
+        eng._send = fake_send
+        with mock.patch.object(eng, "pick_slot", side_effect=racing_pick), \
+             mock.patch.object(eng, "_park_slot", wraps=lambda s, delay_s=None: StrataEngine._park_slot(eng, s, delay_s=0.2)):
+            toks = [x for x in eng.generate_batched([1, 2], 4, {}, threading.Event()) if x is not None]
+        self.assertEqual(toks, [41])
+        self.assertEqual(ctl_locked_at_bgen, [True, True])
+        self.assertFalse(eng.ctl.locked())
+
+    def test_engine_frozen_malformed_tuples_safe(self):
+        self.assertFalse(engine_frozen((), (1.0, 0)))
+        self.assertFalse(engine_frozen((1.0, 0), ()))
+        self.assertFalse(engine_frozen((1.0,), (1.0, 0)))
+        self.assertFalse(engine_frozen((1.0, 0), (1.0,)))
+
+    def test_stall_check_deferred_base_respects_full_window(self):
+        eng = self._bare_solo(silence_s=300.0)
+        samples = iter([None, (1.0, 0, 0), (1.0, 0, 0), (1.0, 0, 0)])
+        eng._activity = lambda: next(samples, (1.0, 0, 0))
+        state: dict = {}
+        stall_s = 0.25
+        heard = time.monotonic()
+
+        # First poll returns None while age < stall_s -> base stays unset.
+        eng._stall_check(heard, state, stall_s, phase="decode")
+        self.assertIsNone(state.get("base"))
+
+        # Advance past stall_s, now _activity() recovers and captures base -> must grant full stall_s window.
+        heard_past = time.monotonic() - 0.30
+        eng._stall_check(heard_past, state, stall_s, phase="decode")
+        self.assertEqual(state.get("base"), (1.0, 0, 0))
+        self.assertGreaterEqual(state.get("next", 0.0), 0.30 + stall_s - 0.05)
+
+        # 50 ms later (age = 0.35 < 0.55): must NOT fire premature EngineSilent.
+        eng._stall_check(heard_past - 0.05, state, stall_s, phase="decode")
+        eng.proc.kill.assert_not_called()
+
+        # Once full window after deferred base capture elapses with frozen sample -> raises EngineSilent.
+        with self.assertRaises(EngineSilent):
+            eng._stall_check(heard_past - 0.30, state, stall_s, phase="decode")
+        eng.proc.kill.assert_called_once()
+
+    def test_stall_check_transient_none_resumes_detection(self):
+        eng = self._bare_solo(silence_s=300.0)
+        samples = iter([(1.0, 0, 0), None, (1.0, 0, 0)])
+        eng._activity = lambda: next(samples, (1.0, 0, 0))
+        state: dict = {}
+        stall_s = 0.25
+        t0 = time.monotonic()
+
+        # Capture baseline at age ~ 0.
+        eng._stall_check(t0, state, stall_s, phase="decode")
+        self.assertEqual(state.get("base"), (1.0, 0, 0))
+
+        # At age = 0.30 >= stall_s, _activity() transiently returns None -> must advance next finitely, not inf.
+        eng._stall_check(t0 - 0.30, state, stall_s, phase="decode")
+        self.assertNotEqual(state.get("next"), float("inf"))
+        self.assertGreaterEqual(state.get("next", 0.0), 0.30 + stall_s - 0.05)
+        eng.proc.kill.assert_not_called()
+
+        # After next window elapses and _activity() recovers with frozen reading -> raises EngineSilent.
+        with self.assertRaises(EngineSilent):
+            eng._stall_check(t0 - 0.65, state, stall_s, phase="decode")
+        eng.proc.kill.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

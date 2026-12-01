@@ -26,7 +26,8 @@ inline uint64_t vram_saturating_mul(uint64_t a, uint64_t b) {
 }
 
 struct VramBudgetConfig {
-    uint64_t reserve_bytes = 0;
+    uint64_t reserve_bytes = 0;       // ShrinkAndFree / cover() minimum margin
+    uint64_t grow_reserve_bytes = 0;  // GrowCache target margin (0 => falls back to reserve_bytes)
     uint64_t wddm_floor_bytes = kDefaultWddmVramFloorBytes;
     uint64_t arena_hysteresis_bytes = kDefaultArenaHysteresisBytes;
     int64_t poll_interval_ms = kDefaultVramPollIntervalMs;
@@ -53,6 +54,7 @@ enum class VramPressureAction {
 struct VramPressureDecision {
     VramPressureAction action = VramPressureAction::None;
     uint64_t effective_margin_bytes = 0;
+    uint64_t grow_margin_bytes = 0;
     uint64_t shrink_target_bytes = 0;
     uint64_t vpool_release_bytes = 0;
     uint64_t grow_budget_bytes = 0;
@@ -63,7 +65,10 @@ inline VramPressureDecision evaluate_vram_budget(const VramBudgetConfig& cfg, co
     VramPressureDecision d{};
     const uint64_t base_margin =
         cfg.wddm_active ? std::max(cfg.reserve_bytes, cfg.wddm_floor_bytes) : cfg.reserve_bytes;
+    const uint64_t grow_base = cfg.grow_reserve_bytes > 0 ? cfg.grow_reserve_bytes : cfg.reserve_bytes;
+    const uint64_t grow_margin = cfg.wddm_active ? std::max(grow_base, cfg.wddm_floor_bytes) : grow_base;
     d.effective_margin_bytes = base_margin;
+    d.grow_margin_bytes = grow_margin;
 
     // Unmapped vpool_ handles are already allocated from CUDA free VRAM, so only the shortfall beyond vpool_bytes
     // reduces cuda_free_bytes; however cuMemMap on Windows WDDM commits into DXGI CurrentUsage up to extra_need_bytes.
@@ -89,7 +94,7 @@ inline VramPressureDecision evaluate_vram_budget(const VramBudgetConfig& cfg, co
 
     d.can_cover_need = true;
     const uint64_t slack = vram_saturating_mul(2, snap.kv_step_bytes);
-    const uint64_t keep_with_slack = vram_saturating_add(base_margin, slack);
+    const uint64_t keep_with_slack = vram_saturating_add(grow_margin, slack);
 
     const uint64_t dxgi_headroom =
         snap.dxgi_valid ? vram_saturating_sub(snap.dxgi_budget_bytes,
@@ -155,7 +160,12 @@ inline size_t compute_kv_step_bytes(int64_t grow_rows, size_t align_bytes, const
     size_t total = 0;
     for (const KvStepEntry& e : entries) {
         if (e.bytes == 0 || e.per <= 0) continue;
-        const size_t chunks = (size_t) ((grow_rows + e.per - 1) / e.per);
+        const uint64_t g = static_cast<uint64_t>(grow_rows);
+        const uint64_t p = static_cast<uint64_t>(e.per);
+        const uint64_t chunks_u64 = (g - 1) / p + 1;
+        const size_t chunks = chunks_u64 > std::numeric_limits<size_t>::max()
+                                  ? std::numeric_limits<size_t>::max()
+                                  : static_cast<size_t>(chunks_u64);
         const size_t raw = chunks > std::numeric_limits<size_t>::max() / e.bytes
                                ? std::numeric_limits<size_t>::max()
                                : chunks * e.bytes;

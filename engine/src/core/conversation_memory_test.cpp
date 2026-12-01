@@ -214,6 +214,12 @@ int main() {
     check(auto_conversation_cache_mib(GiB(40), 2560) == 8192, "capped at 8 GiB");
     check(auto_conversation_cache_mib(GiB(1000), 0) == 8192, "a big server: still the cap");
     check(auto_conversation_cache_mib(GiB(40), 1000000) == 0, "a floor above the RAM: off, no underflow");
+    check(auto_conversation_cache_mib(std::numeric_limits<uint64_t>::max(), std::numeric_limits<int64_t>::min()) == 8192,
+          "negative min_free_mib clamps to 0 without signed overflow");
+    check(auto_conversation_cache_mib(std::numeric_limits<uint64_t>::max(), -1000) == 8192,
+          "small negative min_free_mib clamps to 0");
+    check(auto_conversation_cache_mib(std::numeric_limits<uint64_t>::max(), std::numeric_limits<int64_t>::max()) == 0,
+          "INT64_MAX min_free_mib yields 0");
     // Test the real provider without assuming any particular amount of free RAM.
     const auto available = available_host_bytes();
     check(!available || conversation_memory_admit(available, 0, 0), "provider returns bytes or unknown");

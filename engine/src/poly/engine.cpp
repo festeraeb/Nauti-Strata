@@ -1307,19 +1307,22 @@ size_t Engine::projected_step_kv_bytes(const int* seqs, int n, const int32_t* gu
 
 VramBudgetConfig Engine::vram_budget_config() const {
     VramBudgetConfig cfg{};
-    int runtime_reserve_mib = std::max(reserve_mib_, 0);
+    const int full_reserve_mib = std::max(reserve_mib_, 0);
+    int shrink_reserve_mib = full_reserve_mib;
     if (pool_on_ && pool_claimed_ && asked_reserve_mib_ >= 0) {
         // Explicit --vram-reserve-mib with --vram-pool sets the load-time margin outside the pool
         // (CUDA context, cuBLAS workspace, graph captures, desktop). At runtime only enforce the
-        // safety floor so normal graph/cuBLAS allocations inside that margin do not drain vpool_.
+        // safety floor for ShrinkAndFree so normal graph/cuBLAS allocations inside that margin do
+        // not trigger false panic shrink, while GrowCache continues to honor the full explicit reserve.
 #ifdef _WIN32
         constexpr int kPoolRuntimeCapMib = 1024;
 #else
         constexpr int kPoolRuntimeCapMib = 512;
 #endif
-        runtime_reserve_mib = std::min(runtime_reserve_mib, kPoolRuntimeCapMib);
+        shrink_reserve_mib = std::min(shrink_reserve_mib, kPoolRuntimeCapMib);
     }
-    cfg.reserve_bytes = (uint64_t) std::max(runtime_reserve_mib + rec_room_mib_, 0) << 20;
+    cfg.reserve_bytes = (uint64_t) std::max(shrink_reserve_mib + rec_room_mib_, 0) << 20;
+    cfg.grow_reserve_bytes = (uint64_t) std::max(full_reserve_mib + rec_room_mib_, 0) << 20;
     cfg.wddm_floor_bytes = kDefaultWddmVramFloorBytes;
     cfg.arena_hysteresis_bytes = kArenaPiece;
     cfg.poll_interval_ms = kDefaultVramPollIntervalMs;
@@ -3202,7 +3205,7 @@ bool Engine::mind_card_vram() {
                 const size_t room_cap = pool_cap_bytes_ - pool_bytes_total();
                 const size_t add = std::min(room_cap, (size_t) dec.grow_budget_bytes - vpool_bytes());
                 if (add >= pg_) {
-                    vpool_claim_to_budget((size_t) dec.effective_margin_bytes, vpool_bytes() + add, claimed);
+                    vpool_claim_to_budget((size_t) dec.grow_margin_bytes, vpool_bytes() + add, claimed);
                 }
             }
             const size_t have = vpool_bytes(), slack = 2 * cur_kv_step;
@@ -9468,6 +9471,15 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     }
     const int home = bound_;
     const auto use = [&](int s) { hold(s); };
+    struct RestoreBound {
+        Engine& e;
+        int home;
+        ~RestoreBound() {
+            if (e.bound_ != home) {
+                try { e.hold(home); } catch (...) {}
+            }
+        }
+    } restore_bound{*this, home};
     // the rows: each sequence's token, then its guess when it has one
     std::vector<int> rseq;
     std::vector<int32_t> rtok;

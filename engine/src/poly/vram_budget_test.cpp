@@ -175,6 +175,47 @@ void test_kv_step_and_overflow_safety() {
     CHECK(ov.action == VramPressureAction::ShrinkAndFree);
     CHECK(!ov.can_cover_need);
     CHECK(ov.shrink_target_bytes > 0);
+
+    // INT64_MAX rows with per=2 must not overflow signed int64_t addition in ceiling division.
+    const size_t huge_kv = compute_kv_step_bytes(std::numeric_limits<int64_t>::max(), 1, {KvStepEntry{1, 2}});
+    CHECK(huge_kv == (size_t(1) << 62));
+}
+
+void test_separate_grow_reserve_honored_over_shrink_cap() {
+    VramBudgetConfig cfg{};
+    cfg.wddm_active = true;
+    cfg.reserve_bytes = 1024 * MiB;        // ShrinkAndFree floor (e.g. kPoolRuntimeCapMib)
+    cfg.grow_reserve_bytes = 2560 * MiB;   // Explicit --vram-reserve-mib 2560
+    cfg.wddm_floor_bytes = 1024 * MiB;
+    cfg.arena_hysteresis_bytes = 64 * MiB;
+
+    // 1800 MiB free: above 1024 MiB shrink floor, below 2560 MiB grow reserve -> Hold (must NOT steal reserve).
+    VramBudgetSnapshot s1{};
+    s1.dxgi_valid = true;
+    s1.dxgi_budget_bytes = 7500 * MiB;
+    s1.dxgi_usage_bytes = 4600 * MiB;  // 2900 MiB DXGI room
+    s1.cuda_free_bytes = 1800 * MiB;
+    s1.kv_step_bytes = 32 * MiB;
+    const VramPressureDecision d1 = evaluate_vram_budget(cfg, s1);
+    CHECK(d1.effective_margin_bytes == 1024 * MiB);
+    CHECK(d1.grow_margin_bytes == 2560 * MiB);
+    CHECK(d1.action == VramPressureAction::Hold);
+    CHECK(d1.grow_budget_bytes == 0);
+
+    // 900 MiB free: below 1024 MiB shrink floor -> ShrinkAndFree by 124 MiB.
+    VramBudgetSnapshot s2 = s1;
+    s2.cuda_free_bytes = 900 * MiB;
+    const VramPressureDecision d2 = evaluate_vram_budget(cfg, s2);
+    CHECK(d2.action == VramPressureAction::ShrinkAndFree);
+    CHECK(d2.shrink_target_bytes == 124 * MiB);
+
+    // 3000 MiB free and 2900 MiB DXGI room: above 2560 + 64 = 2624 -> GrowCache bounded by min(dxgi, cuda) headroom.
+    VramBudgetSnapshot s3 = s1;
+    s3.cuda_free_bytes = 3000 * MiB;
+    const VramPressureDecision d3 = evaluate_vram_budget(cfg, s3);
+    CHECK(d3.action == VramPressureAction::GrowCache);
+    CHECK(d3.grow_margin_bytes == 2560 * MiB);
+    CHECK(d3.grow_budget_bytes == 276 * MiB);  // 7500 - 4600 - 2624 = 276 MiB
 }
 
 }  // namespace
@@ -185,6 +226,7 @@ int main() {
     test_hysteresis_hold_and_grow();
     test_rate_limiter();
     test_kv_step_and_overflow_safety();
+    test_separate_grow_reserve_honored_over_shrink_cap();
     if (failed) {
         std::fprintf(stderr, "poly_vram_budget_test: %d failed\n", failed);
         return 1;

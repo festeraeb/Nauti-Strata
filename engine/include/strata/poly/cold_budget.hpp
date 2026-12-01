@@ -109,6 +109,48 @@ struct BoundedPinnedPlan {
 
 namespace detail {
 
+// Computes floor(a * b / denom) without 64-bit overflow when a <= denom or b <= denom.
+inline size_t mul_div_sz(size_t a, size_t b, size_t denom) {
+    if (a == 0 || b == 0 || denom == 0) return 0;
+    if (b == denom) return a;
+    if (a == denom) return b;
+#if defined(__SIZEOF_INT128__)
+    const unsigned __int128 num = static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b);
+    const unsigned __int128 q = num / denom;
+    return q > std::numeric_limits<size_t>::max() ? std::numeric_limits<size_t>::max() : static_cast<size_t>(q);
+#else
+    if constexpr (sizeof(size_t) == 8) {
+        const uint64_t a_lo = static_cast<uint32_t>(a);
+        const uint64_t a_hi = static_cast<uint64_t>(a) >> 32;
+        const uint64_t b_lo = static_cast<uint32_t>(b);
+        const uint64_t b_hi = static_cast<uint64_t>(b) >> 32;
+        const uint64_t p0 = a_lo * b_lo;
+        const uint64_t p1 = a_lo * b_hi;
+        const uint64_t p2 = a_hi * b_lo;
+        const uint64_t p3 = a_hi * b_hi;
+        const uint64_t mid = (p0 >> 32) + static_cast<uint32_t>(p1) + static_cast<uint32_t>(p2);
+        const uint64_t lo = (p0 & 0xFFFFFFFFULL) | (mid << 32);
+        const uint64_t hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+        if (hi >= denom) return std::numeric_limits<size_t>::max();
+        uint64_t q = 0;
+        uint64_t rem = hi;
+        for (int bit = 63; bit >= 0; --bit) {
+            const uint64_t carry = (lo >> bit) & 1ULL;
+            const bool ov = (rem >> 63) != 0;
+            rem = (rem << 1) | carry;
+            if (ov || rem >= denom) {
+                rem -= denom;
+                q |= (uint64_t(1) << bit);
+            }
+        }
+        return static_cast<size_t>(q);
+    } else {
+        const uint64_t q = (static_cast<uint64_t>(a) * static_cast<uint64_t>(b)) / denom;
+        return q > std::numeric_limits<size_t>::max() ? std::numeric_limits<size_t>::max() : static_cast<size_t>(q);
+    }
+#endif
+}
+
 inline void plan_pool_classes(size_t budget_bytes, const std::vector<PoolClassSpec>& classes, size_t turn_cap,
                               std::vector<PoolClassPlan>& out, size_t& out_slots, size_t& out_bytes) {
     out.clear();
@@ -129,33 +171,27 @@ inline void plan_pool_classes(size_t budget_bytes, const std::vector<PoolClassSp
 
     const size_t effective_budget = std::min(budget_bytes, total_outside);
     size_t used = 0;
-    for (size_t c = 0; c < classes.size(); ++c) {
+    for (size_t c = 0; c < classes.size() && used < effective_budget; ++c) {
         const size_t sb = classes[c].slot_bytes;
         const size_t oc = classes[c].outside_count;
         if (sb == 0 || oc == 0) continue;
-        const double part = (double) (sb * oc) / (double) total_outside;
-        size_t n = (size_t) ((double) effective_budget * part) / sb;
-        n = std::min(n, oc);
-        if (used + n * sb > effective_budget) {
-            n = (effective_budget - used) / sb;
-        }
+        const size_t class_bytes = saturating_mul_sz(sb, oc);
+        const size_t share_bytes = mul_div_sz(effective_budget, class_bytes, total_outside);
+        size_t n = std::min(oc, share_bytes / sb);
+        n = std::min(n, (effective_budget - used) / sb);
         out[c].slots = n;
-        used += n * sb;
+        used = saturating_add_sz(used, saturating_mul_sz(n, sb));
     }
 
-    // Distribute remaining bytes without exceeding effective_budget or outside_count.
-    bool progress = true;
-    while (progress) {
-        progress = false;
-        for (size_t c = 0; c < classes.size(); ++c) {
-            const size_t sb = classes[c].slot_bytes;
-            if (sb == 0 || out[c].slots >= classes[c].outside_count) continue;
-            if (used + sb <= effective_budget) {
-                ++out[c].slots;
-                used += sb;
-                progress = true;
-            }
-        }
+    // Distribute remaining bytes in O(classes) without exceeding effective_budget or outside_count.
+    for (size_t c = 0; c < classes.size() && used < effective_budget; ++c) {
+        const size_t sb = classes[c].slot_bytes;
+        const size_t oc = classes[c].outside_count;
+        if (sb == 0 || out[c].slots >= oc) continue;
+        const size_t add = std::min(oc - out[c].slots, (effective_budget - used) / sb);
+        if (add == 0) continue;
+        out[c].slots += add;
+        used = saturating_add_sz(used, saturating_mul_sz(add, sb));
     }
 
     for (size_t c = 0; c < classes.size(); ++c) {
@@ -167,8 +203,8 @@ inline void plan_pool_classes(size_t budget_bytes, const std::vector<PoolClassSp
             const size_t unheld = std::min(p.slots, std::max(turn, p.slots / 4));
             p.prot_max = p.slots - unheld;
         }
-        out_slots += p.slots;
-        out_bytes += p.slots * p.slot_bytes;
+        out_slots = saturating_add_sz(out_slots, p.slots);
+        out_bytes = saturating_add_sz(out_bytes, saturating_mul_sz(p.slots, p.slot_bytes));
     }
 }
 
