@@ -250,10 +250,11 @@ template <class F> float time_us(cudaStream_t s, F&& f, int reps = 200) {
     return best * 1e3f / reps;
 }
 
-// the cached experts' gate|up (2304 -> 2304), 8 experts a launch, as Engine::moe() launches them, with and without lanes
+// the cached experts' gate|up & down (2304->2304, 1152->2304), single-token slots and DSpark grouped multi-token ids
 void bench() {
     cudaStream_t st;
     ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "stream");
+    double stage1_total_us = 0.0;
     const struct { int type; const char* name; } kinds[] = {{21, "IQ3_S"}, {18, "IQ3_XXS"}};
     for (const auto& kd : kinds) {
         const int n_in = 2304, n_out = 2304;
@@ -271,10 +272,48 @@ void bench() {
             const float us = time_us(st, [&] { k::native_mmvq_slots(kd.type, sl, 8, n_in, n_out, st); });
             std::printf("bench slots %-8s %d -> %d x8%-7s %8.1f us %7.1f GB/s\n", kd.name, n_in, n_out,
                         lanes ? ", lanes" : "", us, 8.0 * k::native_mmvq_weight_bytes(kd.type, n_in, n_out) / (us * 1e3));
+            if (lanes) stage1_total_us += us;
         }
         for (void* p : w) cudaFree(p);
         cudaFree(xq), cudaFree(y);
     }
+    // NVFP4 single-token (x8) + realistic 4-token DSpark grouped verify (c=32, mixed m=1,2,3,4 groups)
+    for (const int n_in : {2304, 1152}) {
+        const int n_out = 2304, n_exp = 32, count = 32;
+        std::vector<void*> w((size_t) n_exp);
+        for (void*& p : w) p = random_nvfp4(n_in, n_out);
+        void* xq = random_q8_1(n_in, count, st);
+        const size_t xr = k::native_q8_1_bytes(n_in);
+        float* y;
+        ck(cudaMalloc(&y, size_t(count) * n_out * 4), "malloc");
+        void *dtable, *dgrp;
+        ck(cudaMalloc(&dtable, w.size() * sizeof(void*)), "malloc");
+        ck(cudaMemcpy(dtable, w.data(), w.size() * sizeof(void*), cudaMemcpyHostToDevice), "table");
+        ck(cudaMalloc(&dgrp, k::kMmvqIdsGroupBytes), "malloc");
+        // Single-token 8 unique experts
+        std::vector<int32_t> ids8 = {0, 1, 2, 3, 4, 5, 6, 7};
+        int32_t* dids8 = up(ids8);
+        const k::MmvqIds p8{(const void* const*) dtable, dids8, 0, xq, xr, 8, y, size_t(n_out), true};
+        const float us1 = time_us(st, [&] { k::native_mmvq_ids(40, p8, 8, n_in, n_out, st); });
+        std::printf("bench ids   NVFP4    %d -> %d x8        %8.1f us\n", n_in, n_out, us1);
+        stage1_total_us += us1;
+        // 4-token DSpark verify (32 slots -> realistic mix of m=4, m=3, m=2, m=1 groups)
+        std::vector<int32_t> ids32 = {
+            0, 1, 2, 3, 4, 5, 6, 7,
+            0, 1, 2, 8, 9, 10, 11, 12,
+            0, 1, 3, 8, 13, 14, 15, 16,
+            0, 2, 3, 9, 13, 17, 18, 19,
+        };
+        int32_t* dids32 = up(ids32);
+        k::native_mmvq_ids_group(dids32, count, dgrp, st);
+        const k::MmvqIds p32{(const void* const*) dtable, dids32, 0, xq, xr, 8, y, size_t(n_out), true, dgrp, true};
+        const float us4 = time_us(st, [&] { k::native_mmvq_ids(40, p32, count, n_in, n_out, st); });
+        std::printf("bench grp   NVFP4    %d -> %d c=32      %8.1f us\n", n_in, n_out, us4);
+        stage1_total_us += us4;
+        for (void* p : w) cudaFree(p);
+        cudaFree(xq), cudaFree(y), cudaFree(dtable), cudaFree(dgrp), cudaFree(dids8), cudaFree(dids32);
+    }
+    std::printf("RSI_STAGE1_US=%.3f\n", stage1_total_us);
     cudaStreamDestroy(st);
 }
 
