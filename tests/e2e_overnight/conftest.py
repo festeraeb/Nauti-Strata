@@ -44,6 +44,7 @@ class E2EConfig:
     lock_path: Path
     build_dir: Path | None
     force_mac: bool
+    kld_bench_path: Path | None = None
     tokenizer_dir: Path | None = None
     vision_box_json: Path | None = None
     bench_machine_cfg: Path | None = None
@@ -77,6 +78,29 @@ class E2EConfig:
             pytest.fail("--e2e-mode live requires an existing --mmproj-path / STRATA_E2E_MMPROJ_PATH")
         return self.mmproj_path
 
+    def require_live_draft_model(self, allow_dspark: bool = False) -> Path:
+        if not self.draft_model_path or not self.draft_model_path.exists():
+            pytest.fail("--e2e-mode live requires an existing --draft-model-path / STRATA_E2E_DRAFT_MODEL_PATH")
+        if self.draft_model_path.stat().st_size < 1024 * 1024:
+            pytest.fail(
+                f"--draft-model-path {self.draft_model_path} is too small "
+                f"({self.draft_model_path.stat().st_size} bytes < 1 MiB); dummy stubs are forbidden in live mode"
+            )
+        if not allow_dspark and "dspark" in self.draft_model_path.name.lower():
+            pytest.fail(
+                f"obsolete dspark draft model ({self.draft_model_path.name}) rejected; "
+                "use Inkling-2-Mini-DFlash2-mix.safetensors for primary F10 tests"
+            )
+        return self.draft_model_path
+
+    def require_kld_bench(self) -> Path:
+        from e2e_overnight.harnesses import resolve_kld_bench_path
+
+        resolved = resolve_kld_bench_path(self.kld_bench_path)
+        if resolved is None or not resolved.exists():
+            pytest.fail("--e2e-mode live F6/KLD tests require terminal/tools/kld_bench.py (--kld-bench-path / STRATA_E2E_KLD_BENCH_PATH)")
+        return resolved
+
     def require_live_build_dir(self) -> Path:
         if not self.build_dir or not self.build_dir.exists():
             pytest.fail("--e2e-mode live requires an existing --build-dir / STRATA_E2E_BUILD_DIR")
@@ -103,6 +127,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                   help="Path to strata-vision executable for live tests")
     grp.addoption("--logits-dump-bin", default=os.environ.get("STRATA_E2E_LOGITS_DUMP_BIN", ""),
                   help="Path to poly_logits_dump executable for live tests")
+    grp.addoption("--kld-bench-path", default=os.environ.get("STRATA_E2E_KLD_BENCH_PATH", ""),
+                  help="Path to terminal/tools/kld_bench.py for live KLD/STPK tests")
     grp.addoption("--model-path", default=os.environ.get("STRATA_E2E_MODEL_PATH", ""),
                   help="Path to GGUF model for live tests")
     grp.addoption("--mmproj-path", default=os.environ.get("STRATA_E2E_MMPROJ_PATH", ""),
@@ -193,6 +219,7 @@ def e2e_config(request: pytest.FixtureRequest) -> E2EConfig:
         lock_path=resolve_lock_path(target, lock_explicit),
         build_dir=_opt_path(request.config.getoption("--build-dir")),
         force_mac=bool(request.config.getoption("--force-mac")),
+        kld_bench_path=_opt_path(request.config.getoption("--kld-bench-path")),
         tokenizer_dir=_opt_path(request.config.getoption("--tokenizer-dir")),
         vision_box_json=_opt_path(request.config.getoption("--vision-box-json")),
         bench_machine_cfg=_opt_path(request.config.getoption("--bench-machine-cfg")),

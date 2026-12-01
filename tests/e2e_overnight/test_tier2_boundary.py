@@ -16,13 +16,22 @@ import numpy as np
 import pytest
 
 from e2e_overnight.harnesses import (
+    OsShmRegion,
+    STPK_HEADER_BYTES,
+    STPK_HEADER_STRUCT,
+    STPK_MAGIC,
     SparseLogitsTrace,
     SparseLogitRecord,
     compute_bucketed_kld_ppl_top1,
     generate_synthetic_logits_pair,
     make_test_ppm_image,
+    make_vision_shm_name,
+    posix_shm_exists,
+    read_engine_stderr,
     read_sve1,
+    resolve_kld_bench_path,
     run_ctest,
+    score_stpk_files,
 )
 from e2e_overnight.locks import (
     ColleagueWorkloadError,
@@ -52,8 +61,9 @@ pytestmark = pytest.mark.tier(2)
 @pytest.mark.target_platform("win")
 def test_t2_f01_ram_experts_mib_zero_accepted_without_pinning(e2e_server_factory):
     with e2e_server_factory(["--lock-experts", "--ram-experts-mib", "0"]) as srv:
-        if not srv.is_live or "ram_pinned_mib" in srv.engine.info:
-            assert int(srv.engine.info["ram_pinned_mib"]) == 0
+        stderr = read_engine_stderr(srv)
+        assert "bounded pinned RAM:" not in stderr
+        assert "pinned host cold buffers:" not in stderr
         with srv.client() as cli:
             assert cli.get("/v1/status").json()["loaded"] is True
             assert cli.post("/v1/chat/completions", {
@@ -367,11 +377,22 @@ def test_t2_f05_missing_vram_requirement_raises_headroom_error():
 @pytest.mark.feature("F6")
 def test_t2_f06_truncated_sparse_trace_raises_value_error(tmp_workspace):
     ref, _ = generate_synthetic_logits_pair([0, 100], top_k=128)
-    p = SparseLogitsTrace.write_binary(tmp_workspace / "trunc.slg1", ref, top_k=128)
+    p = SparseLogitsTrace.write_binary(tmp_workspace / "trunc.stpk", ref, top_k=128, n_vocab=32768)
     data = p.read_bytes()
     p.write_bytes(data[:-12])
     with pytest.raises(ValueError, match="truncated"):
         SparseLogitsTrace.read_binary(p)
+
+    # Header n_records != actual record count must also be rejected
+    bad_cnt = tmp_workspace / "bad_count.stpk"
+    bad_hdr = STPK_HEADER_STRUCT.pack(STPK_MAGIC, 1, STPK_HEADER_BYTES, 128, 32768, 99, 3, 24 + 8 * 128, 0, b"\x00" * 24)
+    bad_cnt.write_bytes(bad_hdr + data[STPK_HEADER_BYTES:])
+    with pytest.raises(ValueError, match="truncated|does not match"):
+        SparseLogitsTrace.read_binary(bad_cnt)
+    kb_path = resolve_kld_bench_path()
+    if kb_path is not None:
+        with pytest.raises(ValueError):
+            score_stpk_files(kb_path, p, bad_cnt)
 
     # Also verify LOGS (0x53474F4C) truncation detection
     rows = np.zeros((1, 16), dtype=np.float32)
@@ -383,8 +404,8 @@ def test_t2_f06_truncated_sparse_trace_raises_value_error(tmp_workspace):
 
 @pytest.mark.feature("F6")
 def test_t2_f06_bad_magic_header_raises_value_error(tmp_workspace):
-    p = tmp_workspace / "bad.slg1"
-    p.write_bytes(b"NOPE" + b"\x00" * 32)
+    p = tmp_workspace / "bad.stpk"
+    p.write_bytes(b"NOPE" + b"\x00" * 60)
     with pytest.raises(ValueError, match="header"):
         SparseLogitsTrace.read_binary(p)
 
@@ -393,7 +414,7 @@ def test_t2_f06_bad_magic_header_raises_value_error(tmp_workspace):
 def test_t2_f06_zero_topk_rejected(tmp_workspace):
     ref, _ = generate_synthetic_logits_pair([0], top_k=128)
     with pytest.raises(ValueError, match="top_k"):
-        SparseLogitsTrace.write_binary(tmp_workspace / "k0.slg1", ref, top_k=0)
+        SparseLogitsTrace.write_binary(tmp_workspace / "k0.stpk", ref, top_k=0)
 
     # Symmetric write_binary / _record_kl rejection of -inf / NaN in top_k_logps
     bad_logps = ref[0].top_k_logps.copy()
@@ -403,7 +424,7 @@ def test_t2_f06_zero_topk_rejected(tmp_workspace):
         logsumexp=ref[0].logsumexp, top_k_ids=ref[0].top_k_ids, top_k_logps=bad_logps,
     )
     with pytest.raises(ValueError, match="non-finite"):
-        SparseLogitsTrace.write_binary(tmp_workspace / "inf.slg1", [bad_rec], top_k=128)
+        SparseLogitsTrace.write_binary(tmp_workspace / "inf.stpk", [bad_rec], top_k=128)
     with pytest.raises(ValueError, match="non-finite"):
         compute_bucketed_kld_ppl_top1([bad_rec], ref)
 
@@ -440,10 +461,15 @@ def test_t2_f06_empty_trace_raises_value_error():
 # =========================================================================== F7: rsi-autotune Kernel Port
 
 @pytest.mark.feature("F7")
-def test_t2_f07_unknown_quant_and_prebuilt_arch_rejected(e2e_config, tmp_workspace):
+def test_t2_f07_unknown_quant_and_prebuilt_arch_rejected(e2e_config, run_engine_cli, tmp_workspace):
     if e2e_config.is_live:
-        res = run_ctest(e2e_config.require_live_build_dir(), "poly_mmq_k32_test|native_dense_parity|mmq_ids_margin_test")
+        res = run_ctest(
+            e2e_config.require_live_build_dir(),
+            "native_expert_parity_refuses_q6_K|native_dense_parity|mmq_ids_margin_test",
+        )
         assert res.returncode == 0, res.stdout + "\n" + res.stderr
+        bad_cli = run_engine_cli(["--kv", "bogus_quant", "--serve"])
+        assert bad_cli.returncode == 2
         return
     import zipfile
     import setup as setup_mod
@@ -680,12 +706,13 @@ def test_t2_f11_vram_ahead_with_zero_free_vram_floor_guard():
 
 @pytest.mark.feature("F11")
 def test_t2_f11_card_far_single_stream_batch0_still_works(e2e_server_factory):
-    with e2e_server_factory(["--batch", "0", "--card-far", "--vram-ahead"]) as srv:
+    with e2e_server_factory(["--batch", "0", "--card-far", "--vram-ahead", "--ram-experts-mib", "-1"]) as srv:
         assert int(srv.engine.info.get("batch_slots", 0)) == 0
-        if not srv.is_live or "card_far" in srv.engine.info:
-            assert int(srv.engine.info["card_far"]) == 1
-        if not srv.is_live or "vram_ahead" in srv.engine.info:
-            assert int(srv.engine.info["vram_ahead"]) == 1
+        assert srv.engine_env.get("STRATA_POLY_CARD_FAR") == "1"
+        assert srv.engine_env.get("STRATA_POLY_AHEAD") == "1"
+        stderr = read_engine_stderr(srv)
+        if not srv.is_live or "mirror" in stderr:
+            assert "STRATA_POLY_CARD_FAR=1" in stderr or "routed on the card" in stderr
         with srv.client() as cli:
             assert cli.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "batch0 card_far"}],
@@ -886,7 +913,9 @@ def test_t2_f13_invalid_strata_pin_resident_rejected():
 @pytest.mark.feature("F14")
 def test_t2_f14_loopspec_disabled_on_non_loop_model(fake_server_factory):
     with fake_server_factory(["--loopspec", "--non-loop-model"]) as srv:
-        assert int(srv.engine.info["loopspec"]) == 0
+        stderr_txt = read_engine_stderr(srv)
+        assert "LoopCD-Hidden active" not in stderr_txt
+        assert "LoopCD-Hidden disabled" in stderr_txt
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "non loop"}],
@@ -943,8 +972,7 @@ def test_t2_f14_loopspec_kld_gate_rejects_high_divergence():
 @pytest.mark.target_platform("mac")
 def test_t2_f15_single_sync_zero_override_disables_flag(e2e_server_factory):
     with e2e_server_factory([], env_overrides={"STRATA_SINGLE_SYNC": "0"}) as srv:
-        if not srv.is_live or "single_sync" in srv.engine.info:
-            assert int(srv.engine.info["single_sync"]) == 0
+        assert srv.engine_env.get("STRATA_SINGLE_SYNC") == "0"
         with srv.client() as cli:
             assert cli.get("/v1/status").json()["loaded"] is True
             assert cli.post("/v1/chat/completions", {
@@ -1166,16 +1194,38 @@ def test_t2_f17_corrupt_sve1_header_rejected(tmp_workspace):
 @pytest.mark.feature("F17")
 def test_t2_f17_missing_image_file_returns_err(run_vision_cli, tmp_workspace):
     cmd = run_vision_cli(["--mmproj", "m.gguf", "--model", "b.gguf"])
+    colliding = make_vision_shm_name("sv_col")
+    in_name = make_vision_shm_name("sv_in")
+    pre_reg = OsShmRegion.create(colliding, 4096, unlink_on_close=True)
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
-        assert proc.stdout.readline().startswith("READY ")
-        proc.stdin.write(f"ENC {tmp_workspace / 'missing.png'} {tmp_workspace / 'o.sve'}\nQUIT\n")
+        ready = proc.stdout.readline().strip()
+        assert ready.startswith("READY ") and "shm=1" in ready
+
+        # [P0-6] Pre-existing SHM name collision must be rejected by INSHM (ERROR_ALREADY_EXISTS / EEXIST)
+        proc.stdin.write(f"INSHM {colliding} 4096\n")
+        proc.stdin.flush()
+        col_resp = proc.stdout.readline().strip()
+        assert col_resp.startswith("ERR "), f"SHM collision was not rejected: {col_resp!r}"
+
+        # Missing image file returns ERR without crashing
+        proc.stdin.write(f"ENC {tmp_workspace / 'missing.png'} {tmp_workspace / 'o.sve'}\n")
         proc.stdin.flush()
         assert proc.stdout.readline().startswith("ERR ")
+
+        # [P1-5] Verify INSHM creates segment and cleans up on QUIT
+        proc.stdin.write(f"INSHM {in_name} 4096\nQUIT\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline().strip() == "OK 4096"
         assert proc.wait(timeout=30) == 0
+        if os.name != "nt":
+            assert not posix_shm_exists(in_name)
     finally:
+        pre_reg.close()
         if proc.poll() is None:
             proc.kill()
+        if os.name != "nt":
+            OsShmRegion(in_name, 4096).unlink()
 
 
 # =========================================================================== F18: Python Server (server.py) Transport, IPC & Detokenizer

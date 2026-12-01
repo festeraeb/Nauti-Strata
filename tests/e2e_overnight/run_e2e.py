@@ -79,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--engine-bin", default="", help="Path to strata-poly executable")
     p.add_argument("--vision-bin", default="", help="Path to strata-vision executable")
     p.add_argument("--logits-dump-bin", default="", help="Path to poly_logits_dump executable")
+    p.add_argument("--kld-bench-path", default="", help="Path to kld_bench.py")
     p.add_argument("--model-path", default="", help="Path to GGUF model")
     p.add_argument("--mmproj-path", default="", help="Path to mmproj GGUF")
     p.add_argument("--draft-model-path", default="", help="Path to draft model")
@@ -107,6 +108,8 @@ def _build_pytest_args(args: argparse.Namespace, passthrough: list[str], mode: s
         pytest_args += ["--vision-bin", args.vision_bin]
     if args.logits_dump_bin:
         pytest_args += ["--logits-dump-bin", args.logits_dump_bin]
+    if args.kld_bench_path:
+        pytest_args += ["--kld-bench-path", args.kld_bench_path]
     if args.model_path:
         pytest_args += ["--model-path", args.model_path]
     if args.mmproj_path:

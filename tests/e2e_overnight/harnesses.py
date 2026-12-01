@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import gc
+import hashlib
 import http.client
+import importlib.util
 import json
 import math
 import os
+import re
+import secrets
 import shutil
 import socket
 import struct
@@ -16,7 +22,6 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass, field
-from multiprocessing import shared_memory
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -25,6 +30,7 @@ import numpy as np
 import psutil
 
 from e2e_overnight import DEFAULT_TOP_K, KLD_BUCKETS, REPO_ROOT, TERMINAL_DIR, TOOLS_DIR
+from e2e_overnight.locks import HeadroomError
 
 
 def ensure_terminal_paths() -> None:
@@ -44,7 +50,11 @@ from serve.server import ByteTokenizer, Service, StrataEngine, serve  # noqa: E4
 
 CHAT_TEMPLATE_PATH = TERMINAL_DIR / "serve" / "chat_template.jinja"
 SVE1_MAGIC = 0x31455653  # 'SVE1' little-endian
-SLG1_MAGIC = b"SLG1"
+STPK_MAGIC = b"STPK"
+STPK_VERSION = 1
+STPK_HEADER_BYTES = 64
+STPK_HEADER_STRUCT = struct.Struct("<4sIIIIIIIQ24s")
+STPK_REC_PREFIX = struct.Struct("<Iiifff")
 LOGS_MAGIC = logits_dump.MAGIC  # 0x53474F4C ('LOGS')
 LOGS_HEADER_STRUCT = logits_dump.HEADER  # <iiiiq (24 bytes)
 
@@ -332,7 +342,455 @@ def make_test_ppm_image(path: str | Path, width: int = 16, height: int = 16) -> 
     return p
 
 
-# --------------------------------------------------------------------------- Sparse Logits & KLD/PPL Evaluator (F6)
+def make_dummy_safetensors(path: str | Path, payload_bytes: int = 2048) -> Path:
+    """Write a non-trivial offline safetensors stub (>= 1 KiB) for fake-engine tests."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    header = json.dumps({"__metadata__": {"format": "pt"}, "dummy": {"dtype": "F16", "shape": [1], "data_offsets": [0, 2]}}).encode("utf-8")
+    pad = (8 - (len(header) % 8)) % 8
+    header = header + b" " * pad
+    body = b"\x00" * max(2, int(payload_bytes))
+    p.write_bytes(struct.pack("<Q", len(header)) + header + body)
+    return p
+
+
+def make_vision_shm_name(prefix: str = "sv") -> str:
+    """Generate an M6-B compliant unpredictable SHM name (`Local\\...` on Windows, `/...` <= 30 chars on POSIX)."""
+    pid_x = f"{os.getpid():x}"
+    rand_x = secrets.token_hex(6)
+    if os.name == "nt":
+        return f"Local\\{prefix}_{pid_x}_{rand_x}"[:64]
+    return f"/{prefix}_{pid_x[-4:]}_{rand_x}"[:30]
+
+
+class OsShmRegion:
+    """Cross-platform OS shared memory helper matching M6-B `vision_shm.hpp` (`Local\\...` / `/...`)."""
+
+    def __init__(self, name: str, size: int, *, handle=None, ptr: int | None = None, mm=None, unlink_on_close: bool = False) -> None:
+        self.name = name
+        self.size = size
+        self._handle = handle
+        self._ptr = ptr
+        self._mm = mm
+        self._unlink_on_close = unlink_on_close
+        self._closed = False
+
+    @classmethod
+    def create(cls, name: str, nbytes: int, unlink_on_close: bool = False) -> OsShmRegion:
+        if nbytes <= 0:
+            raise ValueError("nbytes must be positive")
+        if os.name == "nt":
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileMappingW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR]
+            k32.CreateFileMappingW.restype = wintypes.HANDLE
+            k32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+            k32.MapViewOfFile.restype = ctypes.c_void_p
+            k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+            k32.UnmapViewOfFile.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            hi = (nbytes >> 32) & 0xFFFFFFFF
+            lo = nbytes & 0xFFFFFFFF
+            h = k32.CreateFileMappingW(wintypes.HANDLE(-1), None, 0x04, hi, lo, name)
+            err = ctypes.get_last_error()
+            if not h:
+                raise OSError(err, f"CreateFileMappingW({name}) failed ({err})")
+            if err == 183:  # ERROR_ALREADY_EXISTS
+                k32.CloseHandle(h)
+                raise FileExistsError(f"shared memory segment already exists: {name}")
+            ptr = k32.MapViewOfFile(h, 0x0002 | 0x0004, 0, 0, nbytes)
+            if not ptr:
+                err2 = ctypes.get_last_error()
+                k32.CloseHandle(h)
+                raise OSError(err2, f"MapViewOfFile({name}) failed ({err2})")
+            return cls(name, nbytes, handle=h, ptr=ptr, unlink_on_close=unlink_on_close)
+
+        import mmap
+        import _posixshmem
+
+        fd = _posixshmem.shm_open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        try:
+            os.ftruncate(fd, nbytes)
+            mm = mmap.mmap(fd, nbytes, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        except BaseException:
+            os.close(fd)
+            try:
+                _posixshmem.shm_unlink(name)
+            except OSError:
+                pass
+            raise
+        os.close(fd)
+        return cls(name, nbytes, mm=mm, unlink_on_close=unlink_on_close)
+
+    @classmethod
+    def open_readonly(cls, name: str, nbytes: int) -> OsShmRegion:
+        if nbytes <= 0:
+            raise ValueError("nbytes must be positive")
+        if os.name == "nt":
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+            k32.OpenFileMappingW.restype = wintypes.HANDLE
+            k32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+            k32.MapViewOfFile.restype = ctypes.c_void_p
+            h = k32.OpenFileMappingW(0x0004, False, name)
+            if not h:
+                err = ctypes.get_last_error()
+                raise FileNotFoundError(f"OpenFileMappingW({name}) failed ({err})")
+            ptr = k32.MapViewOfFile(h, 0x0004, 0, 0, nbytes)
+            if not ptr:
+                err = ctypes.get_last_error()
+                k32.CloseHandle.argtypes = [wintypes.HANDLE]
+                k32.CloseHandle(h)
+                raise OSError(err, f"MapViewOfFile({name}) failed ({err})")
+            return cls(name, nbytes, handle=h, ptr=ptr, unlink_on_close=False)
+
+        import mmap
+        import _posixshmem
+
+        fd = _posixshmem.shm_open(name, os.O_RDONLY, 0)
+        try:
+            st_sz = os.fstat(fd).st_size
+            if st_sz < nbytes:
+                raise ValueError(f"shared memory {name} smaller than expected ({st_sz} < {nbytes})")
+            mm = mmap.mmap(fd, nbytes, mmap.MAP_SHARED, mmap.PROT_READ)
+        finally:
+            os.close(fd)
+        return cls(name, nbytes, mm=mm, unlink_on_close=False)
+
+    @classmethod
+    def open_readwrite(cls, name: str, nbytes: int) -> OsShmRegion:
+        if nbytes <= 0:
+            raise ValueError("nbytes must be positive")
+        if os.name == "nt":
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+            k32.OpenFileMappingW.restype = wintypes.HANDLE
+            k32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+            k32.MapViewOfFile.restype = ctypes.c_void_p
+            h = k32.OpenFileMappingW(0x0002, False, name)
+            if not h:
+                err = ctypes.get_last_error()
+                raise FileNotFoundError(f"OpenFileMappingW({name}) failed ({err})")
+            ptr = k32.MapViewOfFile(h, 0x0002, 0, 0, nbytes)
+            if not ptr:
+                err = ctypes.get_last_error()
+                k32.CloseHandle.argtypes = [wintypes.HANDLE]
+                k32.CloseHandle(h)
+                raise OSError(err, f"MapViewOfFile({name}) failed ({err})")
+            return cls(name, nbytes, handle=h, ptr=ptr, unlink_on_close=False)
+
+        import mmap
+        import _posixshmem
+
+        fd = _posixshmem.shm_open(name, os.O_RDWR, 0)
+        try:
+            st_sz = os.fstat(fd).st_size
+            if st_sz < nbytes:
+                raise ValueError(f"shared memory {name} smaller than expected ({st_sz} < {nbytes})")
+            mm = mmap.mmap(fd, nbytes, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        finally:
+            os.close(fd)
+        return cls(name, nbytes, mm=mm, unlink_on_close=False)
+
+    def write(self, data: bytes) -> None:
+        if self._closed:
+            raise RuntimeError("OsShmRegion is closed")
+        if len(data) > self.size:
+            raise ValueError(f"payload ({len(data)}) exceeds SHM size ({self.size})")
+        if os.name == "nt":
+            if data:
+                ctypes.memmove(self._ptr, data, len(data))
+        else:
+            self._mm[: len(data)] = data
+
+    def read(self, nbytes: int | None = None) -> bytes:
+        if self._closed:
+            raise RuntimeError("OsShmRegion is closed")
+        n = self.size if nbytes is None else min(int(nbytes), self.size)
+        if os.name == "nt":
+            return ctypes.string_at(self._ptr, n)
+        return bytes(self._mm[:n])
+
+    def unlink(self) -> None:
+        if os.name != "nt":
+            import _posixshmem
+
+            try:
+                _posixshmem.shm_unlink(self.name)
+            except FileNotFoundError:
+                pass
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if os.name == "nt":
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            if self._ptr is not None:
+                k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+                k32.UnmapViewOfFile(self._ptr)
+                self._ptr = None
+            if self._handle is not None:
+                k32.CloseHandle.argtypes = [wintypes.HANDLE]
+                k32.CloseHandle(self._handle)
+                self._handle = None
+        else:
+            if self._mm is not None:
+                self._mm.close()
+                self._mm = None
+            if self._unlink_on_close:
+                self.unlink()
+
+    def __enter__(self) -> OsShmRegion:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+
+def posix_shm_exists(name: str) -> bool:
+    if os.name == "nt":
+        return False
+    import _posixshmem
+
+    try:
+        fd = _posixshmem.shm_open(name, os.O_RDONLY, 0)
+        os.close(fd)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+# --------------------------------------------------------------------------- Sparse Logits, STPK v1 & kld_bench.py (F6)
+
+
+_KLD_BENCH_MOD_CACHE: dict[Path, Any] = {}
+
+
+def resolve_kld_bench_path(explicit: Path | None = None) -> Path | None:
+    """Resolve `terminal/tools/kld_bench.py` via CLI/env -> repo tools -> sibling m2-p1-kld worktree."""
+    candidates: list[Path] = []
+    if explicit is not None:
+        candidates.append(Path(explicit))
+    env_p = os.environ.get("STRATA_E2E_KLD_BENCH_PATH", "").strip()
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.append(TOOLS_DIR / "kld_bench.py")
+    candidates.append(REPO_ROOT.parent / "m2-p1-kld" / "terminal" / "tools" / "kld_bench.py")
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def load_kld_bench(explicit: Path | None = None) -> Any:
+    """Dynamically load `kld_bench.py` without mutating sys.modules collisions."""
+    p = resolve_kld_bench_path(explicit)
+    if p is None:
+        raise FileNotFoundError("kld_bench.py not found via --kld-bench-path, TOOLS_DIR, or sibling m2-p1-kld")
+    cached = _KLD_BENCH_MOD_CACHE.get(p)
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location("strata_kld_bench_mod", str(p))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load kld_bench module from {p}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    _KLD_BENCH_MOD_CACHE[p] = mod
+    return mod
+
+
+def run_kld_bench(
+    kld_bench_path: str | Path,
+    subcmd: str,
+    args: list[str] | tuple[str, ...] = (),
+    timeout: float = 600.0,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(kld_bench_path), subcmd, *list(args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def run_kld_dense_check(
+    kld_bench_path: str | Path,
+    ref_stpk: str | Path,
+    cand_stpk: str | Path,
+    ref_raw: str | Path,
+    cand_raw: str | Path,
+    n_vocab: int | None = None,
+    timeout: float = 180.0,
+) -> dict[str, Any]:
+    """Run `kld_bench.py dense-check` and parse `dense_mean_kld`, `sparse_mean_kld`, `top1_parity`."""
+    args = [
+        "--ref-stpk", str(ref_stpk),
+        "--cand-stpk", str(cand_stpk),
+        "--ref-raw", str(ref_raw),
+        "--cand-raw", str(cand_raw),
+    ]
+    if n_vocab is not None and n_vocab > 0:
+        args.extend(["--vocab", str(int(n_vocab))])
+    res = run_kld_bench(kld_bench_path, "dense-check", args, timeout=timeout)
+    if res.returncode != 0:
+        raise RuntimeError(f"kld_bench dense-check failed (rc={res.returncode}): {res.stdout}\n{res.stderr}")
+    out_text = res.stdout.strip()
+    m_d = re.search(r"dense_mean_kld=([^\s,]+)", out_text)
+    m_s = re.search(r"sparse_mean_kld=([^\s,]+)", out_text)
+    m_diff = re.search(r"max_abs_diff=([^\s,]+)", out_text)
+    m_t1 = re.search(r"top1_parity=(\d+)/(\d+)", out_text)
+    if not (m_d and m_s and m_t1):
+        raise RuntimeError(f"unexpected dense-check output: {out_text!r}")
+    matched = int(m_t1.group(1))
+    total = max(1, int(m_t1.group(2)))
+    return {
+        "dense_mean_kld": float(m_d.group(1)),
+        "sparse_mean_kld": float(m_s.group(1)),
+        "max_abs_diff": float(m_diff.group(1)) if m_diff else None,
+        "top1_parity": matched / total,
+        "top1_matched": matched,
+        "top1_total": total,
+        "raw_stdout": out_text,
+    }
+
+
+def score_stpk_files(
+    kld_bench_path: str | Path,
+    ref_stpk: str | Path,
+    cand_stpk: str | Path,
+) -> dict[str, Any]:
+    """Score two `STPK` v1 traces via `kld_bench.score_pair` and normalize `overall` + `buckets`."""
+    kb = load_kld_bench(Path(kld_bench_path))
+    raw = kb.score_pair(ref_stpk, cand_stpk)
+    buckets = dict(raw["buckets"])
+    overall = buckets.get("overall", {})
+    return {
+        **raw,
+        "overall": overall,
+        "buckets": buckets,
+    }
+
+
+def assert_kld_gate(
+    report: dict[str, Any],
+    *,
+    max_mean_kld: float,
+    max_abs_dppl_pct: float,
+    min_top1_pct: float,
+    required_buckets: tuple[str, ...] = ("overall",),
+) -> None:
+    """Enforce hard numeric gates on Mean KLD, exact dPPL (%), and Top-1 agreement (%) across buckets."""
+    buckets = report.get("buckets") or {}
+    if "overall" not in buckets and "overall" in report:
+        buckets = {**buckets, "overall": report["overall"]}
+
+    for bname in required_buckets:
+        b = buckets.get(bname)
+        assert b is not None and b.get("count", 0) > 0, f"missing or empty required KLD bucket {bname!r}: {report}"
+
+    for bname, b in buckets.items():
+        if not b or b.get("count", 0) == 0:
+            continue
+        mean_kld = b.get("mean_kld")
+        assert mean_kld is not None and math.isfinite(mean_kld), f"invalid mean_kld in bucket {bname!r}: {b}"
+        assert mean_kld <= max_mean_kld, (
+            f"KLD gate failed in {bname}: mean_kld={mean_kld:.6e} > {max_mean_kld:.6e}"
+        )
+
+        rel_ppl_pct = b.get("rel_ppl_pct")
+        assert rel_ppl_pct is not None and math.isfinite(rel_ppl_pct), f"missing exact rel_ppl_pct (dPPL) in {bname!r}: {b}"
+        assert abs(rel_ppl_pct) <= max_abs_dppl_pct, (
+            f"dPPL gate failed in {bname}: rel_ppl_pct={rel_ppl_pct:+.4f}% exceeds +/-{max_abs_dppl_pct:.4f}%"
+        )
+
+        top1_pct = b.get("top1_agree_pct")
+        if top1_pct is None and b.get("top1_agree") is not None:
+            top1_pct = 100.0 * float(b["top1_agree"])
+        assert top1_pct is not None and math.isfinite(top1_pct), f"missing top1_agree_pct in {bname!r}: {b}"
+        assert top1_pct >= min_top1_pct, (
+            f"Top-1 gate failed in {bname}: top1_agree_pct={top1_pct:.2f}% < {min_top1_pct:.2f}%"
+        )
+
+
+def build_live_kld_corpus(
+    kld_bench_path: str | Path,
+    model_path: str | Path,
+    out_dir: str | Path,
+    n_tokens: int = 32769,
+) -> tuple[Path, list[int]]:
+    """Build a deterministic repo code+doc `.ids` corpus tokenized via GGUF tokenizer (`kld_bench.build_corpus_text`)."""
+    kb = load_kld_bench(Path(kld_bench_path))
+    from gguf_reader import GGUFFile
+    from strata_tokenizer import Tokenizer
+
+    mpath = Path(model_path).resolve()
+    md = GGUFFile(mpath).metadata
+    tok = Tokenizer.from_gguf(mpath)
+
+    corpus_repo = REPO_ROOT if (REPO_ROOT / "engine" / "src" / "poly" / "engine.cpp").is_file() else Path(kld_bench_path).resolve().parents[2]
+    base_text, _ = kb.build_corpus_text(corpus_repo)
+
+    ids: list[int] = []
+    add_bos = bool(md.get("tokenizer.ggml.add_bos_token", False))
+    bos_id = md.get("tokenizer.ggml.bos_token_id")
+    if add_bos and bos_id is not None:
+        ids.append(int(bos_id))
+
+    part = 0
+    while len(ids) < n_tokens:
+        seg = base_text if part == 0 else f"\n# === PART: {part} ===\n{base_text}"
+        ids.extend(tok.encode(seg, parse_special=False))
+        part += 1
+
+    ids = [int(t) for t in ids[:n_tokens]]
+    out_p = Path(out_dir)
+    out_p.mkdir(parents=True, exist_ok=True)
+    ids_path = out_p / f"corpus_{n_tokens}.ids"
+    ids_path.write_text(",".join(str(x) for x in ids) + "\n", encoding="utf-8")
+    return ids_path, ids
+
+
+def verify_stpk_header(path: str | Path, min_records: int = 1, min_vocab: int = 1) -> dict[str, Any]:
+    """Read and validate an `STPK` v1 64-byte binary header without loading all records into RAM."""
+    p = Path(path)
+    if not p.is_file() or p.stat().st_size < STPK_HEADER_BYTES:
+        raise ValueError(f"{p}: missing or truncated STPK header")
+    with open(p, "rb") as fh:
+        raw = fh.read(STPK_HEADER_BYTES)
+    magic, version, hbytes, top_k, n_vocab, n_records, flags, rec_bytes, start_pos, _ = STPK_HEADER_STRUCT.unpack(raw)
+    if magic != STPK_MAGIC:
+        raise ValueError(f"{p}: invalid STPK magic {magic!r}")
+    if version != STPK_VERSION or hbytes < STPK_HEADER_BYTES or top_k <= 0 or n_vocab < min_vocab:
+        raise ValueError(f"{p}: invalid STPK header fields version={version} top_k={top_k} n_vocab={n_vocab} (min_vocab={min_vocab})")
+    if rec_bytes != 24 + 8 * top_k:
+        raise ValueError(f"{p}: invalid STPK record_bytes={rec_bytes} (expected {24 + 8 * top_k})")
+    if n_records < min_records:
+        raise ValueError(f"{p}: STPK n_records={n_records} < required {min_records}")
+    expected_sz = hbytes + n_records * rec_bytes
+    actual_sz = p.stat().st_size
+    if actual_sz != expected_sz:
+        raise ValueError(f"{p}: STPK file size {actual_sz} != expected {expected_sz}")
+    return {
+        "version": version,
+        "header_bytes": hbytes,
+        "top_k": top_k,
+        "n_vocab": n_vocab,
+        "n_records": n_records,
+        "flags": flags,
+        "record_bytes": rec_bytes,
+        "eval_start_pos": start_pos,
+    }
 
 
 @dataclass
@@ -343,12 +801,19 @@ class SparseLogitRecord:
     logsumexp: float
     top_k_ids: np.ndarray
     top_k_logps: np.ndarray
+    target_token_id: int = -1
+    tail_mass: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.target_token_id < 0 and self.token_id >= 0:
+            self.target_token_id = int(self.token_id)
 
 
 class SparseLogitsTrace:
-    """Versioned compact binary sparse Top-K (`K=128`) trace & `LOGS` reader/writer matching `PROJECT.md` F6 contract."""
+    """STPK v1 (64B header + 24+8K record) & `LOGS` (0x53474F4C) sparse Top-K (`K=128`) reader/writer."""
 
-    VERSION = 1
+    VERSION = STPK_VERSION
+    DEFAULT_N_VOCAB = 32768
 
     @classmethod
     def _validate_record(cls, rec: SparseLogitRecord, top_k: int | None = None) -> None:
@@ -364,48 +829,96 @@ class SparseLogitsTrace:
             raise ValueError("non-finite top_k_logps")
 
     @classmethod
-    def write_binary(cls, path: str | Path, records: list[SparseLogitRecord], top_k: int = DEFAULT_TOP_K) -> Path:
+    def write_binary(
+        cls,
+        path: str | Path,
+        records: list[SparseLogitRecord],
+        top_k: int = DEFAULT_TOP_K,
+        n_vocab: int = DEFAULT_N_VOCAB,
+        eval_start_pos: int = 0,
+    ) -> Path:
         if top_k <= 0:
             raise ValueError("top_k must be >= 1")
+        if n_vocab <= 0:
+            raise ValueError("n_vocab must be >= 1")
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
+        rec_bytes = 24 + 8 * int(top_k)
         with open(p, "wb") as fh:
-            # Header: SLG1 (4B) + version (u32) + top_k (u32) + count (u32)
-            fh.write(SLG1_MAGIC)
-            fh.write(struct.pack("<III", cls.VERSION, int(top_k), len(records)))
+            fh.write(
+                STPK_HEADER_STRUCT.pack(
+                    STPK_MAGIC,
+                    STPK_VERSION,
+                    STPK_HEADER_BYTES,
+                    int(top_k),
+                    int(n_vocab),
+                    len(records),
+                    3,
+                    rec_bytes,
+                    int(eval_start_pos),
+                    b"\x00" * 24,
+                )
+            )
             for rec in records:
                 cls._validate_record(rec, top_k=top_k)
-                fh.write(struct.pack("<IIff", int(rec.pos), int(rec.token_id), float(rec.target_logp), float(rec.logsumexp)))
-                fh.write(np.asarray(rec.top_k_ids, dtype=np.int32).tobytes())
-                fh.write(np.asarray(rec.top_k_logps, dtype=np.float32).tobytes())
+                t_id = int(rec.target_token_id if rec.target_token_id >= 0 else rec.token_id)
+                lps = np.asarray(rec.top_k_logps, dtype=np.float32)
+                tail = float(rec.tail_mass) if rec.tail_mass > 0.0 else max(0.0, 1.0 - float(np.exp(lps.astype(np.float64)).sum()))
+                fh.write(
+                    STPK_REC_PREFIX.pack(
+                        int(rec.pos),
+                        int(rec.token_id),
+                        t_id,
+                        float(rec.target_logp),
+                        float(rec.logsumexp),
+                        float(tail),
+                    )
+                )
+                fh.write(np.asarray(rec.top_k_ids, dtype="<i4").tobytes())
+                fh.write(lps.astype("<f4").tobytes())
         return p
 
     @classmethod
     def read_binary(cls, path: str | Path) -> list[SparseLogitRecord]:
-        data = Path(path).read_bytes()
-        if len(data) < 16 or data[:4] != SLG1_MAGIC:
-            raise ValueError("invalid sparse logits header (expected SLG1)")
-        version, top_k, count = struct.unpack("<III", data[4:16])
-        if version != cls.VERSION or top_k <= 0:
-            raise ValueError(f"unsupported sparse logits version={version} top_k={top_k}")
-        rec_bytes = 16 + top_k * 8
-        expected = 16 + count * rec_bytes
-        if len(data) != expected:
-            raise ValueError(f"truncated/corrupt sparse logits file: {len(data)} != {expected}")
+        p = Path(path)
+        data = p.read_bytes()
+        if len(data) < STPK_HEADER_BYTES or data[:4] != STPK_MAGIC:
+            raise ValueError("invalid STPK sparse logits header (expected STPK)")
+        magic, version, hbytes, top_k, n_vocab, n_records, _flags, rec_bytes, _start_pos, _ = STPK_HEADER_STRUCT.unpack(
+            data[:STPK_HEADER_BYTES]
+        )
+        if magic != STPK_MAGIC or version != STPK_VERSION or hbytes < STPK_HEADER_BYTES or top_k <= 0 or n_vocab <= 0:
+            raise ValueError(f"unsupported STPK header: version={version} hbytes={hbytes} top_k={top_k} n_vocab={n_vocab}")
+        expected_rec = 24 + 8 * top_k
+        if rec_bytes != expected_rec:
+            raise ValueError(f"STPK record_bytes mismatch: {rec_bytes} != {expected_rec}")
+        expected_total = hbytes + n_records * rec_bytes
+        if len(data) != expected_total:
+            raise ValueError(f"truncated/corrupt STPK file: {len(data)} != {expected_total}")
         out: list[SparseLogitRecord] = []
-        off = 16
-        for _ in range(count):
-            pos, tok_id, t_logp, lse = struct.unpack("<IIff", data[off : off + 16])
+        off = hbytes
+        for _ in range(n_records):
+            pos, tok_id, tgt_id, t_logp, lse, tail = STPK_REC_PREFIX.unpack_from(data, off)
             if not (math.isfinite(t_logp) and math.isfinite(lse)):
                 raise ValueError(f"non-finite logit metadata at pos={pos}")
-            ids_off = off + 16
+            ids_off = off + 24
             logps_off = ids_off + top_k * 4
-            ids = np.frombuffer(data[ids_off:logps_off], dtype=np.int32).copy()
-            logps = np.frombuffer(data[logps_off : off + rec_bytes], dtype=np.float32).copy()
+            ids = np.frombuffer(data[ids_off:logps_off], dtype="<i4").copy()
+            logps = np.frombuffer(data[logps_off : off + rec_bytes], dtype="<f4").copy()
             if not np.all(np.isfinite(logps)):
                 raise ValueError(f"non-finite top_k_logps at pos={pos}")
-            out.append(SparseLogitRecord(pos=pos, token_id=tok_id, target_logp=t_logp, logsumexp=lse,
-                                         top_k_ids=ids, top_k_logps=logps))
+            out.append(
+                SparseLogitRecord(
+                    pos=pos,
+                    token_id=tok_id,
+                    target_logp=float(t_logp),
+                    logsumexp=float(lse),
+                    top_k_ids=ids,
+                    top_k_logps=logps,
+                    target_token_id=tgt_id,
+                    tail_mass=float(tail),
+                )
+            )
             off += rec_bytes
         return out
 
@@ -416,11 +929,14 @@ class SparseLogitsTrace:
         with open(p, "w", encoding="utf-8") as fh:
             for rec in records:
                 cls._validate_record(rec)
+                t_id = int(rec.target_token_id if rec.target_token_id >= 0 else rec.token_id)
                 fh.write(json.dumps({
                     "pos": rec.pos,
                     "token_id": rec.token_id,
+                    "target_token_id": t_id,
                     "target_logp": rec.target_logp,
                     "logsumexp": rec.logsumexp,
+                    "tail_mass": rec.tail_mass,
                     "top_k_ids": np.asarray(rec.top_k_ids, dtype=np.int32).tolist(),
                     "top_k_logps": np.asarray(rec.top_k_logps, dtype=np.float32).tolist(),
                 }) + "\n")
@@ -434,13 +950,17 @@ class SparseLogitsTrace:
             if not s:
                 continue
             obj = json.loads(s)
+            ids_raw = obj.get("top_k_ids", obj.get("topk_ids"))
+            logps_raw = obj.get("top_k_logps", obj.get("topk_logps"))
             rec = SparseLogitRecord(
                 pos=int(obj["pos"]),
                 token_id=int(obj["token_id"]),
                 target_logp=float(obj["target_logp"]),
                 logsumexp=float(obj["logsumexp"]),
-                top_k_ids=np.asarray(obj["top_k_ids"], dtype=np.int32),
-                top_k_logps=np.asarray(obj["top_k_logps"], dtype=np.float32),
+                top_k_ids=np.asarray(ids_raw, dtype=np.int32),
+                top_k_logps=np.asarray(logps_raw, dtype=np.float32),
+                target_token_id=int(obj.get("target_token_id", obj["token_id"])),
+                tail_mass=float(obj.get("tail_mass", 0.0)),
             )
             cls._validate_record(rec)
             out.append(rec)
@@ -471,13 +991,17 @@ class SparseLogitsTrace:
         tid = int(order[0]) if token_id is None else int(token_id)
         if tid < 0 or tid >= arr.size:
             raise ValueError(f"token_id {tid} out of range [0, {arr.size})")
+        top_lps = logps[order].astype(np.float32)
+        tail = max(0.0, 1.0 - float(np.exp(top_lps.astype(np.float64)).sum()))
         return SparseLogitRecord(
             pos=int(pos),
             token_id=tid,
             target_logp=float(logps[tid]),
             logsumexp=lse,
             top_k_ids=order.astype(np.int32),
-            top_k_logps=logps[order].astype(np.float32),
+            top_k_logps=top_lps,
+            target_token_id=tid,
+            tail_mass=tail,
         )
 
     @classmethod
@@ -558,7 +1082,7 @@ class SparseLogitsTrace:
     ) -> list[SparseLogitRecord]:
         p = Path(path)
         head = p.read_bytes()[:4]
-        if head == SLG1_MAGIC:
+        if head == STPK_MAGIC:
             return cls.read_binary(p)
         if head == struct.pack("<i", LOGS_MAGIC):
             return cls.read_logs(p, top_k=top_k, target_ids=target_ids)
@@ -667,13 +1191,13 @@ def compute_bucketed_kld_ppl_top1(
     cand_records: list[SparseLogitRecord],
     buckets: tuple[tuple[int, int | None, str], ...] = KLD_BUCKETS,
 ) -> dict[str, Any]:
-    """Evaluate Mean KLD, PPL, and Top-1 agreement overall and across length buckets (`0-4K / 4-16K / 16-32K / 32K+`)."""
+    """Evaluate Mean KLD, exact ref/cand PPL & dPPL (%), and Top-1 agreement across length buckets."""
     if not ref_records or len(ref_records) != len(cand_records):
         raise ValueError(
             f"record count mismatch or empty trace: ref={len(ref_records)}, cand={len(cand_records)}"
         )
-    by_bucket: dict[str, list[tuple[float, float, int]]] = {name: [] for _, _, name in buckets}
-    overall: list[tuple[float, float, int]] = []
+    by_bucket: dict[str, list[tuple[int, float, float, float, int]]] = {name: [] for _, _, name in buckets}
+    overall: list[tuple[int, float, float, float, int]] = []
     for r, c in zip(ref_records, cand_records):
         if r.pos < 0:
             raise ValueError(f"negative position: {r.pos}")
@@ -681,7 +1205,7 @@ def compute_bucketed_kld_ppl_top1(
             raise ValueError(f"misaligned position: ref.pos={r.pos} != cand.pos={c.pos}")
         kl = _record_kl(r, c)
         top1_match = 1 if _record_top1_id(r) == _record_top1_id(c) else 0
-        entry = (kl, float(c.target_logp), top1_match)
+        entry = (r.pos, kl, float(r.target_logp), float(c.target_logp), top1_match)
         overall.append(entry)
         matched = False
         for lo, hi, name in buckets:
@@ -692,23 +1216,47 @@ def compute_bucketed_kld_ppl_top1(
         if not matched:
             raise ValueError(f"position {r.pos} did not match any KLD bucket")
 
-    def summarize(items: list[tuple[float, float, int]]) -> dict[str, Any]:
+    def summarize(items: list[tuple[int, float, float, float, int]]) -> dict[str, Any]:
         if not items:
-            return {"count": 0, "mean_kld": None, "ppl": None, "top1_agree": None}
-        kls = [x[0] for x in items]
-        lps = [x[1] for x in items]
-        t1s = [x[2] for x in items]
-        mean_lp = sum(lps) / len(lps)
+            return {
+                "count": 0,
+                "mean_kld": None,
+                "max_kld": None,
+                "max_kld_pos": None,
+                "ref_ppl": None,
+                "ppl": None,
+                "delta_ppl": None,
+                "rel_ppl_pct": None,
+                "top1_agree": None,
+                "top1_agree_pct": None,
+            }
+        best = max(items, key=lambda x: x[1])
+        mean_r_lp = sum(x[2] for x in items) / len(items)
+        mean_c_lp = sum(x[3] for x in items) / len(items)
+        ref_ppl = math.exp(-mean_r_lp)
+        cand_ppl = math.exp(-mean_c_lp)
+        delta_ppl = cand_ppl - ref_ppl
+        rel_ppl_pct = (100.0 * delta_ppl / ref_ppl) if ref_ppl > 0.0 else 0.0
+        t1 = sum(x[4] for x in items) / len(items)
         return {
             "count": len(items),
-            "mean_kld": sum(kls) / len(kls),
-            "ppl": math.exp(-mean_lp),
-            "top1_agree": sum(t1s) / len(t1s),
+            "mean_kld": sum(x[1] for x in items) / len(items),
+            "max_kld": best[1],
+            "max_kld_pos": best[0],
+            "ref_ppl": ref_ppl,
+            "ppl": cand_ppl,
+            "delta_ppl": delta_ppl,
+            "rel_ppl_pct": rel_ppl_pct,
+            "top1_agree": t1,
+            "top1_agree_pct": 100.0 * t1,
         }
 
+    overall_sum = summarize(overall)
+    bucket_map = {name: summarize(by_bucket[name]) for _, _, name in buckets}
+    bucket_map["overall"] = overall_sum
     return {
-        "overall": summarize(overall),
-        "buckets": {name: summarize(by_bucket[name]) for _, _, name in buckets},
+        "overall": overall_sum,
+        "buckets": bucket_map,
     }
 
 
@@ -751,11 +1299,11 @@ def generate_synthetic_logits_pair(
         c_idx = int(np.where(c_ids == target_id)[0][0])
         ref_list.append(SparseLogitRecord(
             pos=pos, token_id=target_id, target_logp=float(r_logps[0]),
-            logsumexp=r_lse, top_k_ids=r_ids, top_k_logps=r_logps,
+            logsumexp=r_lse, top_k_ids=r_ids, top_k_logps=r_logps, target_token_id=target_id,
         ))
         cand_list.append(SparseLogitRecord(
             pos=pos, token_id=target_id, target_logp=float(c_logps[c_idx]),
-            logsumexp=c_lse, top_k_ids=c_ids, top_k_logps=c_logps,
+            logsumexp=c_lse, top_k_ids=c_ids, top_k_logps=c_logps, target_token_id=target_id,
         ))
     return ref_list, cand_list
 
@@ -763,8 +1311,7 @@ def generate_synthetic_logits_pair(
 # --------------------------------------------------------------------------- Fake Subprocess Engine & Vision
 
 
-FAKE_ENGINE_SCRIPT = r'''import json, pathlib, queue, struct, sys, threading, time
-from multiprocessing import shared_memory
+FAKE_ENGINE_SCRIPT = r'''import ctypes, json, os, pathlib, queue, struct, sys, threading, time
 
 args = sys.argv[1:]
 if "--help" in args or "-h" in args:
@@ -803,7 +1350,6 @@ if not (0.0 <= loopcd_hidden <= 1.0):
     print(f"strata-poly: --loopcd-hidden {loopcd_hidden}: expected a number from 0 to 1", file=sys.stderr, flush=True)
     sys.exit(2)
 
-# Parse value flags inside arg loop so missing values exit 2 with "needs a value" before L2338
 ram_experts_mib = int(flag_val("--ram-experts-mib", "-2"))
 raw_vram_res = int(flag_val("--vram-reserve-mib", "512"))
 raw_threads = int(flag_val("--threads", "0"))
@@ -823,6 +1369,7 @@ conv_mib_raw = flag_val("--conversation-cache-mib", "auto")
 conv_slots = int(flag_val("--conversation-cache-slots", "4"))
 conv_min_tokens = int(flag_val("--conversation-cache-min-tokens", "0"))
 conv_min_free = int(flag_val("--conversation-cache-min-free-mib", "2560"))
+draft_model_arg = flag_val("--draft-model")
 
 if not model_path or (not want_serve and not toks_arg):
     print("usage: strata-poly --model MODEL.gguf [--serve|--tokens ...] [options]", file=sys.stderr, flush=True)
@@ -847,7 +1394,6 @@ vram_pool = has_flag("--vram-pool")
 vram_reserve_mib = 512 if raw_vram_res < 0 else raw_vram_res
 threads = 0 if raw_threads <= 0 else raw_threads
 
-# Engine::load bounds (engine.cpp:3585-3604 -> exit 1)
 if max_ctx < 16:
     print("strata-poly: the context must be at least 16 tokens", file=sys.stderr, flush=True)
     sys.exit(1)
@@ -894,15 +1440,22 @@ if has_flag("--fail-load") or not _model_loadable(model_path):
     print("strata-poly: failed to load model weights", file=sys.stderr, flush=True)
     sys.exit(1)
 
+if draft_model_arg is not None:
+    dp = pathlib.Path(draft_model_arg)
+    if not dp.is_file() or dp.stat().st_size < 16:
+        if want_serve:
+            print("ERR failed to load draft model", flush=True)
+        print(f"strata-poly: failed to load draft model {draft_model_arg}", file=sys.stderr, flush=True)
+        sys.exit(1)
+
 non_loop_model = has_flag("--non-loop-model")
 loopspec = has_flag("--loopspec") and not non_loop_model
-batch_mtp = has_flag("--batch-mtp") or (flag_val("--draft-model") is not None)
-card_far = has_flag("--card-far")
-vram_ahead = has_flag("--vram-ahead")
+batch_mtp = has_flag("--batch-mtp") or (draft_model_arg is not None)
+card_far = os.environ.get("STRATA_POLY_CARD_FAR") == "1"
+vram_ahead = os.environ.get("STRATA_POLY_AHEAD") == "1"
 kv_resident = int(flag_val("--kv-resident", "0"))
 vram_elastic = 0 if has_flag("--no-vram-elastic") else 1
-binary_ipc = has_flag("--binary-ipc")
-single_sync = has_flag("--single-sync")
+bin_tok = 0 if os.environ.get("STRATA_BIN_TOK", "1") == "0" else 1
 fail_window = has_flag("--fail-window")
 SR = has_flag("--slotread")
 REUSE = has_flag("--reuse")
@@ -919,20 +1472,96 @@ RAWLOG_PATH = flag_val("--rawlog")
 log_fh = open(LOG_PATH, "a", encoding="utf-8") if LOG_PATH else None
 raw_fh = open(RAWLOG_PATH, "a", encoding="utf-8") if RAWLOG_PATH else None
 
+def _read_shm_readonly(name, nbytes):
+    if os.name == "nt":
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.OpenFileMappingW.restype = wintypes.HANDLE
+        k32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+        k32.MapViewOfFile.restype = ctypes.c_void_p
+        k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k32.OpenFileMappingW(0x0004, False, name)
+        if not h:
+            raise FileNotFoundError(name)
+        ptr = k32.MapViewOfFile(h, 0x0004, 0, 0, nbytes)
+        if not ptr:
+            k32.CloseHandle(h)
+            raise OSError("MapViewOfFile failed")
+        try:
+            return ctypes.string_at(ptr, nbytes)
+        finally:
+            k32.UnmapViewOfFile(ptr)
+            k32.CloseHandle(h)
+    import mmap
+    import _posixshmem
+    fd = _posixshmem.shm_open(name, os.O_RDONLY, 0)
+    try:
+        st_sz = os.fstat(fd).st_size
+        if st_sz < nbytes:
+            raise ValueError("short shm")
+        mm = mmap.mmap(fd, nbytes, mmap.MAP_SHARED, mmap.PROT_READ)
+        try:
+            return bytes(mm[:nbytes])
+        finally:
+            mm.close()
+    finally:
+        os.close(fd)
+
 if not want_serve:
-    # Standalone --tokens mode
     print("111,107,44,32,100,111,110,101,46", flush=True)
     print("prompt 8 tokens = 0 reused + 8 read in 2.0 ms (4000.0 tok/s), generated 9 tokens in 5.0 ms (1800.0 tok/s)",
           file=sys.stderr, flush=True)
     if cold_lut:
-        print("cold T-MAC LUT active", file=sys.stderr, flush=True)
+        print("strata-poly: cold T-MAC LUT (native, avx2): repacked 128 cold experts in 0.12 s (1.50 GiB -> 0.90 GiB, 40.0% RAM saved)",
+              file=sys.stderr, flush=True)
     if defer_rank not in ("-1", "off", "none"):
         print(f"strata-poly: expert deferral rank {defer_rank}: overlap enabled", file=sys.stderr, flush=True)
         print("deferred 4 CPU expert evaluations", file=sys.stderr, flush=True)
     sys.exit(0)
 
-pinned_ram = max(0, ram_experts_mib) if (lock_experts and ram_experts_mib >= 0) else (512 if lock_experts else 0)
 pe_cores = threads if threads > 0 else 8
+if lock_experts and ram_experts_mib > 0:
+    pool_mib = max(1, ram_experts_mib // 2)
+    lut_mib = (ram_experts_mib - pool_mib) if cold_lut else 0
+    print(
+        f"strata-poly: bounded pinned RAM: asked={ram_experts_mib} MiB, safe_avail=16384 MiB, "
+        f"budget={ram_experts_mib} MiB -> pool={pool_mib} MiB (512 slots), "
+        f"cold_lut={lut_mib} MiB ({128 if cold_lut else 0}/512 experts), kept=0 MiB",
+        file=sys.stderr, flush=True,
+    )
+    print(f"strata-poly: pinned host cold buffers: {ram_experts_mib} / {ram_experts_mib} MiB (locked)",
+          file=sys.stderr, flush=True)
+if cold_lut:
+    print("strata-poly: cold T-MAC LUT (native, avx2): repacked 128 cold experts in 0.12 s (1.50 GiB -> 0.90 GiB, 40.0% RAM saved)",
+          file=sys.stderr, flush=True)
+if card_far:
+    print("strata-poly: experts the card lacks: copied by the card from the mirror (STRATA_POLY_CARD_FAR=1)",
+          file=sys.stderr, flush=True)
+if loopspec or loopcd_hidden > 0.0:
+    print(f"strata-poly: LoopCD-Hidden active (omega={loopcd_hidden:.2f}, passes=3)", file=sys.stderr, flush=True)
+elif has_flag("--loopspec") and non_loop_model:
+    print("strata-poly: LoopCD-Hidden disabled (non-loop model)", file=sys.stderr, flush=True)
+print(f"strata-poly: Metal optimize=on memory={metal_mem} kv={kv_fmt}", file=sys.stderr, flush=True)
+
+quit_workers = threading.Event()
+if os.name == "nt":
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ready_ev = threading.Event()
+    started = [0]
+    started_lk = threading.Lock()
+    def _worker_thread():
+        k32.SetThreadPriority(ctypes.c_void_p(-2), ctypes.c_int(-1))  # THREAD_PRIORITY_BELOW_NORMAL
+        with started_lk:
+            started[0] += 1
+            if started[0] >= pe_cores:
+                ready_ev.set()
+        quit_workers.wait()
+    for _ in range(pe_cores):
+        threading.Thread(target=_worker_thread, daemon=True).start()
+    ready_ev.wait(timeout=2.0)
+
 info_parts = [
     f"context={max_ctx}",
     "expert_slots=1200",
@@ -944,20 +1573,9 @@ info_parts = [
     f"reserve_mib={vram_reserve_mib}",
     f"vram_free_mib={max(1024, 6144 - vram_reserve_mib)}",
     f"vram_elastic={vram_elastic}",
-    f"ram_pinned_mib={pinned_ram}",
-    f"cold_lut={int(cold_lut)}",
-    f"vram_pool={int(vram_pool)}",
-    f"pe_cores={pe_cores}",
-    "worker_priority=below_normal",
-    f"kv_fmt={kv_fmt}",
-    f"kv_resident={kv_resident}",
-    f"card_far={int(card_far)}",
-    f"vram_ahead={int(vram_ahead)}",
-    f"loopspec={int(loopspec)}",
-    f"single_sync={int(single_sync)}",
-    f"binary_ipc={int(binary_ipc)}",
     "sessions=1",
-    "wddm_shared_mib=0",
+    "vision_shm=1",
+    f"bin_tok={bin_tok}",
 ]
 if fit >= 2:
     info_parts.append(f"batch_slots={fit}")
@@ -977,13 +1595,33 @@ print(f"READY {max_ctx} stop", flush=True)
 
 lines_q, stop = queue.Queue(), threading.Event()
 def reader():
-    for l in sys.stdin:
-        s = l.strip()
+    buf = sys.stdin.buffer
+    while True:
+        raw_l = buf.readline()
+        if not raw_l:
+            break
+        s = raw_l.decode("utf-8", errors="replace").rstrip("\r\n").strip()
         if s == "STOP":
             stop.set()
-        else:
-            lines_q.put(s)
-    lines_q.put(None)
+            continue
+        bin_ids = None
+        if s.startswith(("GEN ", "BGEN ", "GENI ", "BGENI ")):
+            sp = s.rfind(" ")
+            if sp != -1 and s[sp + 1:].startswith("bin=") and s[sp + 5:].isdigit():
+                n_tok = int(s[sp + 5:])
+                need = n_tok * 4
+                got = bytearray()
+                while len(got) < need:
+                    chunk = buf.read(need - len(got))
+                    if not chunk:
+                        break
+                    got.extend(chunk)
+                if len(got) != need:
+                    break
+                bin_ids = list(struct.unpack(f"<{n_tok}i", got))
+                s = s[:sp]
+        lines_q.put((s, bin_ids))
+    lines_q.put((None, None))
 threading.Thread(target=reader, daemon=True).start()
 
 LONG = list(b"LONGREPLY")
@@ -1055,10 +1693,12 @@ def window_step():
 
 while True:
     try:
-        line = lines_q.get(timeout=STEP if active else None)
+        item = lines_q.get(timeout=STEP if active else None)
     except queue.Empty:
-        line = ""
+        item = ("", None)
+    line, bin_ids = item
     if line is None or line == "QUIT":
+        quit_workers.set()
         break
     if line.startswith("BYIELD "):
         continue
@@ -1165,19 +1805,6 @@ while True:
             pins.pop(line[6:].split()[0], None)
         print("UNPINNED 0 0", flush=True)
         continue
-    if line.startswith("BTOK "):
-        parts = line.split(" ", 2)
-        if not binary_ipc or len(parts) < 3:
-            print("ERR binary IPC not enabled", flush=True)
-            continue
-        cnt = int(parts[1])
-        raw_toks = bytes.fromhex(parts[2].strip())
-        if len(raw_toks) != cnt * 4:
-            print("ERR binary token length mismatch", flush=True)
-            continue
-        unpacked = struct.unpack(f"<{cnt}i", raw_toks)
-        print("BTOK_OK " + str(cnt) + " " + ",".join(str(x) for x in unpacked), flush=True)
-        continue
     if line.startswith(("GEN ", "BGEN ", "GENI ", "BGENI ")):
         if raw_fh:
             raw_fh.write(line + "\n")
@@ -1187,7 +1814,17 @@ while True:
         is_img = f[0] in ("GENI", "BGENI")
         slot = int(f[1]) if is_batch else None
         max_new = int(f[2] if is_batch else f[1])
-        prefill_only = (f[0] == "GEN") and ("prefill=1" in f[2:-1])
+        kv_start = 3 if is_batch else 2
+        ids = [str(x) for x in bin_ids] if bin_ids is not None else f[-1].split(",")
+        tail_limit = len(f) if bin_ids is not None else len(f) - 1
+        prefill_only = (f[0] == "GEN") and ("prefill=1" in f[kv_start:tail_limit])
+        pad_id = None
+        for kv_tok in f[kv_start:tail_limit]:
+            if kv_tok.startswith("image_pad="):
+                try:
+                    pad_id = int(kv_tok.split("=", 1)[1])
+                except ValueError:
+                    pad_id = -1
         co_set = list(co_pending)
         co_pending.clear()
         co_used = []
@@ -1197,35 +1834,45 @@ while True:
                 if cb != slot and cb not in active and cb not in seen_co:
                     seen_co.add(cb)
                     co_used.append((cb, cids))
-        ids = f[-1].split(",")
         if is_img:
-            emb_path = f[-2]
-            if emb_path.startswith("SHM:"):
-                shm_name = emb_path[4:]
-                try:
-                    shm = shared_memory.SharedMemory(name=shm_name, create=False)
-                except FileNotFoundError:
-                    print("ERR bad SVE1 SHM missing", flush=True)
+            emb_path = f[-1] if bin_ids is not None else f[-2]
+            if emb_path.startswith("shm:"):
+                seg = emb_path[4:]
+                col = seg.rfind(":")
+                if col <= 0 or col + 1 >= len(seg) or not seg[col + 1:].isdigit():
+                    print("ERR bad shm picture segment", flush=True)
+                    continue
+                shm_name = seg[:col]
+                nbytes = int(seg[col + 1:])
+                if nbytes < 20:
+                    print("ERR bad shm picture byte count", flush=True)
                     continue
                 try:
-                    if shm.size < 20:
-                        print("ERR bad SVE1 SHM payload", flush=True)
+                    data = _read_shm_readonly(shm_name, nbytes)
+                except FileNotFoundError:
+                    print(f"ERR cannot open shm {shm_name}", flush=True)
+                    continue
+                except Exception as exc:
+                    print(f"ERR bad SVE1 shm: {exc}", flush=True)
+                    continue
+                magic, sn, snx, sny, sdim = struct.unpack("<5i", data[:20])
+                need = 20 + sn * sdim * 4
+                if magic != 0x31455653 or sn <= 0 or snx < 1 or sny < 1 or snx * sny != sn or sdim <= 0 or len(data) < need:
+                    print("ERR bad SVE1 SHM payload", flush=True)
+                    continue
+                vals = struct.unpack(f"<{sn * sdim}f", data[20:need])
+                if not all((-1e6 < v < 1e6) for v in vals):
+                    print("ERR bad SVE1 SHM nonfinite", flush=True)
+                    continue
+                if pad_id is not None and pad_id >= 0:
+                    iids_chk = [int(x) for x in ids]
+                    if iids_chk.count(pad_id) != sn or (iids_chk and iids_chk[-1] == pad_id):
+                        print("ERR picture token placeholder mismatch", flush=True)
                         continue
-                    magic, sn, snx, sny, sdim = struct.unpack("<5i", bytes(shm.buf[:20]))
-                    need = 20 + sn * sdim * 4
-                    if magic != 0x31455653 or sn <= 0 or sdim <= 0 or shm.size < need:
-                        print("ERR bad SVE1 SHM payload", flush=True)
-                        continue
-                    vals = struct.unpack(f"<{sn * sdim}f", bytes(shm.buf[20:need]))
-                    if not all((-1e6 < v < 1e6) for v in vals):
-                        print("ERR bad SVE1 SHM nonfinite", flush=True)
-                        continue
-                finally:
-                    shm.close()
             else:
                 ep = pathlib.Path(emb_path)
                 if not ep.exists():
-                    print("ERR embeddings file missing", flush=True)
+                    print(f"ERR cannot open {emb_path}", flush=True)
                     continue
                 edata = ep.read_bytes()
                 if len(edata) < 20 or struct.unpack("<i", edata[:4])[0] != 0x31455653:
@@ -1280,7 +1927,7 @@ while True:
             held = []
             while True:
                 try:
-                    l2 = lines_q.get_nowait()
+                    l2, b2 = lines_q.get_nowait()
                 except queue.Empty:
                     break
                 if l2 and l2.startswith("BYIELD "):
@@ -1290,9 +1937,9 @@ while True:
                 elif l2 == "STOP":
                     stop.set()
                 else:
-                    held.append(l2)
-            for l2 in held:
-                lines_q.put(l2)
+                    held.append((l2, b2))
+            for hitem in held:
+                lines_q.put(hitem)
             if given or stop.is_set():
                 break
             if active and (q // CH) % 2 == 0:
@@ -1340,12 +1987,10 @@ while True:
 '''
 
 
-FAKE_VISION_SCRIPT = r'''import os, pathlib, struct, sys
-from multiprocessing import shared_memory
+FAKE_VISION_SCRIPT = r'''import ctypes, os, pathlib, re, struct, sys
 
 args = sys.argv[1:]
 gpu = "--gpu" in args
-shm_mode = "--shm" in args or os.environ.get("STRATA_VISION_SHM") == "1"
 fail_mode = os.environ.get("STRATA_VIT_TEST_FAIL", "").strip().lower()
 
 if gpu and fail_mode == "gpu":
@@ -1358,56 +2003,519 @@ if fail_mode == "warmup":
     print("ERR warmup failed", flush=True)
     sys.exit(1)
 
-out_dim = 64
-print(f"READY {out_dim} own" + (" shm=1" if shm_mode else ""), flush=True)
+def _valid_shm_name(name):
+    if os.name == "nt":
+        return bool(re.match(r"^Local\\[A-Za-z0-9_.-]+$", name)) and len(name) <= 64
+    return bool(re.match(r"^/[A-Za-z0-9_.-]+$", name)) and len(name) <= 30
 
-_kept_shm = []
+class _ShmReg:
+    def __init__(self):
+        self.name = ""
+        self.size = 0
+        self.handle = None
+        self.ptr = None
+        self.mm = None
+        self.unlink_on_close = False
+
+    def create(self, name, nbytes, unlink_when_closed):
+        self.close()
+        if not _valid_shm_name(name):
+            return f"invalid shared memory name: {name}"
+        if nbytes <= 0 or nbytes > (1 << 31):
+            return "invalid shared memory size"
+        if os.name == "nt":
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileMappingW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR]
+            k32.CreateFileMappingW.restype = wintypes.HANDLE
+            k32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+            k32.MapViewOfFile.restype = ctypes.c_void_p
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            hi, lo = (nbytes >> 32) & 0xFFFFFFFF, nbytes & 0xFFFFFFFF
+            h = k32.CreateFileMappingW(wintypes.HANDLE(-1), None, 0x04, hi, lo, name)
+            err = ctypes.get_last_error()
+            if not h:
+                return f"CreateFileMappingW failed (error {err})"
+            if err == 183:  # ERROR_ALREADY_EXISTS
+                k32.CloseHandle(h)
+                return f"shared memory segment already exists: {name}"
+            p = k32.MapViewOfFile(h, 0x0002 | 0x0004, 0, 0, nbytes)
+            if not p:
+                err2 = ctypes.get_last_error()
+                k32.CloseHandle(h)
+                return f"MapViewOfFile failed (error {err2})"
+            self.name, self.size, self.handle, self.ptr, self.unlink_on_close = name, nbytes, h, p, unlink_when_closed
+            return ""
+        import mmap
+        import _posixshmem
+        try:
+            fd = _posixshmem.shm_open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except OSError as exc:
+            return f"shm_open failed ({exc})"
+        try:
+            os.ftruncate(fd, nbytes)
+            mm = mmap.mmap(fd, nbytes, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        except BaseException as exc:
+            os.close(fd)
+            try:
+                _posixshmem.shm_unlink(name)
+            except OSError:
+                pass
+            return f"mmap failed ({exc})"
+        os.close(fd)
+        self.name, self.size, self.mm, self.unlink_on_close = name, nbytes, mm, unlink_when_closed
+        return ""
+
+    def read_bytes(self, nbytes):
+        if os.name == "nt":
+            return ctypes.string_at(self.ptr, nbytes)
+        return bytes(self.mm[:nbytes])
+
+    def write_bytes(self, blob):
+        if os.name == "nt":
+            ctypes.memmove(self.ptr, blob, len(blob))
+        else:
+            self.mm[:len(blob)] = blob
+
+    def unmap_view(self):
+        if os.name == "nt" and self.ptr is not None:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+            k32.UnmapViewOfFile(self.ptr)
+            self.ptr = None
+        elif self.mm is not None:
+            self.mm.close()
+            self.mm = None
+
+    def close(self):
+        self.unmap_view()
+        if os.name == "nt":
+            if self.handle is not None:
+                from ctypes import wintypes
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.CloseHandle.argtypes = [wintypes.HANDLE]
+                k32.CloseHandle(self.handle)
+                self.handle = None
+        elif self.unlink_on_close and self.name:
+            import _posixshmem
+            try:
+                _posixshmem.shm_unlink(self.name)
+            except OSError:
+                pass
+        self.name, self.size, self.unlink_on_close = "", 0, False
+
+def _open_ro(name, nbytes):
+    if not _valid_shm_name(name):
+        raise ValueError(f"invalid shared memory name: {name}")
+    if os.name == "nt":
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.OpenFileMappingW.restype = wintypes.HANDLE
+        k32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+        k32.MapViewOfFile.restype = ctypes.c_void_p
+        k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k32.OpenFileMappingW(0x0004, False, name)
+        if not h:
+            raise FileNotFoundError(name)
+        p = k32.MapViewOfFile(h, 0x0004, 0, 0, nbytes)
+        if not p:
+            k32.CloseHandle(h)
+            raise OSError("MapViewOfFile failed")
+        try:
+            return ctypes.string_at(p, nbytes)
+        finally:
+            k32.UnmapViewOfFile(p)
+            k32.CloseHandle(h)
+    import mmap
+    import _posixshmem
+    fd = _posixshmem.shm_open(name, os.O_RDONLY, 0)
+    try:
+        mm = mmap.mmap(fd, nbytes, mmap.MAP_SHARED, mmap.PROT_READ)
+        try:
+            return bytes(mm[:nbytes])
+        finally:
+            mm.close()
+    finally:
+        os.close(fd)
+
+out_dim = 64
+print(f"READY {out_dim} own shm=1", flush=True)
+
+in_shm = _ShmReg()
+held_handles = {}
 for raw in sys.stdin:
     line = raw.strip()
     if not line:
         continue
     if line == "QUIT":
         break
-    if line.startswith("ENC "):
-        rest = line[4:]
-        idx = rest.rfind(" ")
-        if idx <= 0:
-            print("ERR expected ENC <image> <out>", flush=True)
+    if line.startswith("REL "):
+        out_name = line[4:].strip()
+        reg = held_handles.pop(out_name, None)
+        if reg is not None:
+            reg.close()
+        continue
+    if line.startswith("INSHM "):
+        parts = line.split()
+        if len(parts) != 3 or not parts[2].isdigit():
+            print("ERR expected: INSHM <name> <bytes>", flush=True)
             continue
-        img_path = pathlib.Path(rest[:idx].strip())
-        out_spec = rest[idx + 1:].strip()
+        shm_name, shm_bytes = parts[1], int(parts[2])
+        err = in_shm.create(shm_name, shm_bytes, True)
+        if err:
+            print(f"ERR {err}", flush=True)
+            continue
+        print(f"OK {shm_bytes}", flush=True)
+        continue
+    is_encs = line.startswith("ENCS ")
+    if not is_encs and not line.startswith("ENC "):
+        print("ERR expected: ENC <image> <output> or ENCS <in_spec> <out_spec>", flush=True)
+        continue
+    rest = line[5:] if is_encs else line[4:]
+    idx = rest.rfind(" ")
+    if idx <= 0:
+        print("ERR expected: ENC <image> <output> or ENCS <in_spec> <out_spec>", flush=True)
+        continue
+    img_spec = rest[:idx].strip()
+    out_spec = rest[idx + 1:].strip()
+
+    if is_encs and img_spec.startswith("shm:"):
+        seg = img_spec[4:]
+        col = seg.rfind(":")
+        if col <= 0 or col + 1 >= len(seg) or not seg[col + 1:].isdigit():
+            print(f"ERR bad input shm spec {img_spec}", flush=True)
+            continue
+        in_name, in_bytes = seg[:col], int(seg[col + 1:])
+        if in_shm.name == in_name:
+            if in_bytes > in_shm.size:
+                print(f"ERR input shm {in_name} smaller than {in_bytes} bytes", flush=True)
+                continue
+            raw_img = in_shm.read_bytes(in_bytes)
+        else:
+            try:
+                raw_img = _open_ro(in_name, in_bytes)
+            except Exception as exc:
+                print(f"ERR {exc}", flush=True)
+                continue
+    else:
+        if img_spec.lower().startswith("shm:"):
+            print(f"ERR cannot read the image {img_spec}", flush=True)
+            continue
+        img_path = pathlib.Path(img_spec)
         if not img_path.exists():
             print("ERR image file not found", flush=True)
             continue
         raw_img = img_path.read_bytes()
-        if b"CORRUPT" in raw_img or len(raw_img) < 8:
-            print("ERR corrupt image data", flush=True)
-            continue
-        n, nx, ny = 4, 2, 2
-        header = struct.pack("<5i", 0x31455653, n, nx, ny, out_dim)
-        payload = struct.pack(f"<{n * out_dim}f", *[0.125 * ((i % 7) + 1) for i in range(n * out_dim)])
-        blob = header + payload
-        if out_spec.startswith("SHM:"):
-            shm_name = out_spec[4:]
-            shm = shared_memory.SharedMemory(name=shm_name, create=True, size=len(blob))
-            shm.buf[:len(blob)] = blob
-            _kept_shm.append(shm)
-        else:
-            out_path = pathlib.Path(out_spec)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_bytes(blob)
-        print(f"OK {n} {nx} {ny} 2.5", flush=True)
+
+    if b"CORRUPT" in raw_img or len(raw_img) < 8:
+        print("ERR corrupt image data", flush=True)
         continue
-    print("ERR unknown command", flush=True)
-for _s in _kept_shm:
-    try:
-        _s.close()
-    except Exception:
-        pass
+
+    n, nx, ny = 4, 2, 2
+    header = struct.pack("<5i", 0x31455653, n, nx, ny, out_dim)
+    payload = struct.pack(f"<{n * out_dim}f", *[0.125 * ((i % 7) + 1) for i in range(n * out_dim)])
+    blob = header + payload
+    total_bytes = len(blob)
+
+    if is_encs and out_spec.startswith("shm:"):
+        out_name = out_spec[4:]
+        reg = _ShmReg()
+        err = reg.create(out_name, total_bytes, False)
+        if err:
+            print(f"ERR {err}", flush=True)
+            continue
+        reg.write_bytes(blob)
+        reg.unmap_view()
+        if os.name == "nt":
+            held_handles[out_name] = reg
+        else:
+            reg.close()
+        print(f"OK {n} {nx} {ny} 2 {total_bytes}", flush=True)
+    else:
+        if out_spec.lower().startswith("shm:"):
+            print(f"ERR invalid output file {out_spec}", flush=True)
+            continue
+        out_path = pathlib.Path(out_spec)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(blob)
+        print(f"OK {n} {nx} {ny} 2", flush=True)
+
+for _reg in held_handles.values():
+    _reg.close()
+held_handles.clear()
+in_shm.close()
 '''
 
 
-# --------------------------------------------------------------------------- Telemetry & Bounded Pressure
+# --------------------------------------------------------------------------- Telemetry, PDH, Thread Priorities & Bounded Pressure
+
+
+def _gpu_luid_prefix_win(device_idx: int = 0) -> str | None:
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes
+
+    try:
+        nv = ctypes.CDLL("nvcuda.dll")
+        if nv.cuInit(0) != 0:
+            return None
+        dev = ctypes.c_int()
+        if nv.cuDeviceGet(ctypes.byref(dev), device_idx) != 0:
+            return None
+
+        class _LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        luid = _LUID()
+        node = ctypes.c_uint()
+        if nv.cuDeviceGetLuid(ctypes.byref(luid), ctypes.byref(node), dev) != 0:
+            return None
+        return f"luid_0x{luid.HighPart & 0xFFFFFFFF:08X}_0x{luid.LowPart:08X}_phys_0".lower()
+    except OSError:
+        return None
+
+
+if sys.platform == "win32":
+    from ctypes import wintypes as _wt
+
+    class _PDH_FMT_COUNTERVALUE_DOUBLE(ctypes.Structure):
+        _fields_ = [("CStatus", _wt.DWORD), ("doubleValue", ctypes.c_double)]
+
+    class _PDH_FMT_COUNTERVALUE_ITEM_DOUBLE(ctypes.Structure):
+        _fields_ = [("szName", _wt.LPWSTR), ("FmtValue", _PDH_FMT_COUNTERVALUE_DOUBLE)]
+
+
+class PdhMonitor:
+    """Windows PDH telemetry for hard page faults (`Pages Input/sec`, `Page Reads/sec`) and WDDM GPU memory."""
+
+    PDH_FMT_DOUBLE = 0x00000200
+    PDH_MORE_DATA = 0x800007D2
+
+    def __init__(self, luid_prefix: str | None = None) -> None:
+        self.available = False
+        self.q_sys = None
+        self.q_proc = None
+        self.sys_counters: dict[str, Any] = {}
+        self.proc_counters: dict[str, Any] = {}
+        self._last_pid: int | None = None
+        if sys.platform != "win32":
+            return
+        from ctypes import wintypes as wt
+
+        self.pdh = ctypes.WinDLL("pdh.dll")
+        self.pdh.PdhOpenQueryW.argtypes = [wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(wt.HANDLE)]
+        self.pdh.PdhOpenQueryW.restype = wt.DWORD
+        self.pdh.PdhCloseQuery.argtypes = [wt.HANDLE]
+        self.pdh.PdhCloseQuery.restype = wt.DWORD
+        self.pdh.PdhAddEnglishCounterW.argtypes = [wt.HANDLE, wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(wt.HANDLE)]
+        self.pdh.PdhAddEnglishCounterW.restype = wt.DWORD
+        self.pdh.PdhCollectQueryData.argtypes = [wt.HANDLE]
+        self.pdh.PdhCollectQueryData.restype = wt.DWORD
+        self.pdh.PdhGetFormattedCounterValue.argtypes = [
+            wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.POINTER(_PDH_FMT_COUNTERVALUE_DOUBLE)
+        ]
+        self.pdh.PdhGetFormattedCounterValue.restype = wt.DWORD
+        self.pdh.PdhGetFormattedCounterArrayW.argtypes = [
+            wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD), ctypes.c_void_p
+        ]
+        self.pdh.PdhGetFormattedCounterArrayW.restype = wt.DWORD
+
+        self.luid_prefix = (luid_prefix or _gpu_luid_prefix_win() or "").lower()
+        self.q_sys = wt.HANDLE()
+        self.q_proc = wt.HANDLE()
+        self._open_sys_query()
+        self._open_proc_query()
+        self.available = bool(self.q_sys or self.q_proc)
+
+    def _open_sys_query(self) -> None:
+        from ctypes import wintypes as wt
+
+        if self.pdh.PdhOpenQueryW(None, None, ctypes.byref(self.q_sys)) != 0:
+            self.q_sys = wt.HANDLE()
+            return
+        for name, path in {
+            "pages_input_sec": r"\Memory\Pages Input/sec",
+            "page_reads_sec": r"\Memory\Page Reads/sec",
+        }.items():
+            h = wt.HANDLE()
+            if self.pdh.PdhAddEnglishCounterW(self.q_sys, path, None, ctypes.byref(h)) == 0:
+                self.sys_counters[name] = h
+        self.pdh.PdhCollectQueryData(self.q_sys)
+
+    def _open_proc_query(self) -> None:
+        from ctypes import wintypes as wt
+
+        if self.q_proc:
+            self.pdh.PdhCloseQuery(self.q_proc)
+            self.q_proc = wt.HANDLE()
+        self.proc_counters.clear()
+        if self.pdh.PdhOpenQueryW(None, None, ctypes.byref(self.q_proc)) != 0:
+            self.q_proc = wt.HANDLE()
+            return
+        for name, path in {
+            "gpu_proc_ded": r"\GPU Process Memory(*)\Dedicated Usage",
+            "gpu_proc_shr": r"\GPU Process Memory(*)\Shared Usage",
+        }.items():
+            h = wt.HANDLE()
+            if self.pdh.PdhAddEnglishCounterW(self.q_proc, path, None, ctypes.byref(h)) == 0:
+                self.proc_counters[name] = h
+        self.pdh.PdhCollectQueryData(self.q_proc)
+
+    def _read_scalar(self, h: Any) -> float | None:
+        from ctypes import wintypes as wt
+
+        if not h:
+            return None
+        val = _PDH_FMT_COUNTERVALUE_DOUBLE()
+        ctype = wt.DWORD()
+        rc = self.pdh.PdhGetFormattedCounterValue(h, self.PDH_FMT_DOUBLE, ctypes.byref(ctype), ctypes.byref(val))
+        if rc == 0 and val.CStatus in (0, 1):
+            return float(val.doubleValue)
+        return None
+
+    def _read_array(self, h: Any) -> list[tuple[str, float]]:
+        from ctypes import wintypes as wt
+
+        if not h:
+            return []
+        buf_sz = wt.DWORD(0)
+        count = wt.DWORD(0)
+        rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.PDH_FMT_DOUBLE, ctypes.byref(buf_sz), ctypes.byref(count), None)
+        if rc != self.PDH_MORE_DATA or buf_sz.value == 0:
+            return []
+        buf = ctypes.create_string_buffer(buf_sz.value)
+        rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.PDH_FMT_DOUBLE, ctypes.byref(buf_sz), ctypes.byref(count), buf)
+        if rc != 0:
+            return []
+        arr = ctypes.cast(buf, ctypes.POINTER(_PDH_FMT_COUNTERVALUE_ITEM_DOUBLE))
+        out: list[tuple[str, float]] = []
+        for i in range(count.value):
+            item = arr[i]
+            if item.FmtValue.CStatus in (0, 1) and item.szName:
+                out.append((item.szName.lower(), float(item.FmtValue.doubleValue)))
+        return out
+
+    def sample(self, target_pid: int | None = None) -> dict[str, float]:
+        if sys.platform != "win32" or not self.available:
+            return {}
+        out: dict[str, float] = {}
+        if self.q_sys:
+            self.pdh.PdhCollectQueryData(self.q_sys)
+            for k in ("pages_input_sec", "page_reads_sec"):
+                v = self._read_scalar(self.sys_counters.get(k))
+                if v is not None:
+                    out[k] = v
+
+        if target_pid is not None and target_pid != self._last_pid:
+            self._last_pid = target_pid
+            self._open_proc_query()
+
+        if self.q_proc and target_pid is not None:
+            self.pdh.PdhCollectQueryData(self.q_proc)
+            tag = f"pid_{target_pid}_"
+            d_items = self._read_array(self.proc_counters.get("gpu_proc_ded"))
+            s_items = self._read_array(self.proc_counters.get("gpu_proc_shr"))
+            p_ded = [v for n, v in d_items if tag in n and (not self.luid_prefix or self.luid_prefix in n)]
+            p_shr = [v for n, v in s_items if tag in n and (not self.luid_prefix or self.luid_prefix in n)]
+            if not p_ded and not p_shr:
+                self._open_proc_query()
+                self.pdh.PdhCollectQueryData(self.q_proc)
+                d_items = self._read_array(self.proc_counters.get("gpu_proc_ded"))
+                s_items = self._read_array(self.proc_counters.get("gpu_proc_shr"))
+                p_ded = [v for n, v in d_items if tag in n and (not self.luid_prefix or self.luid_prefix in n)]
+                p_shr = [v for n, v in s_items if tag in n and (not self.luid_prefix or self.luid_prefix in n)]
+            if p_ded:
+                out["wddm_proc_dedicated_mib"] = sum(p_ded) / (1024 * 1024)
+            if p_shr:
+                out["wddm_proc_shared_mib"] = sum(p_shr) / (1024 * 1024)
+        return out
+
+    def close(self) -> None:
+        if sys.platform != "win32":
+            return
+        if self.q_sys:
+            self.pdh.PdhCloseQuery(self.q_sys)
+            self.q_sys = None
+        if self.q_proc:
+            self.pdh.PdhCloseQuery(self.q_proc)
+            self.q_proc = None
+
+
+def inspect_windows_thread_priorities(pid: int) -> list[int]:
+    """Query Win32 `GetThreadPriority` for all threads of `pid` (`-1` == `THREAD_PRIORITY_BELOW_NORMAL`)."""
+    if sys.platform != "win32":
+        return []
+    from ctypes import wintypes as wt
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenThread.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    k32.OpenThread.restype = wt.HANDLE
+    k32.GetThreadPriority.argtypes = [wt.HANDLE]
+    k32.GetThreadPriority.restype = ctypes.c_int
+    k32.CloseHandle.argtypes = [wt.HANDLE]
+    k32.CloseHandle.restype = wt.BOOL
+
+    THREAD_QUERY_LIMITED_INFORMATION = 0x0800
+    THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF
+    out: list[int] = []
+    for th in psutil.Process(pid).threads():
+        h = k32.OpenThread(THREAD_QUERY_LIMITED_INFORMATION, False, int(th.id))
+        if not h:
+            continue
+        try:
+            prio = int(k32.GetThreadPriority(h))
+            if prio != THREAD_PRIORITY_ERROR_RETURN:
+                out.append(prio)
+        finally:
+            k32.CloseHandle(h)
+    return out
+
+
+def detect_windows_p_core_count() -> tuple[int, int, int]:
+    """Return `(p_cores, e_cores, total_physical_cores)` via Win32 `GetLogicalProcessorInformationEx`."""
+    if sys.platform != "win32":
+        return 0, 0, 0
+    from ctypes import wintypes as wt
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetLogicalProcessorInformationEx.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(wt.DWORD)]
+    k32.GetLogicalProcessorInformationEx.restype = wt.BOOL
+
+    buf_len = wt.DWORD(0)
+    k32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(buf_len))
+    if buf_len.value == 0:
+        return 0, 0, 0
+    buf = ctypes.create_string_buffer(buf_len.value)
+    if not k32.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(buf_len)):
+        return 0, 0, 0
+    raw = buf.raw[: buf_len.value]
+    off = 0
+    effs: list[int] = []
+    while off + 10 <= len(raw):
+        rel, sz = struct.unpack_from("<II", raw, off)
+        if sz < 10 or off + sz > len(raw):
+            break
+        if rel == 0:
+            effs.append(raw[off + 9])
+        off += sz
+    if not effs:
+        return 0, 0, 0
+    max_eff = max(effs)
+    if max_eff == 0:
+        return len(effs), 0, len(effs)
+    p_cores = sum(1 for e in effs if e == max_eff)
+    e_cores = len(effs) - p_cores
+    return p_cores, e_cores, len(effs)
+
+
+def read_engine_stderr(srv: RunningServer) -> str:
+    """Read captured engine stderr log (both offline `start_fake_server` and live `start_live_server`)."""
+    p = srv.stderr_log_path if srv.stderr_log_path and srv.stderr_log_path.is_file() else srv.log_path
+    if p and p.is_file():
+        return p.read_text(encoding="utf-8", errors="replace")
+    return ""
 
 
 @dataclass
@@ -1417,49 +2525,98 @@ class TelemetrySample:
     cpu_pct: float
     ram_avail_mib: float
     vram_free_mib: int | None = None
+    pages_input_sec: float | None = None
+    page_reads_sec: float | None = None
+    wddm_proc_dedicated_mib: float | None = None
+    wddm_proc_shared_mib: float | None = None
 
 
 class TelemetrySampler:
-    """Lightweight `psutil` + optional `nvidia-smi` telemetry sampler."""
+    """`psutil` + Windows PDH (`Pages Input/sec`, `WDDM Dedicated/Shared`) telemetry sampler."""
 
-    def __init__(self, pid: int | None = None) -> None:
-        self.proc = psutil.Process(pid or os.getpid())
+    def __init__(self, pid: int | None = None, use_pdh: bool = True) -> None:
+        self._pid = pid or os.getpid()
+        self.proc = psutil.Process(self._pid)
         self.samples: list[TelemetrySample] = []
+        self._pdh: PdhMonitor | None = PdhMonitor() if (use_pdh and sys.platform == "win32") else None
 
     def sample(self) -> TelemetrySample:
         rss_mib = self.proc.memory_info().rss / (1024 * 1024)
         cpu_pct = self.proc.cpu_percent(interval=None)
         ram_avail_mib = psutil.virtual_memory().available / (1024 * 1024)
+        pdh_vals = self._pdh.sample(self._pid) if self._pdh is not None else {}
         sample = TelemetrySample(
             timestamp=time.monotonic(),
             rss_mib=rss_mib,
             cpu_pct=cpu_pct,
             ram_avail_mib=ram_avail_mib,
             vram_free_mib=None,
+            pages_input_sec=pdh_vals.get("pages_input_sec"),
+            page_reads_sec=pdh_vals.get("page_reads_sec"),
+            wddm_proc_dedicated_mib=pdh_vals.get("wddm_proc_dedicated_mib"),
+            wddm_proc_shared_mib=pdh_vals.get("wddm_proc_shared_mib"),
         )
         self.samples.append(sample)
         return sample
 
+    def close(self) -> None:
+        if self._pdh is not None:
+            self._pdh.close()
+            self._pdh = None
+
 
 class BoundedRamPressure:
-    """Safe, strictly bounded host RAM pressure simulator (`<= 64 MiB` max)."""
+    """Scaled host RAM pressure simulator preserving OS/IDE safety floor (`>= 2560 MiB` or `10%` RAM)."""
 
-    def __init__(self, target_mib: int = 16) -> None:
-        self.target_mib = max(1, min(int(target_mib), 64))
-        self._buf: bytearray | None = None
+    def __init__(
+        self,
+        target_mib: int | None = None,
+        fraction_of_free: float | None = None,
+        min_free_floor_mib: int | None = None,
+    ) -> None:
+        self.target_mib = int(target_mib) if target_mib is not None else None
+        self.fraction_of_free = float(fraction_of_free) if fraction_of_free is not None else None
+        total_mib = int(psutil.virtual_memory().total // (1024 * 1024))
+        self.min_free_floor_mib = (
+            int(min_free_floor_mib)
+            if min_free_floor_mib is not None
+            else max(2560, int(total_mib * 0.10))
+        )
+        self.pre_avail_mib: int = 0
+        self.min_required_mib: int = 0
+        self.allocated_mib: int = 0
+        self.post_alloc_avail_mib: int = 0
+        self._arr: np.ndarray | None = None
 
     def __enter__(self) -> BoundedRamPressure:
-        avail_mib = psutil.virtual_memory().available // (1024 * 1024)
-        if avail_mib < 512:
-            raise RuntimeError(f"refusing pressure allocation with only {avail_mib} MiB available")
-        self._buf = bytearray(self.target_mib * 1024 * 1024)
-        # Touch one byte per 4 KiB page so OS commits pages cleanly
-        for i in range(0, len(self._buf), 4096):
-            self._buf[i] = 1
+        avail_mib = int(psutil.virtual_memory().available // (1024 * 1024))
+        self.pre_avail_mib = avail_mib
+        if self.fraction_of_free is not None:
+            want_mib = max(1, int(math.ceil(avail_mib * self.fraction_of_free)))
+            max_safe_mib = max(0, avail_mib - self.min_free_floor_mib)
+            if max_safe_mib < want_mib:
+                raise HeadroomError(
+                    f"insufficient free RAM ({avail_mib} MiB) to safely allocate {want_mib} MiB "
+                    f"while preserving floor {self.min_free_floor_mib} MiB"
+                )
+            alloc_mib = want_mib
+        else:
+            alloc_mib = max(1, self.target_mib if self.target_mib is not None else 16)
+            if avail_mib - alloc_mib < 512:
+                raise RuntimeError(
+                    f"refusing pressure allocation ({alloc_mib} MiB) with only {avail_mib} MiB available"
+                )
+        self.min_required_mib = alloc_mib
+        arr = np.empty(alloc_mib * 1024 * 1024, dtype=np.uint8)
+        arr[::4096] = 1
+        self._arr = arr
+        self.allocated_mib = alloc_mib
+        self.post_alloc_avail_mib = int(psutil.virtual_memory().available // (1024 * 1024))
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self._buf = None
+        self._arr = None
+        gc.collect()
 
 
 # --------------------------------------------------------------------------- Server Context Managers
@@ -1479,6 +2636,8 @@ class RunningServer:
     engine_script: Path
     vision_script: Path
     is_live: bool = False
+    stderr_log_path: Path = Path()
+    engine_env: dict[str, str] = field(default_factory=dict)
 
     def client(self, http_version: str = "1.1") -> LoopbackHttpClient:
         return LoopbackHttpClient(self.host, self.port, http_version=http_version)
@@ -1524,6 +2683,40 @@ def start_mock_server(
         httpd.server_close()
 
 
+def _translate_offline_engine_args(
+    extra_args: tuple[str, ...] | list[str],
+    env_overrides: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Translate env-backed engine flags identically in offline mode (`--card-far`, `--vram-ahead`, `--single-sync`, `--binary-ipc`)."""
+    out: list[str] = []
+    env = dict(os.environ)
+    if env_overrides:
+        env.update(env_overrides)
+    items = list(extra_args)
+    i = 0
+    while i < len(items):
+        tok = items[i]
+        if tok == "--card-far":
+            env.setdefault("STRATA_POLY_CARD_FAR", "1")
+            i += 1
+            continue
+        if tok == "--vram-ahead":
+            env.setdefault("STRATA_POLY_AHEAD", "1")
+            i += 1
+            continue
+        if tok == "--single-sync":
+            env.setdefault("STRATA_SINGLE_SYNC", "1")
+            i += 1
+            continue
+        if tok == "--binary-ipc":
+            env.setdefault("STRATA_BIN_TOK", "1")
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out, env
+
+
 @contextlib.contextmanager
 def start_fake_server(
     extra_args: tuple[str, ...] | list[str] = (),
@@ -1544,9 +2737,10 @@ def start_fake_server(
         fake_model.write_bytes(b"GGUF")
         log_path = tmp / "requests.log"
         rawlog_path = tmp / "raw.log"
-        extra = list(extra_args)
-        model_arg = [] if "--model" in extra else ["--model", str(fake_model)]
-        args = [*model_arg, "--log", str(log_path), "--rawlog", str(rawlog_path), *extra]
+        stderr_log_path = tmp / "engine.log"
+        trans_extra, merged_env = _translate_offline_engine_args(extra_args, env_overrides=env_overrides)
+        model_arg = [] if "--model" in trans_extra else ["--model", str(fake_model)]
+        args = [*model_arg, "--log", str(log_path), "--rawlog", str(rawlog_path), *trans_extra]
 
         real_popen = server.popen
 
@@ -1556,15 +2750,14 @@ def start_fake_server(
                 new_cmd = [sys.executable, str(vis_script), *cmd[1:]]
             else:
                 new_cmd = [sys.executable, str(eng_script), *cmd[1:]]
-            if env_overrides:
-                env = dict(kw.get("env") or os.environ)
-                env.update(env_overrides)
-                kw["env"] = env
+            env = dict(kw.get("env") or merged_env)
+            env.update(merged_env)
+            kw["env"] = env
             return real_popen(what, new_cmd, role=role, **kw)
 
         tok = tokenizer or ByteTokenizer()
         with mock.patch.object(server, "popen", patched_popen):
-            engine = StrataEngine("strata-poly", args)
+            engine = StrataEngine("strata-poly", args, log=str(stderr_log_path), env=merged_env)
             vis = None
             if vision_cfg is not None:
                 vcfg = {
@@ -1573,7 +2766,7 @@ def start_fake_server(
                     "model": str(tmp / "model.gguf"),
                     **vision_cfg,
                 }
-                vis = server.Vision(vcfg, env=env_overrides)
+                vis = server.Vision(vcfg, env=merged_env)
             svc = Service(engine, tok, ChatTemplate(CHAT_TEMPLATE_PATH), vision=vis)
             if slot_save_path is not None:
                 svc.slot_save_path = str(slot_save_path)
@@ -1596,6 +2789,8 @@ def start_fake_server(
                     engine_script=eng_script,
                     vision_script=vis_script,
                     is_live=False,
+                    stderr_log_path=stderr_log_path,
+                    engine_env=merged_env,
                 )
             finally:
                 httpd.shutdown()
@@ -1615,7 +2810,7 @@ _LIVE_STRIP_VALUE_FLAGS = {
 _LIVE_STRIP_BOOL_FLAGS = {
     "--reuse", "--slotcache", "--slotread", "--readfield", "--drafts",
     "--slow-prefill", "--freeze-gen", "--fake-batch-sample", "--fail-window",
-    "--fail-load", "--non-loop-model", "--no-vram-elastic", "--single-sync",
+    "--fail-load", "--non-loop-model", "--no-vram-elastic",
 }
 
 
@@ -1627,8 +2822,7 @@ def _translate_live_engine_args(
     pin_dir: Path,
     env_overrides: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
-    """Translate suite args into genuine `strata-poly` CLI flags and environment variables."""
-    del cap_flags
+    """Translate suite args into genuine `strata-poly` CLI flags and environment variables (fail-closed)."""
     out: list[str] = ["--model", str(model_path)]
     env = dict(os.environ)
     if env_overrides:
@@ -1650,15 +2844,40 @@ def _translate_live_engine_args(
             out.extend(["--pin-dir", str(pin_dir)])
             i += 1
             continue
+        if tok == "--card-far":
+            env.setdefault("STRATA_POLY_CARD_FAR", "1")
+            i += 1
+            continue
+        if tok == "--vram-ahead":
+            env.setdefault("STRATA_POLY_AHEAD", "1")
+            i += 1
+            continue
         if tok == "--single-sync":
             env.setdefault("STRATA_SINGLE_SYNC", "1")
             i += 1
             continue
+        if tok == "--binary-ipc":
+            env.setdefault("STRATA_BIN_TOK", "1")
+            i += 1
+            continue
+        if tok == "--loopspec":
+            if "--loopspec" not in cap_flags:
+                raise RuntimeError(
+                    "--loopspec requested in live mode, but target strata-poly binary does not advertise --loopspec (M4.3 required)"
+                )
+            out.append("--loopspec")
+            i += 1
+            continue
         if tok == "--draft-model" and i + 1 < len(items):
-            if draft_model_path is not None and draft_model_path.exists():
-                out.extend(["--draft-model", str(draft_model_path)])
-            elif "--batch-mtp" not in out:
-                out.append("--batch-mtp")
+            if draft_model_path is None or not draft_model_path.exists():
+                raise FileNotFoundError(
+                    "--draft-model requested in live mode without an existing --draft-model-path / STRATA_E2E_DRAFT_MODEL_PATH"
+                )
+            if draft_model_path.stat().st_size < 1024 * 1024:
+                raise ValueError(
+                    f"live --draft-model-path {draft_model_path} is too small ({draft_model_path.stat().st_size} B < 1 MiB)"
+                )
+            out.extend(["--draft-model", str(draft_model_path)])
             i += 2
             continue
         if tok in _LIVE_STRIP_VALUE_FLAGS:
@@ -1781,6 +3000,8 @@ def start_live_server(
                 engine_script=Path(exe),
                 vision_script=Path(vcfg["exe"]) if vision_cfg is not None else Path(),
                 is_live=True,
+                stderr_log_path=log_path,
+                engine_env=live_env,
             )
         finally:
             httpd.shutdown()
@@ -1867,7 +3088,7 @@ def run_cli_probe(
 
 
 def run_ctest(build_dir: str | Path, regex: str | None = None, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
-    cmd = ["ctest", "--test-dir", str(build_dir), "--output-on-failure"]
+    cmd = ["ctest", "--test-dir", str(build_dir), "--output-on-failure", "--no-tests=error"]
     if regex:
         cmd += ["-R", regex]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
@@ -1876,33 +3097,68 @@ def run_ctest(build_dir: str | Path, regex: str | None = None, timeout: float = 
 def run_poly_logits_dump(
     logits_dump_bin: str | Path,
     model_path: str | Path,
-    tokens: list[int] | str,
+    tokens: list[int] | Path | str,
     out_dir: str | Path,
     kv: str = "fp16",
-    decode: int | None = None,
+    decode_ids: list[int] | None = None,
     greedy: int = 0,
-    max_context: int = 4096,
+    max_context: int | None = None,
+    fmt: str = "bin",
+    chunk_size: int | None = None,
+    eval_from: int | None = None,
+    eval_count: int | None = None,
+    top_k: int = DEFAULT_TOP_K,
+    prompt_batch: int | None = None,
     extra_args: tuple[str, ...] | list[str] = (),
     timeout: float = 600.0,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    """Execute `poly_logits_dump` and return `(CompletedProcess, prompt_logits.f32, decode_logits.f32)`."""
+    """Execute `poly_logits_dump` via `--tokens-file` & `--format bin` (STPK) or `raw`, verifying STPK header."""
     out_p = Path(out_dir)
     out_p.mkdir(parents=True, exist_ok=True)
-    tok_str = tokens if isinstance(tokens, str) else ",".join(str(int(t)) for t in tokens)
+    if isinstance(tokens, Path):
+        tokens_file = tokens
+        raw_txt = tokens.read_text(encoding="utf-8").replace("\n", ",")
+        n_tokens = sum(1 for t in raw_txt.split(",") if t.strip())
+    else:
+        tok_list = [int(t.strip()) for t in tokens.split(",") if t.strip()] if isinstance(tokens, str) else [int(t) for t in tokens]
+        n_tokens = len(tok_list)
+        tokens_file = out_p / "prompt.ids"
+        tokens_file.write_text(",".join(str(t) for t in tok_list) + "\n", encoding="utf-8")
+
+    eff_ctx = max(int(max_context or 4096), n_tokens + int(greedy) + len(decode_ids or []) + 64)
+    out_target = out_p / "logits.stpk" if fmt == "bin" else (out_p / "logits.jsonl" if fmt == "jsonl" else out_p)
     cmd = [
         str(logits_dump_bin),
         str(model_path),
-        "--tokens", tok_str,
-        "--out", str(out_p),
+        "--tokens-file", str(tokens_file),
+        "--format", fmt,
+        "--out", str(out_target),
         "--kv", kv,
-        "--max-context", str(max_context),
+        "--top-k", str(int(top_k)),
+        "--max-context", str(eff_ctx),
     ]
-    if decode is not None:
-        cmd.extend(["--decode", str(int(decode))])
-    if greedy:
+    eff_pb = prompt_batch if prompt_batch is not None else (max(1024, int(chunk_size)) if chunk_size else None)
+    if eff_pb is not None:
+        cmd.extend(["--prompt-batch", str(int(eff_pb))])
+    if chunk_size is not None:
+        cmd.extend(["--chunk-size", str(int(chunk_size))])
+    if eval_from is not None:
+        cmd.extend(["--eval-from", str(int(eval_from))])
+    if eval_count is not None:
+        cmd.extend(["--eval-count", str(int(eval_count))])
+    if decode_ids:
+        cmd.extend(["--decode", ",".join(str(int(t)) for t in decode_ids)])
+    if greedy > 0:
         cmd.extend(["--greedy", str(int(greedy))])
     cmd.extend(list(extra_args))
+
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    if fmt == "bin":
+        if res.returncode == 0:
+            verify_stpk_header(out_target, min_records=1)
+        return res, out_target, out_target
+    if fmt == "jsonl":
+        return res, out_target, out_target
     return res, out_p / "prompt_logits.f32", out_p / "decode_logits.f32"
 
 
@@ -1934,17 +3190,6 @@ def run_kv_agree(
         cmd.append("--")
         cmd.extend(list(passthrough))
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-
-
-def run_kl_py(ref_f32: str | Path, cand_f32: str | Path, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
-    kl_script = REPO_ROOT / "tools" / "research" / "tools" / "ab-harnesses-2026-10" / "arc" / "kl.py"
-    return subprocess.run(
-        [sys.executable, str(kl_script), str(ref_f32), str(cand_f32)],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
 
 
 def run_bench_enc(
