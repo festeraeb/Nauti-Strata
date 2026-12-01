@@ -23,6 +23,7 @@ class Inkling2 final : public Engine {
 public:
     Inkling2();
     ~Inkling2() override;
+    int unpadded_vocab() const override { return n_unpadded_ > 0 ? n_unpadded_ : n_vocab_; }
     size_t card_row_bytes() const override;
     void save_card_rows(int64_t first, int64_t n, uint8_t* dst) override;
     void load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) override;
