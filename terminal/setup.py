@@ -7602,7 +7602,10 @@ def source_hash(parts) -> str:
     for part in parts:
         top = ROOT if part.startswith("tools/") else engine_src()
         base = top / part
-        for f in [base] if base.is_file() else sorted(x for x in base.rglob("*") if x.is_file()):
+        for f in [base] if base.is_file() else sorted(
+            (x for x in base.rglob("*") if x.is_file()),
+            key=lambda x: x.relative_to(top).as_posix(),
+        ):
             h.update(f.relative_to(top).as_posix().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
 
