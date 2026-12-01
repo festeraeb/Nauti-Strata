@@ -671,7 +671,7 @@ class RsiAutotuneTests(unittest.TestCase):
                 self.assertNotIn("${#", cmd)
                 self.assertNotIn("[@]", cmd)
                 self.assertNotIn("[[", cmd)
-            self.assertIn("CMAKE_MAKE_PROGRAM:FILEPATH=", ninja_cmd)
+            self.assertIn("CMAKE_MAKE_PROGRAM:[^=]*=", ninja_cmd)
             self.assertIn("ninja -C", ninja_cmd)
 
         with mock.patch("tools.research.rsi_autotune.remote.subprocess.run") as mrun:
@@ -715,6 +715,116 @@ class RsiAutotuneTests(unittest.TestCase):
             g_ok = run_static_guards(ex, c, str(repo), str(build))
             self.assertTrue(g_ok.passed, msg=g_ok.reason)
             self.assertEqual(g_ok.metrics["cuda_spills_rc"], 0)
+
+    @unittest.skipIf(os.name == "nt", "POSIX /bin/sh non-mocked _ninja_build_cmd test")
+    def test_ninja_build_cmd_resolves_cmakecache_variants_posix(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log_file = root / "invocations.log"
+            custom_dir = root / "custom_bin"
+            spaced_dir = root / "bin dir"
+            fallback_dir = root / "fallback_bin"
+            custom_dir.mkdir()
+            spaced_dir.mkdir()
+            fallback_dir.mkdir()
+
+            custom_ninja = custom_dir / "custom_ninja"
+            spaced_ninja = spaced_dir / "custom ninja"
+            fallback_ninja = fallback_dir / "ninja"
+
+            for tag, p in (("CUSTOM", custom_ninja), ("SPACED", spaced_ninja), ("FALLBACK", fallback_ninja)):
+                p.write_text(
+                    "#!/bin/sh\n"
+                    f'printf "%s|%s\\n" "{tag}" "$*" >> "{log_file}"\n',
+                    encoding="utf-8",
+                )
+                os.chmod(p, 0o755)
+
+            ex = LocalExecutor()
+            env = {"PATH": f"{fallback_dir}:/usr/bin:/bin"}
+
+            # 1. :UNINITIALIZED=, :FILEPATH=, and :STRING= (with CRLF) resolve custom_ninja
+            for idx, line in enumerate(
+                [
+                    f"//Comment\nCMAKE_MAKE_PROGRAM:UNINITIALIZED={custom_ninja}\n",
+                    f"CMAKE_MAKE_PROGRAM:FILEPATH={custom_ninja}\n",
+                    f"CMAKE_MAKE_PROGRAM:STRING={spaced_ninja}\r\n",
+                ]
+            ):
+                bdir = root / f"build_ok_{idx}"
+                bdir.mkdir()
+                (bdir / "CMakeCache.txt").write_bytes(line.encode("utf-8"))
+                log_file.unlink(missing_ok=True)
+                res = ex.run(_ninja_build_cmd(str(bdir), 8, ["poly_inkling2_test"]), env=env)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                recorded = log_file.read_text(encoding="utf-8").strip()
+                expected_tag = "SPACED" if idx == 2 else "CUSTOM"
+                self.assertTrue(recorded.startswith(f"{expected_tag}|"), msg=recorded)
+                self.assertIn("poly_inkling2_test", recorded)
+
+            # 2. Missing CMakeCache.txt, NOTFOUND, and directory/nonexistent path fall back to ninja
+            missing_dir = root / "build_missing"
+            missing_dir.mkdir()
+            notfound_dir = root / "build_notfound"
+            notfound_dir.mkdir()
+            (notfound_dir / "CMakeCache.txt").write_text(
+                "CMAKE_MAKE_PROGRAM:FILEPATH=CMAKE_MAKE_PROGRAM-NOTFOUND\n",
+                encoding="utf-8",
+            )
+            isdir_build = root / "build_isdir"
+            isdir_build.mkdir()
+            (isdir_build / "CMakeCache.txt").write_text(
+                f"CMAKE_MAKE_PROGRAM:FILEPATH={custom_dir}\n",
+                encoding="utf-8",
+            )
+            noexec_dir = root / "build_missing_bin"
+            noexec_dir.mkdir()
+            (noexec_dir / "CMakeCache.txt").write_text(
+                f"CMAKE_MAKE_PROGRAM:UNINITIALIZED={custom_dir / 'does_not_exist'}\n",
+                encoding="utf-8",
+            )
+
+            for bdir in (missing_dir, notfound_dir, isdir_build, noexec_dir):
+                log_file.unlink(missing_ok=True)
+                res = ex.run(_ninja_build_cmd(str(bdir), 4, ["poly_iq3_lanes_test"]), env=env)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                recorded = log_file.read_text(encoding="utf-8").strip()
+                self.assertTrue(recorded.startswith("FALLBACK|"), msg=f"{bdir.name}: {recorded}")
+                self.assertIn("poly_iq3_lanes_test", recorded)
+
+    def test_validate_params_rejects_non_finite_float(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = make_sample_contract(Path(td))
+            data = json.loads(p.read_text(encoding="utf-8"))
+            data["allowed_params"] = [
+                {
+                    "name": "STRATA_BOUNDED_F",
+                    "kind": "env",
+                    "dtype": "float",
+                    "default": 0.5,
+                    "min_value": 0.0,
+                    "max_value": 1.0,
+                },
+                {
+                    "name": "STRATA_UNBOUNDED_F",
+                    "kind": "env",
+                    "dtype": "float",
+                    "default": 1.0,
+                },
+            ]
+            p.write_text(json.dumps(data), encoding="utf-8")
+            c = load_contract(p)
+
+            ok_num, _, resolved = validate_params(c, {"STRATA_BOUNDED_F": "0.5", "STRATA_UNBOUNDED_F": 0.5})
+            self.assertTrue(ok_num)
+            self.assertAlmostEqual(resolved["STRATA_BOUNDED_F"], 0.5)
+            self.assertAlmostEqual(resolved["STRATA_UNBOUNDED_F"], 0.5)
+
+            for bad in ("nan", float("nan"), "inf", "-inf", float("inf"), float("-inf")):
+                for key in ("STRATA_BOUNDED_F", "STRATA_UNBOUNDED_F"):
+                    ok_bad, msg_bad, _ = validate_params(c, {key: bad})
+                    self.assertFalse(ok_bad, msg=f"{key}={bad!r} unexpectedly passed")
+                    self.assertIn("non-finite float", msg_bad)
 
 
 if __name__ == "__main__":

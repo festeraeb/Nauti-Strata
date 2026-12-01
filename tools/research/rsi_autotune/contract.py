@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -189,6 +190,8 @@ def validate_params(contract: TaskContract, params: dict[str, Any] | None) -> tu
                 if isinstance(v, bool):
                     raise ValueError("bool is not float")
                 val = float(v)
+                if not math.isfinite(val):
+                    raise ValueError("non-finite float")
             elif spec.dtype == "bool":
                 if isinstance(v, bool):
                     val = v

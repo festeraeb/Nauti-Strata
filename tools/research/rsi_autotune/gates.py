@@ -351,8 +351,8 @@ def _ninja_build_cmd(build_dir: str, ninja_jobs: int, targets: list[str]) -> str
     tgt_str = " ".join(shlex.quote(t) for t in targets)
     cache_path = shlex.quote(f"{build_dir}/CMakeCache.txt")
     return (
-        f"NINJA_BIN=$(sed -n 's/^CMAKE_MAKE_PROGRAM:FILEPATH=//p' {cache_path} 2>/dev/null | head -n 1); "
-        f'if [ -n "$NINJA_BIN" ] && [ -x "$NINJA_BIN" ]; then '
+        f"NINJA_BIN=$(sed -n 's/^CMAKE_MAKE_PROGRAM:[^=]*=//p' {cache_path} 2>/dev/null | head -n 1 | tr -d '\\r'); "
+        f'if case "$NINJA_BIN" in "") false;; */*) [ -f "$NINJA_BIN" ] && [ -x "$NINJA_BIN" ];; *) command -v "$NINJA_BIN" >/dev/null 2>&1;; esac; then '
         f'"$NINJA_BIN" -C {q_build} -j {int(ninja_jobs)} {tgt_str}; '
         f"else ninja -C {q_build} -j {int(ninja_jobs)} {tgt_str}; fi"
     )
