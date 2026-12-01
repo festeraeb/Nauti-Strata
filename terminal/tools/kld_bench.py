@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import itertools
 import json
 import math
 import pathlib
@@ -97,6 +98,54 @@ def read_stpk_header(f) -> StpkHeader:
     return StpkHeader(version, hbytes, top_k, n_vocab, n_records, flags, rec_bytes, start_pos)
 
 
+class _StpkStream:
+    def __init__(self, path: str | pathlib.Path, hdr: StpkHeader, f) -> None:
+        self._path = path
+        self._hdr = hdr
+        self._f = f
+        self._count = 0
+        self._done = False
+
+    def __iter__(self) -> _StpkStream:
+        return self
+
+    def __next__(self) -> StpkRecord:
+        if self._f is None or self._done:
+            raise StopIteration
+        rec_bytes = self._hdr.record_bytes
+        k = self._hdr.top_k
+        try:
+            buf = self._f.read(rec_bytes)
+            if not buf:
+                self._done = True
+                if self._hdr.n_records != self._count:
+                    raise ValueError(
+                        f"{self._path}: STPK header n_records={self._hdr.n_records} "
+                        f"does not match actual records={self._count}"
+                    )
+                raise StopIteration
+            if len(buf) < rec_bytes:
+                raise ValueError(f"{self._path}: truncated STPK record ({len(buf)} < {rec_bytes} bytes)")
+            pos, tok_id, tgt_id, tgt_lp, lse, tail = STPK_REC_PREFIX.unpack_from(buf, 0)
+            ids = np.frombuffer(buf, dtype="<i4", count=k, offset=24).astype(np.int64, copy=True)
+            lps = np.frombuffer(buf, dtype="<f4", count=k, offset=24 + 4 * k).astype(np.float64, copy=True)
+            self._count += 1
+            return StpkRecord(pos, tok_id, tgt_id, float(tgt_lp), float(lse), float(tail), ids, lps)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._f is not None:
+            try:
+                self._f.close()
+            finally:
+                self._f = None
+
+    def __del__(self) -> None:
+        self.close()
+
+
 def iter_stpk(path: str | pathlib.Path) -> tuple[StpkHeader, Iterator[StpkRecord]]:
     """Open an STPK v1 file and stream records in O(K) memory."""
     f = open(path, "rb")
@@ -106,25 +155,7 @@ def iter_stpk(path: str | pathlib.Path) -> tuple[StpkHeader, Iterator[StpkRecord
         f.close()
         raise
 
-    rec_bytes = hdr.record_bytes
-    k = hdr.top_k
-
-    def _gen() -> Iterator[StpkRecord]:
-        try:
-            while True:
-                buf = f.read(rec_bytes)
-                if not buf:
-                    break
-                if len(buf) < rec_bytes:
-                    raise ValueError(f"{path}: truncated STPK record ({len(buf)} < {rec_bytes} bytes)")
-                pos, tok_id, tgt_id, tgt_lp, lse, tail = STPK_REC_PREFIX.unpack_from(buf, 0)
-                ids = np.frombuffer(buf, dtype="<i4", count=k, offset=24).astype(np.int64, copy=True)
-                lps = np.frombuffer(buf, dtype="<f4", count=k, offset=24 + 4 * k).astype(np.float64, copy=True)
-                yield StpkRecord(pos, tok_id, tgt_id, float(tgt_lp), float(lse), float(tail), ids, lps)
-        finally:
-            f.close()
-
-    return hdr, _gen()
+    return hdr, _StpkStream(path, hdr, f)
 
 
 def write_stpk(path: str | pathlib.Path, hdr: StpkHeader, records: list[StpkRecord]) -> None:
@@ -230,7 +261,7 @@ class BucketAcc:
     def add(self, pos: int, kld: float, top1_eq: bool, r_tgt_lp: float, c_tgt_lp: float, has_target: bool) -> None:
         self.n += 1
         self.sum_kld += kld
-        if kld >= self.max_kld:
+        if self.n == 1 or kld > self.max_kld:
             self.max_kld = kld
             self.max_kld_pos = pos
         if top1_eq:
@@ -304,40 +335,40 @@ def score_pair(
 
     r_hdr, r_iter = iter_stpk(ref_path)
     c_hdr, c_iter = iter_stpk(cand_path)
-    if r_hdr.n_vocab != c_hdr.n_vocab:
-        raise ValueError(f"n_vocab mismatch: ref={r_hdr.n_vocab} vs cand={c_hdr.n_vocab} ({cand_path})")
-
-    n_seen = 0
-    for r_rec, c_rec in zip(r_iter, c_iter):
-        if r_rec.pos != c_rec.pos:
-            raise ValueError(f"position mismatch at index {n_seen}: ref={r_rec.pos} vs cand={c_rec.pos}")
-        if r_rec.target_token_id != c_rec.target_token_id:
+    try:
+        if r_hdr.n_vocab != c_hdr.n_vocab:
+            raise ValueError(f"n_vocab mismatch: ref={r_hdr.n_vocab} vs cand={c_hdr.n_vocab} ({cand_path})")
+        if r_hdr.n_records != c_hdr.n_records:
             raise ValueError(
-                f"target_token_id mismatch at pos {r_rec.pos}: ref={r_rec.target_token_id} vs cand={c_rec.target_token_id}"
+                f"n_records mismatch: ref={r_hdr.n_records} ({ref_path}) vs cand={c_hdr.n_records} ({cand_path})"
             )
-        kld = sparse_kld_pos(r_rec, c_rec, r_hdr.n_vocab)
-        r_top1 = int(r_rec.topk_ids[0]) if len(r_rec.topk_ids) > 0 else -1
-        c_top1 = int(c_rec.topk_ids[0]) if len(c_rec.topk_ids) > 0 else -1
-        top1_eq = r_top1 == c_top1
-        has_tgt = r_rec.target_token_id >= 0
 
-        overall.add(r_rec.pos, kld, top1_eq, r_rec.target_logp, c_rec.target_logp, has_tgt)
-        for acc in accs:
-            if acc.lo <= r_rec.pos < acc.hi:
-                acc.add(r_rec.pos, kld, top1_eq, r_rec.target_logp, c_rec.target_logp, has_tgt)
-        n_seen += 1
+        n_seen = 0
+        for r_rec, c_rec in itertools.zip_longest(r_iter, c_iter, fillvalue=None):
+            if r_rec is None:
+                raise ValueError(f"cand ({cand_path}) has more records than ref ({ref_path}) at index {n_seen}")
+            if c_rec is None:
+                raise ValueError(f"ref ({ref_path}) has more records than cand ({cand_path}) at index {n_seen}")
+            if r_rec.pos != c_rec.pos:
+                raise ValueError(f"position mismatch at index {n_seen}: ref={r_rec.pos} vs cand={c_rec.pos}")
+            if r_rec.target_token_id != c_rec.target_token_id:
+                raise ValueError(
+                    f"target_token_id mismatch at pos {r_rec.pos}: ref={r_rec.target_token_id} vs cand={c_rec.target_token_id}"
+                )
+            kld = sparse_kld_pos(r_rec, c_rec, r_hdr.n_vocab)
+            r_top1 = int(r_rec.topk_ids[0]) if len(r_rec.topk_ids) > 0 else -1
+            c_top1 = int(c_rec.topk_ids[0]) if len(c_rec.topk_ids) > 0 else -1
+            top1_eq = r_top1 == c_top1
+            has_tgt = r_rec.target_token_id >= 0
 
-    # Ensure neither stream had trailing records
-    try:
-        next(r_iter)
-        raise ValueError(f"ref has more records than cand ({cand_path})")
-    except StopIteration:
-        pass
-    try:
-        next(c_iter)
-        raise ValueError(f"cand ({cand_path}) has more records than ref")
-    except StopIteration:
-        pass
+            overall.add(r_rec.pos, kld, top1_eq, r_rec.target_logp, c_rec.target_logp, has_tgt)
+            for acc in accs:
+                if acc.lo <= r_rec.pos < acc.hi:
+                    acc.add(r_rec.pos, kld, top1_eq, r_rec.target_logp, c_rec.target_logp, has_tgt)
+            n_seen += 1
+    finally:
+        r_iter.close()
+        c_iter.close()
 
     return {
         "ref": str(ref_path),
@@ -360,10 +391,13 @@ def format_score_markdown(results: list[tuple[str, dict]], bucket_names: list[st
             b = res["buckets"].get(bname)
             if not b or b["count"] == 0:
                 continue
+            ref_ppl_s = f"{b['ref_ppl']:.4f}" if b["ref_ppl"] is not None else "N/A"
+            cand_ppl_s = f"{b['ppl']:.4f}" if b["ppl"] is not None else "N/A"
+            dppl_s = f"{b['rel_ppl_pct']:+.3f}%" if b["rel_ppl_pct"] is not None else "N/A"
             lines.append(
                 f"| {label} | {bname} | {b['count']} | {b['mean_kld']:.6e} | "
                 f"{b['max_kld']:.4e} (@{b['max_kld_pos']}) | {b['top1_agree_pct']:.2f}% | "
-                f"{b['ref_ppl']:.4f} | {b['ppl']:.4f} | {b['rel_ppl_pct']:+.3f}% |"
+                f"{ref_ppl_s} | {cand_ppl_s} | {dppl_s} |"
             )
     return "\n".join(lines) + "\n"
 
@@ -465,32 +499,56 @@ def dense_kl_from_raw(ref_raw: pathlib.Path, cand_raw: pathlib.Path, n_vocab: in
     for r in range(rows):
         a = a_mat[r]
         b = b_mat[r]
-        finite = np.isfinite(a) & np.isfinite(b)
-        af = a[finite]
-        bf = b[finite]
+        finite_a = np.isfinite(a)
+        if not np.any(finite_a):
+            kls.append(0.0)
+            top1s.append(not np.any(np.isfinite(b)))
+            continue
+        finite_b = np.isfinite(b)
+        if not np.any(finite_b):
+            kls.append(float("inf"))
+            top1s.append(False)
+            continue
+        af = a[finite_a]
         ma = af.max()
-        mb = bf.max()
         la = af - ma - np.log(np.exp(af - ma).sum())
-        lb = bf - mb - np.log(np.exp(bf - mb).sum())
         pa = np.exp(la)
-        kls.append(max(0.0, float((pa * (la - lb)).sum())))
-        top1s.append(int(np.argmax(af)) == int(np.argmax(bf)))
+
+        bf_all = b[finite_b]
+        mb = bf_all.max()
+        lse_b = mb + np.log(np.exp(bf_all - mb).sum())
+
+        bf_on_a = b[finite_a]
+        lb_on_a = np.where(np.isfinite(bf_on_a), bf_on_a - lse_b, math.log(1e-15))
+        kls.append(max(0.0, float((pa * (la - lb_on_a)).sum())))
+
+        a_top = int(np.flatnonzero(finite_a)[int(np.argmax(af))])
+        b_top = int(np.flatnonzero(finite_b)[int(np.argmax(bf_all))])
+        top1s.append(a_top == b_top)
     return kls, top1s
 
 
 def cmd_dense_check(args: argparse.Namespace) -> int:
     r_hdr, r_it = iter_stpk(args.ref_stpk)
     c_hdr, c_it = iter_stpk(args.cand_stpk)
-    n_vocab = args.vocab or r_hdr.n_vocab
-    if r_hdr.n_vocab != n_vocab or c_hdr.n_vocab != n_vocab:
-        raise ValueError(f"vocab mismatch: stpk ref={r_hdr.n_vocab}, cand={c_hdr.n_vocab}, expected={n_vocab}")
+    try:
+        n_vocab = args.vocab or r_hdr.n_vocab
+        if r_hdr.n_vocab != n_vocab or c_hdr.n_vocab != n_vocab:
+            raise ValueError(f"vocab mismatch: stpk ref={r_hdr.n_vocab}, cand={c_hdr.n_vocab}, expected={n_vocab}")
+        if r_hdr.n_records != c_hdr.n_records:
+            raise ValueError(f"n_records mismatch: stpk ref={r_hdr.n_records} vs cand={c_hdr.n_records}")
 
-    dense_kls, dense_top1 = dense_kl_from_raw(pathlib.Path(args.ref_raw), pathlib.Path(args.cand_raw), n_vocab)
-    sparse_kls = []
-    sparse_top1 = []
-    for r_rec, c_rec in zip(r_it, c_it):
-        sparse_kls.append(sparse_kld_pos(r_rec, c_rec, n_vocab))
-        sparse_top1.append(int(r_rec.topk_ids[0]) == int(c_rec.topk_ids[0]))
+        dense_kls, dense_top1 = dense_kl_from_raw(pathlib.Path(args.ref_raw), pathlib.Path(args.cand_raw), n_vocab)
+        sparse_kls = []
+        sparse_top1 = []
+        for idx, (r_rec, c_rec) in enumerate(itertools.zip_longest(r_it, c_it, fillvalue=None)):
+            if r_rec is None or c_rec is None:
+                raise ValueError(f"STPK length mismatch in dense-check at index {idx}")
+            sparse_kls.append(sparse_kld_pos(r_rec, c_rec, n_vocab))
+            sparse_top1.append(int(r_rec.topk_ids[0]) == int(c_rec.topk_ids[0]))
+    finally:
+        r_it.close()
+        c_it.close()
 
     if len(dense_kls) != len(sparse_kls):
         raise ValueError(f"row count mismatch: dense={len(dense_kls)} vs sparse={len(sparse_kls)}")

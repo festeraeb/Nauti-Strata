@@ -443,11 +443,13 @@ int main(int argc, char** argv) {
             strata::poly::SparseRecord rec;
             std::string jline;
             int32_t last_greedy = 0;
+            size_t records_written = 0;
 
             auto emit_row = [&](uint32_t pos, int32_t token_id, int32_t target_id, const float* row_logits) {
                 if (format == "raw") {
                     put(rf, row_logits, (size_t) nw, out_path);
                     last_greedy = likeliest(row_logits, nw);
+                    ++records_written;
                     return;
                 }
                 strata::poly::summarize_sparse_logits(row_logits, nw, eff_top_k, pos, token_id, target_id, scratch, rec);
@@ -459,6 +461,7 @@ int main(int argc, char** argv) {
                     if (std::fwrite(jline.data(), 1, jline.size(), jf) != jline.size())
                         throw std::runtime_error("cannot write " + out_path);
                 }
+                ++records_written;
             };
 
             // 2. Chunked eval_all_logits across [eval_from, eval_end)
@@ -478,16 +481,20 @@ int main(int argc, char** argv) {
 
             // 3. Optional decode / greedy tail
             if (!decode.empty() || greedy > 0) {
-                for (size_t p = eval_end; p < prompt.size();) {
-                    const int m = (int) std::min(prompt.size() - p, (size_t) e->max_rows());
-                    e->eval_all_logits(prompt.data() + p, m, [&](int off, int count, const float* block) {
-                        for (int r = 0; r < count; ++r) {
-                            const size_t pos = p + (size_t) off + (size_t) r;
-                            const int32_t target = (pos + 1 < prompt.size()) ? prompt[pos + 1] : -1;
-                            emit_row((uint32_t) pos, prompt[pos], target, block + (size_t) r * (size_t) nv_full);
+                if (eval_end < prompt.size()) {
+                    const size_t read_end = greedy > 0 ? prompt.size() - 1 : prompt.size();
+                    if (eval_end < read_end) {
+                        for (size_t i = eval_end; i < read_end;) {
+                            const int m = (int) std::min(read_end - i, (size_t) e->max_read());
+                            e->read(prompt.data() + i, m);
+                            i += (size_t) m;
                         }
-                    });
-                    p += (size_t) m;
+                        e->end_read();
+                    }
+                    if (greedy > 0) {
+                        e->eval(&prompt.back(), 1, true);
+                        last_greedy = likeliest(e->logits(), nw);
+                    }
                 }
                 for (size_t k = 0; k < decode.size() + (size_t) greedy; ++k) {
                     const int32_t t = k < decode.size() ? decode[k] : last_greedy;
@@ -503,10 +510,9 @@ int main(int argc, char** argv) {
             if (rf) finish(rf, out_path);
 
             const double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-            const size_t total_eval = (eval_end - (size_t) eval_from) + decode.size() + (size_t) greedy;
             std::fprintf(stderr, "wrote %zu records to %s in %.2f s (%.1f tok/s, top_k=%d, vocab=%d)\n",
-                         total_eval, out_path.c_str(), elapsed_s,
-                         elapsed_s > 0.0 ? (double) total_eval / elapsed_s : 0.0, eff_top_k, nw);
+                         records_written, out_path.c_str(), elapsed_s,
+                         elapsed_s > 0.0 ? (double) records_written / elapsed_s : 0.0, eff_top_k, nw);
         }
 
         const strata::poly::Stats& st = e->stats();

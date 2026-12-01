@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import pathlib
+import struct
 import sys
 import tempfile
 import unittest
@@ -98,11 +99,12 @@ class TestKldBench(unittest.TestCase):
             kld_bench.write_stpk(ref_p, hdr, recs)
             res = kld_bench.score_pair(ref_p, ref_p)
             self.assertEqual(res["n_records"], len(positions))
-            for bname in ("0-4K", "4-16K", "16-32K", "overall"):
+            for bname, exp_max_pos in (("0-4K", 0), ("4-16K", 4096), ("16-32K", 16384), ("overall", 0)):
                 b = res["buckets"][bname]
                 self.assertEqual(b["count"], 2 if bname != "overall" else 6)
                 self.assertEqual(b["mean_kld"], 0.0)
                 self.assertEqual(b["max_kld"], 0.0)
+                self.assertEqual(b["max_kld_pos"], exp_max_pos)
                 self.assertAlmostEqual(b["top1_agree_pct"], 100.0, places=12)
                 self.assertAlmostEqual(b["delta_ppl"], 0.0, places=12)
 
@@ -161,6 +163,92 @@ class TestKldBench(unittest.TestCase):
             kld_bench.write_stpk(p2, hdr, recs2)
             with self.assertRaises(ValueError):
                 kld_bench.score_pair(p1, p2)
+
+    def test_length_mismatch_raises(self):
+        rng = np.random.default_rng(7)
+        _, hdr_n1, recs_n1 = _make_dense_logits_and_stpk(rng, n_pos=5, n_vocab=256, top_k=16)
+        _, hdr_n, recs_n = _make_dense_logits_and_stpk(rng, n_pos=4, n_vocab=256, top_k=16)
+        for i in range(4):
+            recs_n[i] = recs_n1[i]
+        with tempfile.TemporaryDirectory() as td:
+            p_n1 = pathlib.Path(td) / "n1.stpk"
+            p_n = pathlib.Path(td) / "n.stpk"
+            kld_bench.write_stpk(p_n1, hdr_n1, recs_n1)
+            kld_bench.write_stpk(p_n, hdr_n, recs_n)
+            # Both len(ref) == len(cand) + 1 and len(cand) == len(ref) + 1 must raise ValueError
+            with self.assertRaises(ValueError):
+                kld_bench.score_pair(p_n1, p_n)
+            with self.assertRaises(ValueError):
+                kld_bench.score_pair(p_n, p_n1)
+
+            # Also verify zip_longest catches stream mismatch even when headers claim equal n_records
+            p_n_spoof = pathlib.Path(td) / "n_spoof.stpk"
+            raw = bytearray(p_n.read_bytes())
+            struct.pack_into("<I", raw, 20, 5)
+            p_n_spoof.write_bytes(bytes(raw))
+            with self.assertRaises(ValueError):
+                kld_bench.score_pair(p_n1, p_n_spoof)
+            with self.assertRaises(ValueError):
+                kld_bench.score_pair(p_n_spoof, p_n1)
+
+    def test_truncated_and_unclosed_stpk_raise(self):
+        rng = np.random.default_rng(11)
+        _, hdr, recs = _make_dense_logits_and_stpk(rng, n_pos=7, n_vocab=256, top_k=16)
+        rec_bytes = 24 + 8 * 16
+        with tempfile.TemporaryDirectory() as td:
+            p_full = pathlib.Path(td) / "full.stpk"
+            kld_bench.write_stpk(p_full, hdr, recs)
+            full_bytes = p_full.read_bytes()
+
+            # Clean-boundary-truncated: hdr.n_records=7, actual=4
+            p_trunc = pathlib.Path(td) / "trunc.stpk"
+            p_trunc.write_bytes(full_bytes[: 64 + 4 * rec_bytes])
+            with self.assertRaises(ValueError):
+                _, it = kld_bench.iter_stpk(p_trunc)
+                list(it)
+            with self.assertRaises(ValueError):
+                kld_bench.score_pair(p_trunc, p_trunc)
+
+            # Unclosed/crashed non-empty file: hdr.n_records=0, actual=7
+            p_unclosed = pathlib.Path(td) / "unclosed.stpk"
+            raw = bytearray(full_bytes)
+            struct.pack_into("<I", raw, 20, 0)
+            p_unclosed.write_bytes(bytes(raw))
+            with self.assertRaises(ValueError):
+                _, it = kld_bench.iter_stpk(p_unclosed)
+                list(it)
+            with self.assertRaises(ValueError):
+                kld_bench.score_pair(p_unclosed, p_unclosed)
+
+    def test_format_score_markdown_without_targets(self):
+        rng = np.random.default_rng(23)
+        _, hdr, recs = _make_dense_logits_and_stpk(rng, n_pos=3, n_vocab=256, top_k=16)
+        for rec in recs:
+            rec.target_token_id = -1
+            rec.target_logp = float("-inf")
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "notgt.stpk"
+            kld_bench.write_stpk(p, hdr, recs)
+            res = kld_bench.score_pair(p, p)
+            self.assertIsNone(res["buckets"]["0-4K"]["ref_ppl"])
+            self.assertIsNone(res["buckets"]["0-4K"]["ppl"])
+            self.assertIsNone(res["buckets"]["0-4K"]["rel_ppl_pct"])
+            md = kld_bench.format_score_markdown([("notgt", res)], ["0-4K", "overall"])
+            self.assertIn("| N/A | N/A | N/A |", md)
+
+    def test_dense_kl_from_raw_cand_neginf_on_ref_finite(self):
+        ref = np.array([[2.0, 0.0, -np.inf, -np.inf]], dtype=np.float32)
+        cand = np.array([[2.0, -np.inf, -np.inf, -np.inf]], dtype=np.float32)
+        with tempfile.TemporaryDirectory() as td:
+            p_ref = pathlib.Path(td) / "ref.f32"
+            p_cand = pathlib.Path(td) / "cand.f32"
+            ref.tofile(p_ref)
+            cand.tofile(p_cand)
+            kls, top1s = kld_bench.dense_kl_from_raw(p_ref, p_cand, 4)
+            self.assertEqual(len(kls), 1)
+            self.assertTrue(math.isfinite(kls[0]))
+            self.assertGreater(kls[0], 0.0)
+            self.assertEqual(top1s, [True])
 
     def test_deterministic_corpus_text(self):
         t1, s1 = kld_bench.build_corpus_text(REPO_ROOT)
