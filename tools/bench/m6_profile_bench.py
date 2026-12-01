@@ -70,20 +70,29 @@ def _stats_ms(values_ms: list[float]) -> dict:
 
 
 def _resolve_tokenizer_and_template(tokenizer_dir: str | None) -> tuple[object, ChatTemplate, str]:
-    candidates: list[Path] = []
-    if tokenizer_dir:
-        candidates.append(Path(tokenizer_dir))
-    candidates.extend([
+    tpl_path = TERMINAL_DIR / "serve" / "chat_template.jinja"
+    if tokenizer_dir is not None:
+        if tokenizer_dir.strip().lower() in ("byte", "bytetokenizer"):
+            return ByteTokenizer(), ChatTemplate(tpl_path), "ByteTokenizer"
+        cand = Path(tokenizer_dir)
+        has_vocab = (cand / "vocab.json").exists() or (cand / "tokenizer.json").exists()
+        if not cand.is_dir() or not has_vocab or not (cand / "chat_template.jinja").exists():
+            raise FileNotFoundError(f"Explicit --tokenizer-dir not found: {tokenizer_dir}")
+        tok = load_tokenizer(cand)
+        if tok is None:
+            raise FileNotFoundError(f"Explicit --tokenizer-dir not found: {tokenizer_dir}")
+        return tok, ChatTemplate(cand / "chat_template.jinja"), str(cand)
+
+    candidates = [
         REPO_ROOT / "work" / "bench" / "poly8-laptop" / "p8-data" / "packs" / "qwen36-ud-q3_k_m" / "tokenizer",
         REPO_ROOT.parent / "bench" / "poly8-laptop" / "p8-data" / "packs" / "qwen36-ud-q3_k_m" / "tokenizer",
-    ])
+    ]
     for cand in candidates:
         if (cand / "vocab.json").exists() and (cand / "chat_template.jinja").exists():
             tok = load_tokenizer(cand)
             tpl = ChatTemplate(cand / "chat_template.jinja")
             if tok is not None:
                 return tok, tpl, str(cand)
-    tpl_path = TERMINAL_DIR / "serve" / "chat_template.jinja"
     return ByteTokenizer(), ChatTemplate(tpl_path), "ByteTokenizer"
 
 
@@ -472,11 +481,38 @@ int main() {
 def _find_vcvars64() -> str | None:
     if os.name != "nt":
         return None
-    for ver in ("18", "17", "2022", "2019"):
-        for ed in ("Community", "Professional", "Enterprise", "BuildTools"):
-            cand = Path(f"C:/Program Files/Microsoft Visual Studio/{ver}/{ed}/VC/Auxiliary/Build/vcvars64.bat")
-            if cand.exists():
-                return str(cand)
+    for root in (
+        os.environ.get("ProgramFiles", "C:/Program Files"),
+        os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)"),
+    ):
+        for ver in ("18", "17", "2022", "2019"):
+            for ed in ("Community", "Professional", "Enterprise", "BuildTools"):
+                cand = Path(root) / "Microsoft Visual Studio" / ver / ed / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+                if cand.exists():
+                    return str(cand)
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if vswhere.exists():
+        try:
+            inst = subprocess.check_output(
+                [
+                    str(vswhere),
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                text=True,
+                timeout=10,
+            ).strip()
+            if inst:
+                cand = Path(inst.splitlines()[0].strip()) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+                if cand.exists():
+                    return str(cand)
+        except Exception:  # noqa: BLE001
+            pass
     return None
 
 
@@ -485,12 +521,16 @@ def _build_cpp_parse_probe(tmp_dir: Path) -> Path | None:
     src.write_text(_CPP_PARSE_PROBE, encoding="utf-8")
     exe = tmp_dir / ("parse_ids_probe.exe" if os.name == "nt" else "parse_ids_probe")
     if shutil.which("cl"):
-        r = subprocess.run(["cl", "/nologo", "/O2", "/EHsc", str(src), f"/Fe:{exe}"], cwd=str(tmp_dir), capture_output=True, text=True)
+        r = subprocess.run(["cl", "/nologo", "/O2", "/EHsc", "/std:c++17", str(src), f"/Fe:{exe}"], cwd=str(tmp_dir), capture_output=True, text=True)
         return exe if r.returncode == 0 and exe.exists() else None
     vcvars = _find_vcvars64()
     if vcvars:
-        cmd = f'call "{vcvars}" >nul && cl /nologo /O2 /EHsc "{src}" /Fe:"{exe}"'
-        r = subprocess.run(["cmd", "/c", cmd], cwd=str(tmp_dir), capture_output=True, text=True)
+        bat_path = tmp_dir / "build_probe.bat"
+        bat_path.write_text(
+            f'@echo off\r\ncall "{vcvars}" >nul\r\nif errorlevel 1 exit /b %errorlevel%\r\ncl /nologo /O2 /EHsc /std:c++17 "{src}" /Fe:"{exe}"\r\n',
+            encoding="utf-8",
+        )
+        r = subprocess.run(["cmd", "/c", str(bat_path)], cwd=str(tmp_dir), capture_output=True, text=True)
         return exe if r.returncode == 0 and exe.exists() else None
     for cxx in ("clang++", "g++"):
         if shutil.which(cxx):
