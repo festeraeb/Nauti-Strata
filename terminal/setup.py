@@ -4211,8 +4211,11 @@ def gguf_dir_shards(folder: Path, fam: dict, model: str) -> list[Path]:
     first = folder / model_file(fam, model, 1)
     if not first.exists():
         found = sorted(p for p in folder.glob("*-00001-of-*.gguf") if SHARD_NAME.search(p.name))
-        # (not the files of a catalog choice with the same quant name but another layout: the v3.1 UD-IQ4_XS (four shards) is not the pinned UD-IQ4_XS (three))
-        other = lambda p: (c := gguf_choice(p.name)) is not None and c[1] != model and model_quant(c[1]).lower() == model_quant(model).lower()   # noqa: E731
+        # (not the files of a catalog choice with the same quant name but another layout: the v3.1 UD-IQ4_XS (four shards) is not the pinned UD-IQ4_XS (three);
+        # and, for a family with sizes of its own ("models": Inkling 2, ...), no catalog file at all: Swift 1.5's IQ3_S shards are not
+        # Inkling 2's IQ3_S, and its pinned SHA-256 table does not know them)
+        other = lambda p: (c := gguf_choice(p.name)) is not None and (
+            "models" in fam or c[1] != model and model_quant(c[1]).lower() == model_quant(model).lower())   # noqa: E731
         found = [p for p in found if not other(p)]
         mine = [p for p in found if model.lower() in p.name.lower() or model_quant(model).lower() in p.name.lower()]
         pick = mine if mine else found

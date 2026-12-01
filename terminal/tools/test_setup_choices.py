@@ -126,6 +126,16 @@ class GgufDirShards(unittest.TestCase):
         self.assertEqual(self.shards(names + other), names)           # the one with the size in its name
         self.assertEqual(self.shards(other, model="Q2_0"), other)
 
+    def test_not_another_familys_shards_for_a_family_with_its_own_sizes(self):
+        # Swift 1.5's IQ3_S shards in the folder are not Inkling 2's IQ3_S (one file of its own name): taking them failed later on
+        # Inkling's pinned SHA-256 table with a KeyError on the Swift file name
+        swift = ["Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+                 "Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"]
+        self.assertEqual(self.shards(swift, "inkling", "IQ3_S"), ["Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"])
+        self.assertEqual(self.shards(swift + ["Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"], "inkling", "IQ3_S"),
+                         ["Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"])
+        self.assertEqual(self.shards(swift, "swift", "IQ3_S"), swift)            # its own family still finds them
+
     def test_nothing_recognisable_keeps_the_published_names(self):
         want = ["Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
                 "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"]
