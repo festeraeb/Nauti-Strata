@@ -242,11 +242,9 @@ class WinGpuLock:
 
     def acquire(self, fail_immediately: bool = False) -> bool:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # Open r+b if exists, else a+b so we don't truncate while another process reads/locks.
-        if self.path.exists():
-            self._fp = open(self.path, "r+b", buffering=0)
-        else:
-            self._fp = open(self.path, "a+b", buffering=0)
+        # Open/create without O_APPEND so seek(0); write(...) overwrites offset 0 cleanly.
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_BINARY, 0o666)
+        self._fp = os.fdopen(fd, "r+b", buffering=0)
         ov = _OVERLAPPED_DUMMY()
         ov.Offset = self.LOCK_OFFSET
         ov.OffsetHigh = 0
@@ -471,7 +469,7 @@ class PdhMonitor:
         self.q_proc = wt.HANDLE()
         self.sys_counters: dict[str, wt.HANDLE] = {}
         self.proc_counters: dict[str, wt.HANDLE] = {}
-        self._last_proc_pid: int | None = None
+        self._last_proc_pids: tuple[int | None, tuple[int, ...]] = (None, ())
         self._open_sys_query()
         self._open_proc_query()
 
@@ -541,7 +539,7 @@ class PdhMonitor:
                 out.append((item.szName.lower(), float(item.FmtValue.doubleValue)))
         return out
 
-    def sample(self, target_pid: int | None) -> dict[str, Any]:
+    def sample(self, target_pid: int | None, hog_pids: list[int] | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {}
         if self.q_sys:
             self.pdh.PdhCollectQueryData(self.q_sys)
@@ -569,30 +567,43 @@ class PdhMonitor:
             if matched_shr:
                 out["wddm_sys_shared_mib"] = shr_sum / (1024 * 1024)
 
-        if target_pid != self._last_proc_pid:
-            self._last_proc_pid = target_pid
-            if target_pid is not None:
+        hog_tuple = tuple(hog_pids or ())
+        pids_now = (target_pid, hog_tuple)
+        if pids_now != self._last_proc_pids:
+            self._last_proc_pids = pids_now
+            if target_pid is not None or hog_tuple:
                 self._open_proc_query()
 
-        if self.q_proc and target_pid is not None:
+        if self.q_proc and (target_pid is not None or hog_tuple):
             self.pdh.PdhCollectQueryData(self.q_proc)
-            pid_tag = f"pid_{target_pid}_"
             p_ded_items = self._read_array(self.proc_counters.get("gpu_proc_ded"))
             p_shr_items = self._read_array(self.proc_counters.get("gpu_proc_shr"))
-            p_ded = [v for n, v in p_ded_items if pid_tag in n and (not self.luid_prefix or self.luid_prefix in n)]
-            p_shr = [v for n, v in p_shr_items if pid_tag in n and (not self.luid_prefix or self.luid_prefix in n)]
-            if not p_ded and not p_shr:
+
+            def _extract(pid_vals: tuple[int, ...]) -> tuple[list[float], list[float]]:
+                if not pid_vals:
+                    return [], []
+                tags = tuple(f"pid_{pv}_" for pv in pid_vals)
+                d = [v for n, v in p_ded_items if any(t in n for t in tags) and (not self.luid_prefix or self.luid_prefix in n)]
+                s = [v for n, v in p_shr_items if any(t in n for t in tags) and (not self.luid_prefix or self.luid_prefix in n)]
+                return d, s
+
+            p_ded, p_shr = _extract((target_pid,) if target_pid is not None else ())
+            h_ded, _ = _extract(hog_tuple)
+            need_refresh = (target_pid is not None and not p_ded and not p_shr) or (bool(hog_tuple) and not h_ded)
+            if need_refresh:
                 # Wildcard counter opened before PID spawned -> refresh once.
                 self._open_proc_query()
                 self.pdh.PdhCollectQueryData(self.q_proc)
                 p_ded_items = self._read_array(self.proc_counters.get("gpu_proc_ded"))
                 p_shr_items = self._read_array(self.proc_counters.get("gpu_proc_shr"))
-                p_ded = [v for n, v in p_ded_items if pid_tag in n and (not self.luid_prefix or self.luid_prefix in n)]
-                p_shr = [v for n, v in p_shr_items if pid_tag in n and (not self.luid_prefix or self.luid_prefix in n)]
+                p_ded, p_shr = _extract((target_pid,) if target_pid is not None else ())
+                h_ded, _ = _extract(hog_tuple)
             if p_ded:
                 out["wddm_proc_dedicated_mib"] = sum(p_ded) / (1024 * 1024)
             if p_shr:
                 out["wddm_proc_shared_mib"] = sum(p_shr) / (1024 * 1024)
+            if h_ded:
+                out["wddm_hog_dedicated_mib"] = sum(h_ded) / (1024 * 1024)
         return out
 
     def close(self) -> None:
@@ -620,6 +631,7 @@ class WinTelemetrySampler:
         "wddm_sys_shared_mib",
         "wddm_proc_dedicated_mib",
         "wddm_proc_shared_mib",
+        "wddm_hog_dedicated_mib",
         "nvml_util_pct",
         "nvml_mem_used_mib",
         "gpu_temp_c",
@@ -644,6 +656,7 @@ class WinTelemetrySampler:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._server_pid: int | None = None
+        self._hog_pid: int | None = None
         self._strata_proc: psutil.Process | None = None
         self._prev_faults: tuple[float, int] | None = None
         self._prev_io: tuple[float, int] | None = None
@@ -660,9 +673,25 @@ class WinTelemetrySampler:
             self._prev_faults = None
             self._prev_io = None
 
+    def set_hog_pid(self, pid: int | None) -> None:
+        with self._lock:
+            self._hog_pid = pid
+
     def set_phase(self, phase: str) -> None:
         with self._lock:
             self._phase = phase
+
+    def _find_hog_pids(self, hog_pid: int | None) -> list[int]:
+        if hog_pid is None:
+            return []
+        pids = [hog_pid]
+        try:
+            parent = psutil.Process(hog_pid)
+            for c in parent.children(recursive=True):
+                pids.append(c.pid)
+        except psutil.Error:
+            pass
+        return pids
 
     def _find_strata_proc(self, server_pid: int | None) -> psutil.Process | None:
         if server_pid is None:
@@ -707,9 +736,11 @@ class WinTelemetrySampler:
                 now_mono = time.monotonic()
                 with self._lock:
                     server_pid = self._server_pid
+                    hog_pid = self._hog_pid
                     phase = self._phase
                 sproc = self._find_strata_proc(server_pid)
                 spid = sproc.pid if sproc is not None else None
+                hpids = self._find_hog_pids(hog_pid)
 
                 row: dict[str, Any] = {
                     "ts_rel_s": round(now_mono - self._t0, 3),
@@ -722,7 +753,7 @@ class WinTelemetrySampler:
                     row["avail_phys_mib"] = round(ms["avail_phys_mib"], 1)
                 except Exception:
                     pass
-                pdh_vals = self.pdh.sample(spid)
+                pdh_vals = self.pdh.sample(spid, hog_pids=hpids)
                 for k, v in pdh_vals.items():
                     row[k] = round(v, 3) if isinstance(v, float) else v
                 nv_vals = self.nvml.read()
@@ -775,15 +806,26 @@ class WinTelemetrySampler:
             self._thread = None
         self.pdh.close()
 
-    def rows(self, phase_prefix: str | None = None) -> list[dict[str, Any]]:
+    def rows(self, phase_prefix: str | None = None, exclude_teardown: bool = False) -> list[dict[str, Any]]:
         with self._lock:
             rs = list(self._rows)
+        if exclude_teardown:
+            rs = [r for r in rs if not str(r.get("phase", "")).endswith("_teardown")]
         if phase_prefix is None:
             return rs
         return [r for r in rs if str(r.get("phase", "")).startswith(phase_prefix)]
 
+    def preload_shared_mib(self) -> float | None:
+        with self._lock:
+            rs = list(self._rows)
+        for r in rs:
+            v = r.get("wddm_sys_shared_mib")
+            if v is not None and v != "":
+                return float(v)
+        return None
+
     @staticmethod
-    def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    def summarize(rows: list[dict[str, Any]], preload_shr_mib: float | None = None) -> dict[str, Any]:
         def vals(key: str) -> list[float]:
             return [float(r[key]) for r in rows if r.get(key) is not None and r.get(key) != ""]
 
@@ -810,6 +852,8 @@ class WinTelemetrySampler:
         shr_base = round(shr[0], 2) if shr else None
         shr_max = round(max(shr), 2) if shr else None
         shr_delta = round(max(shr) - shr[0], 2) if shr else None
+        preload_base = round(preload_shr_mib, 2) if preload_shr_mib is not None else shr_base
+        shr_delta_preload = round(max(shr) - preload_base, 2) if (shr and preload_base is not None) else shr_delta
         return {
             "samples": len(rows),
             "avail_phys_mib": stats("avail_phys_mib"),
@@ -825,9 +869,12 @@ class WinTelemetrySampler:
                 **stats("wddm_sys_shared_mib"),
                 "baseline": shr_base,
                 "delta": shr_delta,
+                "preload_baseline": preload_base,
+                "delta_from_preload": shr_delta_preload,
             },
             "wddm_proc_dedicated_mib": stats("wddm_proc_dedicated_mib"),
             "wddm_proc_shared_mib": stats("wddm_proc_shared_mib"),
+            "wddm_hog_dedicated_mib": stats("wddm_hog_dedicated_mib"),
             "nvml_mem_used_mib": stats("nvml_mem_used_mib"),
             "gpu_temp_c": stats("gpu_temp_c"),
         }
@@ -858,6 +905,8 @@ def run_ram_hog_helper(target_avail_mib: int, floor_mib: int, chunk_mib: int, ma
     _watch_stdin_stop(stop_evt)
 
     floor_mib = max(floor_mib, HARD_RAM_FLOOR_MIB)
+    target_avail_mib = max(target_avail_mib, floor_mib + 256)
+    safe_margin_mib = floor_mib + 128
     chunk_bytes = chunk_mib * 1024 * 1024
     stride_count = chunk_bytes // 4096
     fill_pattern = b"\x5a" * stride_count
@@ -875,22 +924,22 @@ def run_ram_hog_helper(target_avail_mib: int, floor_mib: int, chunk_mib: int, ma
         while not stop_evt.is_set():
             avail = phys_mem_status()["avail_phys_mib"]
             alloc_mib = len(allocs) * chunk_mib
-            if avail < floor_mib:
-                while allocs and phys_mem_status()["avail_phys_mib"] < max(target_avail_mib, floor_mib + 128):
+            if avail < safe_margin_mib:
+                while allocs and phys_mem_status()["avail_phys_mib"] < max(target_avail_mib, floor_mib + 256):
                     free_one()
                 if not ready_sent:
                     ready_sent = True
                     avail2 = phys_mem_status()["avail_phys_mib"]
                     print(f"READY avail_mib={avail2:.1f} allocated_mib={len(allocs) * chunk_mib} floor_mib={floor_mib}", flush=True)
                 stop_evt.wait(0.2)
-            elif avail > target_avail_mib + 128 and (avail - chunk_mib) >= floor_mib and alloc_mib + chunk_mib <= max_alloc_mib:
+            elif avail > target_avail_mib + 128 and (avail - chunk_mib) >= safe_margin_mib and alloc_mib + chunk_mib <= max_alloc_mib:
                 ptr = _K32.VirtualAlloc(None, chunk_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
                 if ptr:
                     arr = (ctypes.c_char * chunk_bytes).from_address(ptr)
                     arr[::4096] = fill_pattern
                     allocs.append(ptr)
                     # Check floor immediately after touching physical pages.
-                    if phys_mem_status()["avail_phys_mib"] < floor_mib:
+                    if phys_mem_status()["avail_phys_mib"] < safe_margin_mib:
                         free_one()
                 else:
                     if not ready_sent:
@@ -908,7 +957,7 @@ def run_ram_hog_helper(target_avail_mib: int, floor_mib: int, chunk_mib: int, ma
     return 0
 
 
-def run_vram_hog_helper(target_mib: int, floor_mib: int, chunk_mib: int) -> int:
+def run_vram_hog_helper(target_mib: int, floor_mib: int, chunk_mib: int, emit_status: bool = False) -> int:
     stop_evt = threading.Event()
     _watch_stdin_stop(stop_evt)
 
@@ -919,6 +968,9 @@ def run_vram_hog_helper(target_mib: int, floor_mib: int, chunk_mib: int) -> int:
     chunk_bytes = chunk_mib * 1024 * 1024
     allocs: list[int] = []
     ready_sent = False
+    shed_occurred = False
+    last_status_t = 0.0
+    last_status_mib = -1
 
     def effective_free_mib() -> float:
         cf, _ = cuda_mem_info_mib(cudart)
@@ -932,19 +984,33 @@ def run_vram_hog_helper(target_mib: int, floor_mib: int, chunk_mib: int) -> int:
         cudart.cudaFree(ctypes.c_void_p(ptr))
         return True
 
+    def maybe_emit_status(alloc_mib_now: int, free_now: float) -> None:
+        nonlocal last_status_t, last_status_mib
+        if not emit_status or not ready_sent:
+            return
+        now = time.monotonic()
+        if alloc_mib_now != last_status_mib or (now - last_status_t) >= 0.5:
+            last_status_t = now
+            last_status_mib = alloc_mib_now
+            print(f"STATUS allocated_mib={alloc_mib_now} free_mib={free_now:.1f}", flush=True)
+
     try:
         while not stop_evt.is_set():
             free_mib = effective_free_mib()
             alloc_mib = len(allocs) * chunk_mib
+            alloc_floor = floor_mib + 256 if shed_occurred else floor_mib
             if free_mib < floor_mib:
+                shed_occurred = True
                 while allocs and effective_free_mib() < floor_mib + 256:
                     free_one()
+                f2 = effective_free_mib()
+                alloc_now = len(allocs) * chunk_mib
                 if not ready_sent:
                     ready_sent = True
-                    f2 = effective_free_mib()
-                    print(f"READY allocated_mib={len(allocs) * chunk_mib} free_mib={f2:.1f} floor_mib={floor_mib}", flush=True)
+                    print(f"READY allocated_mib={alloc_now} free_mib={f2:.1f} floor_mib={floor_mib}", flush=True)
+                maybe_emit_status(alloc_now, f2)
                 stop_evt.wait(0.2)
-            elif (free_mib - chunk_mib) >= floor_mib and alloc_mib + chunk_mib <= target_mib:
+            elif (free_mib - chunk_mib) >= alloc_floor and alloc_mib + chunk_mib <= target_mib:
                 ptr = ctypes.c_void_p()
                 rc = cudart.cudaMalloc(ctypes.byref(ptr), chunk_bytes)
                 if rc == 0 and ptr.value:
@@ -952,25 +1018,32 @@ def run_vram_hog_helper(target_mib: int, floor_mib: int, chunk_mib: int) -> int:
                     rc_sync = cudart.cudaDeviceSynchronize()
                     if rc_set != 0 or rc_sync != 0:
                         cudart.cudaFree(ptr)
+                        f2 = effective_free_mib()
+                        alloc_now = len(allocs) * chunk_mib
                         if not ready_sent:
                             ready_sent = True
-                            f2 = effective_free_mib()
-                            print(f"READY allocated_mib={len(allocs) * chunk_mib} free_mib={f2:.1f} floor_mib={floor_mib}", flush=True)
+                            print(f"READY allocated_mib={alloc_now} free_mib={f2:.1f} floor_mib={floor_mib}", flush=True)
+                        maybe_emit_status(alloc_now, f2)
                         stop_evt.wait(0.2)
                         continue
                     allocs.append(int(ptr.value))
                     if effective_free_mib() < floor_mib:
+                        shed_occurred = True
                         free_one()
+                    maybe_emit_status(len(allocs) * chunk_mib, effective_free_mib())
                 else:
+                    f2 = effective_free_mib()
+                    alloc_now = len(allocs) * chunk_mib
                     if not ready_sent:
                         ready_sent = True
-                        f2 = effective_free_mib()
-                        print(f"READY allocated_mib={len(allocs) * chunk_mib} free_mib={f2:.1f} floor_mib={floor_mib}", flush=True)
+                        print(f"READY allocated_mib={alloc_now} free_mib={f2:.1f} floor_mib={floor_mib}", flush=True)
+                    maybe_emit_status(alloc_now, f2)
                     stop_evt.wait(0.2)
             else:
                 if not ready_sent:
                     ready_sent = True
                     print(f"READY allocated_mib={alloc_mib} free_mib={free_mib:.1f} floor_mib={floor_mib}", flush=True)
+                maybe_emit_status(alloc_mib, free_mib)
                 stop_evt.wait(0.2)
     finally:
         while allocs:
@@ -979,8 +1052,11 @@ def run_vram_hog_helper(target_mib: int, floor_mib: int, chunk_mib: int) -> int:
 
 
 class PressureChild:
-    def __init__(self, job: wt.HANDLE | None, mode: str, extra_args: list[str]):
-        cmd = [sys.executable, str(Path(__file__).resolve()), "--helper-mode", mode, *extra_args]
+    def __init__(self, job: wt.HANDLE | None, mode: str, extra_args: list[str], track_status: bool = False):
+        cmd_args = list(extra_args)
+        if track_status and "--emit-status" not in cmd_args:
+            cmd_args.append("--emit-status")
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--helper-mode", mode, *cmd_args]
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -990,6 +1066,61 @@ class PressureChild:
         )
         _assign_pid_to_job(job, self.proc)
         self.ready_line = ""
+        self.track_status = track_status
+        self._status_lock = threading.Lock()
+        self._status_samples: list[tuple[float, int, float]] = []
+        self._reader_thread: threading.Thread | None = None
+
+    def _start_status_reader(self) -> None:
+        if not self.track_status or self._reader_thread is not None or self.proc.stdout is None:
+            return
+
+        def _drain() -> None:
+            try:
+                for raw in self.proc.stdout:
+                    line = raw.strip()
+                    if not line.startswith("STATUS "):
+                        continue
+                    kv = {}
+                    for part in line.split()[1:]:
+                        if "=" in part:
+                            k, v = part.split("=", 1)
+                            kv[k] = v
+                    if "allocated_mib" in kv and "free_mib" in kv:
+                        with self._status_lock:
+                            self._status_samples.append(
+                                (time.monotonic(), int(float(kv["allocated_mib"])), float(kv["free_mib"]))
+                            )
+            except Exception:
+                pass
+
+        self._reader_thread = threading.Thread(target=_drain, daemon=True)
+        self._reader_thread.start()
+
+    def status_summary(self, since_mono: float | None = None) -> dict[str, Any]:
+        with self._status_lock:
+            rows = list(self._status_samples)
+        if since_mono is not None:
+            rows = [r for r in rows if r[0] >= since_mono]
+        if not rows:
+            return {
+                "samples": 0,
+                "min_allocated_mib": None,
+                "mean_allocated_mib": None,
+                "max_allocated_mib": None,
+                "last_allocated_mib": None,
+                "min_free_mib": None,
+            }
+        allocs = [r[1] for r in rows]
+        frees = [r[2] for r in rows]
+        return {
+            "samples": len(rows),
+            "min_allocated_mib": min(allocs),
+            "mean_allocated_mib": round(statistics.mean(allocs), 1),
+            "max_allocated_mib": max(allocs),
+            "last_allocated_mib": allocs[-1],
+            "min_free_mib": round(min(frees), 1),
+        }
 
     def wait_ready(self, timeout_s: float = 30.0) -> str:
         q: queue.Queue[str | None] = queue.Queue()
@@ -1011,6 +1142,18 @@ class PressureChild:
             err = self.proc.stderr.read() if self.proc.stderr else ""
             raise RuntimeError(f"Pressure child exited early rc={self.proc.poll()} stderr={err}")
         self.ready_line = line
+        if self.track_status:
+            kv = {}
+            for part in line.split()[1:]:
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    kv[k] = v
+            if "allocated_mib" in kv and "free_mib" in kv:
+                with self._status_lock:
+                    self._status_samples.append(
+                        (time.monotonic(), int(float(kv["allocated_mib"])), float(kv["free_mib"]))
+                    )
+            self._start_status_reader()
         return line
 
     def stop(self) -> None:
@@ -1029,6 +1172,8 @@ class PressureChild:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait(timeout=5.0)
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=2.0)
 
 
 # --------------------------------------------------------------------------- Prompt Builder
@@ -1099,7 +1244,10 @@ def check_no_stray_processes(ignore_pids: set[int] | None = None) -> list[dict[s
                 continue
             name = (p.info.get("name") or "").lower()
             cmd = " ".join(p.info.get("cmdline") or []).lower()
-            if "strata-poly" in name or ("server.py" in cmd and "strata" in cmd) or "--helper-mode" in cmd:
+            is_python = "python" in name
+            if "strata-poly" in name or (
+                is_python and (("server.py" in cmd and "strata" in cmd) or ("--helper-mode" in cmd and " -c " not in cmd))
+            ):
                 stray.append({"pid": pid, "name": p.info.get("name"), "cmd": cmd[:200]})
         except psutil.Error:
             continue
@@ -1131,7 +1279,7 @@ class ManagedServer:
         self.cfg_path = out_dir / f"cfg_{label}.json"
         self._log_fp = None
 
-    def start(self, timeout_s: float = 300.0) -> float:
+    def start(self, timeout_s: float = 300.0, sampler: WinTelemetrySampler | None = None) -> float:
         args = [
             "--model",
             str(self.preset["gguf"]),
@@ -1155,6 +1303,8 @@ class ManagedServer:
             "open_browser": False,
         }
         self.cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        self.engine_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.engine_log_path.unlink(missing_ok=True)
 
         cmd = [
             sys.executable,
@@ -1183,6 +1333,8 @@ class ManagedServer:
             cwd=str(REPO_ROOT / "terminal"),
         )
         _assign_pid_to_job(self.job, self.proc)
+        if sampler is not None:
+            sampler.set_server_pid(self.proc.pid)
 
         health_url = f"http://127.0.0.1:{self.port}/health"
         while time.monotonic() - t0 < timeout_s:
@@ -1385,8 +1537,7 @@ def run_scenario_a(
     try:
         sampler.start()
         sampler.set_phase("a_load")
-        load_s = srv.start()
-        sampler.set_server_pid(srv.proc.pid)
+        load_s = srv.start(sampler=sampler)
 
         sampler.set_phase("a_warmup")
         send_chat_request(srv.base_url(), pf.make_prompt("a-warmup", 256, 0), max_tokens=32, stream=True)
@@ -1405,17 +1556,19 @@ def run_scenario_a(
             reqs.append(r)
         run_wall = time.perf_counter() - t_run0
     finally:
+        sampler.set_phase("a_single_stream_teardown")
         srv.stop()
         sampler.stop()
 
+    preload_shr = sampler.preload_shared_mib()
     return {
         "scenario": "a_single_stream",
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "metrics": _agg_requests(reqs, wall_s=locals().get("run_wall")),
         "requests": reqs,
-        "telemetry": WinTelemetrySampler.summarize(sampler.rows("a_run")),
-        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows()),
+        "telemetry": WinTelemetrySampler.summarize(sampler.rows("a_run"), preload_shr_mib=preload_shr),
+        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows(exclude_teardown=True), preload_shr_mib=preload_shr),
         "log_highlights": _extract_log_highlights(srv.engine_log_path),
     }
 
@@ -1439,8 +1592,7 @@ def run_scenario_b(
     try:
         sampler.start()
         sampler.set_phase(f"{name}_load")
-        load_s = srv.start()
-        sampler.set_server_pid(srv.proc.pid)
+        load_s = srv.start(sampler=sampler)
 
         sampler.set_phase(f"{name}_warmup")
         send_chat_request(srv.base_url(), pf.make_prompt(f"{name}-warmup", 256, 0), max_tokens=32, stream=True)
@@ -1469,9 +1621,11 @@ def run_scenario_b(
             for i in range(batch_n):
                 all_reqs.append(res_box[i])
     finally:
+        sampler.set_phase(f"{name}_teardown")
         srv.stop()
         sampler.stop()
 
+    preload_shr = sampler.preload_shared_mib()
     return {
         "scenario": name,
         "batch": batch_n,
@@ -1479,8 +1633,8 @@ def run_scenario_b(
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "metrics": _agg_requests(all_reqs, wall_s=sum(round_walls) if round_walls else None),
         "requests": all_reqs,
-        "telemetry": WinTelemetrySampler.summarize(sampler.rows(f"{name}_r")),
-        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows()),
+        "telemetry": WinTelemetrySampler.summarize(sampler.rows(f"{name}_r"), preload_shr_mib=preload_shr),
+        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows(exclude_teardown=True), preload_shr_mib=preload_shr),
         "log_highlights": _extract_log_highlights(srv.engine_log_path),
     }
 
@@ -1513,8 +1667,7 @@ def run_scenario_c(
     try:
         sampler.start()
         sampler.set_phase("c_load")
-        load_s = srv.start()
-        sampler.set_server_pid(srv.proc.pid)
+        load_s = srv.start(sampler=sampler)
 
         sampler.set_phase("c_pre")
         prompts_park = {}
@@ -1550,12 +1703,14 @@ def run_scenario_c(
         )
         press_wall = time.perf_counter() - t_press0
     finally:
+        sampler.set_phase("c_ram_pressure_teardown")
         if hog is not None:
             hog.stop()
         srv.stop()
         sampler.stop()
 
     all_reqs = pre_reqs + press_reqs
+    preload_shr = sampler.preload_shared_mib()
     return {
         "scenario": "c_ram_pressure",
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
@@ -1564,9 +1719,10 @@ def run_scenario_c(
         "metrics": _agg_requests(all_reqs),
         "pre_pressure_metrics": _agg_requests(pre_reqs),
         "under_pressure_metrics": _agg_requests(press_reqs, wall_s=locals().get("press_wall")),
-        "telemetry": WinTelemetrySampler.summarize(sampler.rows("c_press")),
-        "telemetry_pre": WinTelemetrySampler.summarize(sampler.rows("c_pre")),
-        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows()),
+        "requests": all_reqs,
+        "telemetry": WinTelemetrySampler.summarize(sampler.rows("c_press"), preload_shr_mib=preload_shr),
+        "telemetry_pre": WinTelemetrySampler.summarize(sampler.rows("c_pre"), preload_shr_mib=preload_shr),
+        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows(exclude_teardown=True), preload_shr_mib=preload_shr),
         "log_highlights": _extract_log_highlights(srv.engine_log_path),
     }
 
@@ -1575,26 +1731,35 @@ def run_scenario_d(
     job: wt.HANDLE | None, exe: Path, preset: dict[str, Any], pf: PromptFactory, out_dir: Path
 ) -> dict[str, Any]:
     _pre_run_guard()
-    extra = ["--vram-pool", "--conversation-cache-mib", "auto"]
+    extra = ["--vram-pool", "--vram-reserve-mib", "2560", "--conversation-cache-mib", "auto"]
     sampler = WinTelemetrySampler(out_dir / "timeseries_d_vram_pressure.csv", interval_s=0.5)
     srv = ManagedServer(job, exe, preset, extra, parallel=2, out_dir=out_dir, label="d_vram_pressure")
     hog: PressureChild | None = None
     reqs: list[dict[str, Any]] = []
     hog_ready = ""
     t_wall0 = time.monotonic()
+    t_load0 = t_wall0
+    t_press0 = t_wall0
     try:
         sampler.start()
         sampler.set_phase("d_hog_ramp")
-        hog = PressureChild(job, "vram_hog", ["--target-mib", "1664", "--floor-mib", "1024", "--chunk-mib", "128"])
+        hog = PressureChild(
+            job,
+            "vram_hog",
+            ["--target-mib", "1536", "--floor-mib", "1024", "--chunk-mib", "128"],
+            track_status=True,
+        )
+        sampler.set_hog_pid(hog.proc.pid)
         hog_ready = hog.wait_ready(timeout_s=30.0)
 
+        t_load0 = time.monotonic()
         sampler.set_phase("d_load")
-        load_s = srv.start()
-        sampler.set_server_pid(srv.proc.pid)
+        load_s = srv.start(sampler=sampler)
 
         sampler.set_phase("d_warmup")
         send_chat_request(srv.base_url(), pf.make_prompt("d-warmup", 1024, 0), max_tokens=32, stream=True)
 
+        t_press0 = time.monotonic()
         sampler.set_phase("d_press")
         res_box: dict[int, dict[str, Any]] = {}
 
@@ -1615,20 +1780,29 @@ def run_scenario_d(
         press_wall = time.perf_counter() - t0
         reqs = [res_box[0], res_box[1]]
     finally:
+        sampler.set_phase("d_vram_pressure_teardown")
+        sampler.set_hog_pid(None)
         if hog is not None:
             hog.stop()
         srv.stop()
         sampler.stop()
 
+    preload_shr = sampler.preload_shared_mib()
+    hog_run_stats = hog.status_summary(since_mono=t_load0) if hog is not None else {}
+    hog_press_stats = hog.status_summary(since_mono=t_press0) if hog is not None else {}
     return {
         "scenario": "d_vram_pressure",
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "vram_hog_ready": hog_ready,
+        "vram_hog_stats": {
+            "during_run": hog_run_stats,
+            "during_press": hog_press_stats,
+        },
         "metrics": _agg_requests(reqs, wall_s=locals().get("press_wall")),
         "requests": reqs,
-        "telemetry": WinTelemetrySampler.summarize(sampler.rows("d_press")),
-        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows()),
+        "telemetry": WinTelemetrySampler.summarize(sampler.rows("d_press"), preload_shr_mib=preload_shr),
+        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows(exclude_teardown=True), preload_shr_mib=preload_shr),
         "log_highlights": _extract_log_highlights(srv.engine_log_path),
     }
 
@@ -1680,8 +1854,7 @@ def run_scenario_e(
     try:
         sampler.start()
         sampler.set_phase("e_load")
-        load_s = srv.start()
-        sampler.set_server_pid(srv.proc.pid)
+        load_s = srv.start(sampler=sampler)
 
         poller = threading.Thread(target=_poll_health, daemon=True)
         poller.start()
@@ -1710,6 +1883,7 @@ def run_scenario_e(
             )
         run_wall = time.perf_counter() - t_run0
     finally:
+        sampler.set_phase("e_long_ctx_teardown")
         health_stop.set()
         if poller is not None:
             poller.join(timeout=3.0)
@@ -1723,6 +1897,7 @@ def run_scenario_e(
         "p50_ms": round(statistics.median(health_lat_ms), 2) if health_lat_ms else None,
         "max_ms": round(max(health_lat_ms), 2) if health_lat_ms else None,
     }
+    preload_shr = sampler.preload_shared_mib()
     return {
         "scenario": "e_long_ctx",
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
@@ -1730,8 +1905,8 @@ def run_scenario_e(
         "metrics": _agg_requests(reqs, wall_s=locals().get("run_wall")),
         "health_poll": health_summary,
         "requests": reqs,
-        "telemetry": WinTelemetrySampler.summarize(sampler.rows("e_run")),
-        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows()),
+        "telemetry": WinTelemetrySampler.summarize(sampler.rows("e_run"), preload_shr_mib=preload_shr),
+        "telemetry_all": WinTelemetrySampler.summarize(sampler.rows(exclude_teardown=True), preload_shr_mib=preload_shr),
         "log_highlights": _extract_log_highlights(srv.engine_log_path),
     }
 
@@ -1834,19 +2009,22 @@ def write_markdown_report(summary: dict[str, Any], out_path: Path) -> None:
         "",
         "## Summary Matrix",
         "",
-        "| Scenario | OK / Total | 503s | Prefill tok/s | Decode tok/s | Agg tok/s | TTFT med/max (s) | Pages Input/s (mean/max) | WDDM Ded max (MiB) | WDDM Shr delta (MiB) | Avail RAM min (MiB) | CPU sys/proc (%) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Scenario | OK / Total | 503s | Prefill tok/s | Decode tok/s | Agg tok/s | TTFT med/max (s) | Pages Input/s (mean/max) | WDDM Ded max (MiB) | WDDM Shr delta (MiB) | WDDM Proc Shr max (MiB) | Avail RAM min (MiB) | CPU sys/proc (%) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for sc in summary["scenarios"]:
         m = sc["metrics"]
         t = sc["telemetry"]
+        t_all = sc.get("telemetry_all") or t
         ttft = f"{m['ttft_s_median']}/{m['ttft_s_max']}"
         pi = f"{t['pages_input_sec']['mean']}/{t['pages_input_sec']['max']}"
         cpu = f"{t['sys_cpu_pct']['mean']}/{t['proc_cpu_pct']['mean']}"
+        shr_delta = t_all["wddm_sys_shared_mib"]["delta"]
+        proc_shr_max = t_all["wddm_proc_shared_mib"]["max"]
         lines.append(
             f"| {sc['scenario']} | {m['requests_ok']}/{m['requests_total']} | {m['http_503_count']} | "
             f"{m['prefill_tps_median']} | {m['decode_tps_median']} | {m['agg_throughput_tps']} | {ttft} | "
-            f"{pi} | {t['wddm_sys_dedicated_mib']['max']} | {t['wddm_sys_shared_mib']['delta']} | "
+            f"{pi} | {t['wddm_sys_dedicated_mib']['max']} | {shr_delta} | {proc_shr_max} | "
             f"{t['avail_phys_mib']['min']} | {cpu} |"
         )
     lines.append("")
@@ -1857,6 +2035,11 @@ def write_markdown_report(summary: dict[str, Any], out_path: Path) -> None:
             lines.append(f"- Pre-pressure decode TPS: `{sc['pre_pressure_metrics']['decode_tps_median']}` -> Under-pressure decode TPS: `{sc['under_pressure_metrics']['decode_tps_median']}`")
         if sc.get("vram_hog_ready"):
             lines.append(f"- `vram_hog`: `{sc['vram_hog_ready']}`")
+        if sc.get("vram_hog_stats"):
+            lines.append(f"- `vram_hog` live allocation: `{sc['vram_hog_stats']}`")
+        hog_pdh = (sc.get("telemetry") or {}).get("wddm_hog_dedicated_mib")
+        if hog_pdh and hog_pdh.get("max") is not None:
+            lines.append(f"- `vram_hog` WDDM Dedicated during press (MiB): `min={hog_pdh['min']}, mean={hog_pdh['mean']}, max={hog_pdh['max']}`")
         if sc.get("health_poll"):
             lines.append(f"- `/health` polling: `{sc['health_poll']}`")
         if sc["metrics"].get("errors_sample"):
@@ -1878,6 +2061,7 @@ def main() -> int:
     ap.add_argument("--floor-mib", type=int, default=2560)
     ap.add_argument("--chunk-mib", type=int, default=64)
     ap.add_argument("--max-alloc-mib", type=int, default=14336)
+    ap.add_argument("--emit-status", action="store_true", help=argparse.SUPPRESS)
 
     ap.add_argument("--lock-file", type=Path, default=DEFAULT_LOCK_PATH)
     ap.add_argument("--lock-tag", default="win_p0_stress")
@@ -1893,22 +2077,26 @@ def main() -> int:
         default="a,b2,b4,c,d,e",
         help="Comma-separated scenario keys from a,b2,b4,c,d,e",
     )
-    args = ap.parse_args()
 
-    if args.helper_mode == "ram_hog":
-        return run_ram_hog_helper(args.target_avail_mib, args.floor_mib, args.chunk_mib, args.max_alloc_mib)
-    if args.helper_mode == "vram_hog":
-        return run_vram_hog_helper(args.target_mib, args.floor_mib, args.chunk_mib)
-
-    if args.lock_cmd:
-        cmd = list(args.lock_cmd)
+    argv = sys.argv[1:]
+    if "--lock-cmd" in argv:
+        idx = argv.index("--lock-cmd")
+        pre_args = ap.parse_args(argv[:idx])
+        cmd = list(argv[idx + 1 :])
         if cmd and cmd[0] == "--":
             cmd = cmd[1:]
         if not cmd:
             ap.error("--lock-cmd requires a command")
-        with WinGpuLock(args.lock_file, owner=args.lock_tag):
+        with WinGpuLock(pre_args.lock_file, owner=pre_args.lock_tag):
             res = subprocess.run(cmd)
             return int(res.returncode)
+
+    args = ap.parse_args(argv)
+
+    if args.helper_mode == "ram_hog":
+        return run_ram_hog_helper(args.target_avail_mib, args.floor_mib, args.chunk_mib, args.max_alloc_mib)
+    if args.helper_mode == "vram_hog":
+        return run_vram_hog_helper(args.target_mib, args.floor_mib, args.chunk_mib, emit_status=args.emit_status)
 
     job = _create_kill_on_close_job()
     try:
@@ -1957,7 +2145,7 @@ def main() -> int:
                     f"[stress] Done {res['scenario']}: ok={res['metrics']['requests_ok']}/{res['metrics']['requests_total']} "
                     f"503s={res['metrics']['http_503_count']} decode_tps={res['metrics']['decode_tps_median']} "
                     f"pages_in_max={res['telemetry']['pages_input_sec']['max']} "
-                    f"wddm_shr_delta={res['telemetry']['wddm_sys_shared_mib']['delta']}",
+                    f"wddm_shr_delta={res['telemetry_all']['wddm_sys_shared_mib']['delta']}",
                     flush=True,
                 )
 
