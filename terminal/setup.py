@@ -1429,6 +1429,20 @@ POLY_PREBUILT_URL = os.environ.get("STRATA_POLY_PREBUILT_URL",
 # Linux (#181): the tarball the release makes on Linux (strata-poly and strata-vision with CUDA 13.0 for the same cards;
 # glibc 2.34 and GCC 12's libstdc++ or newer), its <src> the source_hash() a Linux checkout computes
 POLY_ASSET = "strata-poly-windows-x64-{src}.zip" if WIN else "strata-poly-linux-x64-cuda13-{src}.tar.gz"
+# Ready-made AMD HIP strata-poly packages, split by GPU family to keep each archive well under GitHub's 2 GiB limit
+# (tools/make_poly_hip_release.py); vision stays "none" for HIP strata-poly, so <src> is source_hash(ENGINE_SOURCES).
+POLY_HIP_FAMILIES = {
+    "rdna4": ("gfx1200", "gfx1201"),
+    "rdna3": ("gfx1100", "gfx1101", "gfx1102", "gfx1151"),
+    "igpu":  ("gfx1103", "gfx1150"),
+    "rdna2": ("gfx1030", "gfx1031", "gfx1032"),
+    "rdna1": ("gfx1010", "gfx1012"),
+}
+POLY_HIP_ASSET = (
+    "strata-poly-windows-x64-hip-{family}-{src}.zip"
+    if WIN else
+    "strata-poly-linux-x64-hip-{family}-{src}.tar.gz"
+)
 # A model of strata-poly that reads pictures has its image encoder on the GPU from this much VRAM (GiB), and on the
 # CPU below it: the encoder holds 1.6 to 2.4 GB there, which a smaller card needs for the model
 POLY_VISION_GPU_GB = 15.5
@@ -10038,9 +10052,28 @@ def get_cuda12_engine(url_base, gpu, vision, yes, build=False) -> Path:
 
 
 def engine_lib_dirs(eng: Path, toolkit=13) -> list:
-    """The library folders a CUDA engine loads from: its own (a compiled one: the toolkit's), else pip's wheels."""
+    """The library folders an engine loads from: its own (BUILD.json lib_dirs, with relative entries such as
+    'rocm/bin' resolved against `eng`, or cuda_dirs for a compiled CUDA one), else pip's CUDA wheels."""
     meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
-    return meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(toolkit)
+    raw = meta.get("lib_dirs")
+    if raw:
+        root = eng.resolve()
+        dirs = []
+        for entry in raw:
+            p = Path(entry)
+            if p.is_absolute():
+                dirs.append(str(p))
+            else:
+                cand = eng / p
+                try:
+                    if cand.resolve().is_relative_to(root):
+                        dirs.append(str(cand))
+                except OSError:
+                    pass
+        return dirs
+    if meta.get("backend") == "hip":
+        return []
+    return meta.get("cuda_dirs") or cuda_lib_dirs(toolkit)
 
 
 def use_cuda12(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
@@ -10418,6 +10451,131 @@ def get_poly_prebuilt(gpu) -> bool:
     return True
 
 
+def poly_hip_family(gpu) -> str | None:
+    """The single POLY_HIP_FAMILIES key covering all selected AMD GPU archs, or None if mixed or unsupported."""
+    raw = gpu.get("archs") or ([gpu["arch"]] if gpu.get("arch") else [])
+    cards = {str(x).lower() for x in raw if x}
+    if not cards:
+        return None
+    for fam, archs in POLY_HIP_FAMILIES.items():
+        if cards <= set(archs):
+            return fam
+    return None
+
+
+def poly_hip_asset(family: str) -> str:
+    """The ready-made AMD HIP strata-poly asset name for `family` and this checkout's engine source."""
+    return POLY_HIP_ASSET.format(family=family, src=source_hash(ENGINE_SOURCES))
+
+
+def _safe_extract_poly_archive(z: Path, tmp: Path) -> None:
+    """Extract a zip (Windows) or tar.gz (Linux) into `tmp`, rejecting path traversal."""
+    root = tmp.resolve()
+    if WIN:
+        with zipfile.ZipFile(z) as f:
+            for info in f.infolist():
+                rel = Path(info.filename)
+                if rel.is_absolute() or ".." in rel.parts:
+                    raise RuntimeError(f"unsafe zip member: {info.filename}")
+                target = (tmp / rel).resolve()
+                if target != root and not target.is_relative_to(root):
+                    raise RuntimeError(f"unsafe zip member: {info.filename}")
+            out = tmp
+            if os.name == "nt":
+                s = os.path.normpath(os.path.abspath(str(tmp)))
+                if not s.startswith("\\\\?\\"):
+                    out = Path(("\\\\?\\UNC\\" + s[2:]) if s.startswith("\\\\") else ("\\\\?\\" + s))
+            f.extractall(out)
+    else:
+        import tarfile
+        with tarfile.open(z) as f:
+            if hasattr(tarfile, "data_filter"):
+                f.extractall(tmp, filter="data")
+            else:
+                for member in f.getmembers():
+                    rel = Path(member.name)
+                    if rel.is_absolute() or ".." in rel.parts or member.issym() or member.islnk():
+                        raise RuntimeError(f"unsafe tar member: {member.name}")
+                    target = (tmp / rel).resolve()
+                    if target != root and not target.is_relative_to(root):
+                        raise RuntimeError(f"unsafe tar member: {member.name}")
+                f.extractall(tmp)
+
+
+def get_poly_prebuilt_hip(gpu) -> bool:
+    """The ready-made AMD HIP strata-poly of this checkout's source in engine-poly/, split by GPU family
+    (POLY_HIP_FAMILIES).  False when the selected cards span multiple families or an unsupported arch, when no release
+    asset exists for this family and source, on an unsupported OS/CPU, or when verification/validation fails.  An
+    already-installed HIP engine matching this source and cards is reused."""
+    eng = ROOT / ENGINE_POLY_DIR
+    stamp = eng / "BUILD.json"
+    try:
+        meta = json.loads(stamp.read_text(encoding="utf-8")) if stamp.exists() else {}
+    except (OSError, ValueError):
+        meta = {}
+    src = source_hash(ENGINE_SOURCES)
+    raw = gpu.get("archs") or ([gpu["arch"]] if gpu.get("arch") else [])
+    cards = {str(x).lower() for x in raw if x}
+    if not cards:
+        return False
+    built = {str(x).lower() for x in meta.get("archs", [])}
+    if meta.get("backend") == "hip" and meta.get("src") == src and (eng / POLY_EXE).exists() and cards <= built:
+        return True
+    fam = poly_hip_family(gpu)
+    if fam is None:
+        return False
+    linux_x64 = sys.platform.startswith("linux") and not is_arm64()
+    if not (WIN or linux_x64) or not POLY_PREBUILT_URL or cpu_floor(cpu_info()[1]):
+        return False
+    base = POLY_PREBUILT_URL if POLY_PREBUILT_URL.endswith(("/", "\\")) else POLY_PREBUILT_URL + "/"
+    asset = poly_hip_asset(fam)
+    try:
+        if is_local(base):
+            if not Path(base[7:] if base.lower().startswith("file://") else base, asset).exists():
+                raise FileNotFoundError(f"no {asset} in {base}")
+        else:
+            req = urllib.request.Request(base + asset, method="HEAD", headers={"User-Agent": "strata-setup"})
+            urllib.request.urlopen(req, timeout=60).close()
+    except OSError as e:
+        say(f"  No ready-made HIP strata-poly for {fam} / this checkout ({e})")
+        return False
+    eng.mkdir(exist_ok=True)
+    z = eng / asset
+    say(f"  Downloading the ready-made AMD HIP strata-poly engine ({fam}) ...")
+    download(base + asset, z, f"strata-poly HIP engine ({fam})")
+    try:
+        verify_engine_archive(z, asset, base)
+    except UnverifiedEngine as e:
+        warn(f"the ready-made HIP strata-poly is not installed ({e})")
+        return False
+    tmp = eng / "_unpack"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        _safe_extract_poly_archive(z, tmp)
+    except (OSError, zipfile.BadZipFile, RuntimeError) as e:
+        warn(f"the ready-made HIP strata-poly could not be unpacked ({e})")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return False
+    finally:
+        drop_archive(z)
+    try:
+        new = json.loads((tmp / "BUILD.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        new = {}
+    archs = {str(x).lower() for x in new.get("archs", [])}
+    if new.get("backend") != "hip" or new.get("src") != src or not (tmp / POLY_EXE).exists() or not cards <= archs:
+        warn(f"the ready-made HIP strata-poly is built for {', '.join(sorted(archs)) or 'other cards'}, not for "
+             f"{', '.join(sorted(cards - archs)) or 'this source'}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return False
+    install_unpacked(tmp, eng)
+    shutil.rmtree(tmp, ignore_errors=True)
+    if WIN:
+        hip_runtime_beside_exe(eng)
+    ok(f"ready-made AMD HIP strata-poly ({fam}) for {', '.join(sorted(archs))} (ROCm {new.get('rocm', '?')})")
+    return True
+
+
 def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False) -> Path:
     """Compile strata-poly for this GPU and, for images, the encoder beside it ("gpu": with CUDA, "cpu": without);
     the results go to engine-poly/.  Each is compiled again when its source changed (a `git pull`); the engine also
@@ -10503,10 +10661,12 @@ def build_engine_poly_hip(gpu, llama, portable=False) -> Path:
     meta = json.loads(stamp.read_text(encoding="utf-8")) if stamp.exists() else {}
     src = source_hash(ENGINE_SOURCES)
     archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
+    release = meta.get("source") == "release-hip"
+    portable_same = release or bool(meta.get("portable")) == bool(portable)
     engine_ok = meta.get("backend") == "hip" and (eng / POLY_EXE).exists() and meta.get("src") == src and \
-        set(archs) <= set(meta.get("archs", [])) and bool(meta.get("portable")) == bool(portable)
+        {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("archs", [])} and portable_same
     if engine_ok:
-        ok("strata-poly already built for this PC")
+        ok(f"strata-poly already {'downloaded' if release else 'built'} for this PC")
         return eng
     if not (shutil.which("c++") or shutil.which("g++")) or not shutil.which("git"):
         fail("a C++ compiler and git are needed to compile the AMD strata-poly",
@@ -10552,10 +10712,12 @@ def build_engine_poly_hip_win(gpu, llama, portable=False) -> Path:
     meta = json.loads(stamp.read_text(encoding="utf-8")) if stamp.exists() else {}
     src = source_hash(ENGINE_SOURCES)
     archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
+    release = meta.get("source") == "release-hip"
+    portable_same = release or bool(meta.get("portable")) == bool(portable)
     engine_ok = meta.get("backend") == "hip" and (eng / POLY_EXE).exists() and meta.get("src") == src and \
-        set(archs) <= set(meta.get("archs", [])) and bool(meta.get("portable")) == bool(portable)
+        {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("archs", [])} and portable_same
     if engine_ok:
-        ok("strata-poly already built for this PC")
+        ok(f"strata-poly already {'downloaded' if release else 'built'} for this PC")
         return eng
     vcvars = find_vcvars()
     if vcvars is None:
@@ -10613,12 +10775,20 @@ def update_poly_engine(cfg: dict, yes=False, cfg_path: Path | None = None) -> No
         return
     try:
         meta = json.loads(stamp.read_text()) if stamp.exists() else {}
-        if meta.get("backend") == "hip":   # the AMD engine compiled here: the same way again when the source moved
+        if meta.get("backend") == "hip":
+            hip_archs = [str(x).lower() for x in (meta.get("archs") or []) if x]
+            hip_gpu = {"arch": hip_archs[0] if hip_archs else "", "archs": hip_archs}
+            changed = renamed
             if not (meta.get("src") == source_hash(ENGINE_SOURCES) and (eng / POLY_EXE).exists()):
-                build_engine_poly_hip({"arch": (meta.get("archs") or [""])[0], "archs": meta.get("archs")},
-                                      get_llama_cpp(), bool(meta.get("portable")))
-                cfg["lib_dirs"] = engine_lib_dirs(eng)
-            if renamed:
+                if meta.get("source") == "release-hip":
+                    if not get_poly_prebuilt_hip(hip_gpu):
+                        warn("the latest release has no ready-made HIP strata-poly of this source: the one installed starts "
+                             f"({'START-HERE.bat' if WIN else './setup.sh'} --setup --build compiles this source)")
+                        return
+                else:
+                    build_engine_poly_hip(hip_gpu, get_llama_cpp(), bool(meta.get("portable")))
+                cfg["lib_dirs"], changed = engine_lib_dirs(eng), True
+            if changed:
                 cfg["exe"] = str(eng / POLY_EXE)
                 if cfg_path is not None:
                     cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
@@ -10929,8 +11099,11 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
     llama = get_llama_cpp()
     if llama:
         ok(f"llama.cpp checkout {llama} (STRATA_GGML_DIR)")
-    if not a.build and not hip and cuda_tk != 12:
-        get_poly_prebuilt(gpu)
+    if not a.build:
+        if hip:
+            get_poly_prebuilt_hip(gpu)
+        elif cuda_tk != 12:
+            get_poly_prebuilt(gpu)
     # --max-compatibility: the release build; a run without --build keeps the choice the installed engine records
     prev = ROOT / ENGINE_POLY_DIR / "BUILD.json"
     prev_meta = json.loads(prev.read_text(encoding="utf-8")) if prev.exists() else {}

@@ -314,5 +314,204 @@ class FromARelease(unittest.TestCase):
         self.assertIn("NOT verified", out.getvalue())
 
 
+def hip_release_zip(folder: Path, family="rdna3", src=SRC, archs=None, backend="hip", extra_members=()) -> Path:
+    archs = list(archs if archs is not None else setup.POLY_HIP_FAMILIES[family])
+    asset = f"strata-poly-windows-x64-hip-{family}-{src}.zip"
+    path = folder / asset
+    with zipfile.ZipFile(path, "w") as f:
+        f.writestr(setup.POLY_EXE, f"new hip {family}")
+        f.writestr("rocm/bin/rocblas.dll", "fake rocblas")
+        f.writestr("BUILD.json", json.dumps({
+            "source": "release-hip",
+            "backend": backend,
+            "platform": "windows-x64",
+            "family": family,
+            "version": "0.1.66",
+            "archs": archs,
+            "rocm": "10.2.0a20260930",
+            "hipblaslt_version": 100500,
+            "vision": "none",
+            "lib_dirs": ["rocm/bin"],
+            "src": src,
+            "portable": True,
+        }))
+        for name, data in extra_members:
+            f.writestr(name, data)
+    return path
+
+
+class PolyPrebuiltHip(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "repo"
+        self.rel = Path(self.tmp.name) / "release"
+        self.root.mkdir()
+        self.rel.mkdir()
+        self.eng = self.root / setup.ENGINE_POLY_DIR
+        win_asset = "strata-poly-windows-x64-hip-{family}-{src}.zip"
+        for p in (
+            mock.patch.object(setup, "ROOT", self.root),
+            mock.patch.object(setup, "WIN", True),
+            mock.patch.object(setup, "POLY_HIP_ASSET", win_asset),
+            mock.patch.object(setup, "POLY_PREBUILT_URL", str(self.rel)),
+            mock.patch.object(setup, "source_hash", lambda parts: SRC),
+            mock.patch.object(setup, "cpu_info", lambda: ("an AVX2 CPU", True, False)),
+            mock.patch.object(setup, "hip_runtime_beside_exe", lambda eng: None),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_family_selection_and_cross_family_fallback(self):
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1201"}), "rdna4")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1102"}), "rdna3")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1151"}), "rdna3")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1103"}), "igpu")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1150"}), "igpu")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1032"}), "rdna2")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1010"}), "rdna1")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1012"}), "rdna1")
+        self.assertEqual(setup.poly_hip_family({"arch": "gfx1100", "archs": ["gfx1100", "gfx1102"]}), "rdna3")
+        # Mixed families or unsupported arch must fall back to local compile (None)
+        self.assertIsNone(setup.poly_hip_family({"arch": "gfx1100", "archs": ["gfx1100", "gfx1201"]}))
+        self.assertIsNone(setup.poly_hip_family({"arch": "gfx906"}))
+        self.assertIsNone(setup.poly_hip_family({}))
+
+    def test_installs_exact_family_and_source(self):
+        hip_release_zip(self.rel, family="rdna3")
+        gpu = {"arch": "gfx1102"}
+        self.assertTrue(setup.get_poly_prebuilt_hip(gpu))
+        self.assertEqual((self.eng / setup.POLY_EXE).read_text(), "new hip rdna3")
+        self.assertTrue((self.eng / "rocm" / "bin" / "rocblas.dll").is_file())
+        meta = json.loads((self.eng / "BUILD.json").read_text())
+        self.assertEqual(meta["source"], "release-hip")
+        self.assertEqual(meta["family"], "rdna3")
+        self.assertEqual(meta["lib_dirs"], ["rocm/bin"])
+        # Resolved relative lib_dirs points inside engine-poly/rocm/bin
+        self.assertEqual(setup.engine_lib_dirs(self.eng), [str(self.eng / "rocm" / "bin")])
+
+    def test_rejects_wrong_source_and_cross_family_and_bad_backend(self):
+        hip_release_zip(self.rel, family="rdna3", src="fedcba9876543210")
+        self.assertFalse(setup.get_poly_prebuilt_hip({"arch": "gfx1102"}))
+        self.assertFalse((self.eng / setup.POLY_EXE).exists())
+
+        hip_release_zip(self.rel, family="rdna3")
+        hip_release_zip(self.rel, family="rdna4")
+        # Cross-family multi-GPU falls back to local compile
+        self.assertFalse(setup.get_poly_prebuilt_hip({"arch": "gfx1100", "archs": ["gfx1100", "gfx1201"]}))
+
+        # Corrupt/non-HIP BUILD.json in archive is rejected
+        hip_release_zip(self.rel, family="rdna2", backend="cuda")
+        self.assertFalse(setup.get_poly_prebuilt_hip({"arch": "gfx1031"}))
+        self.assertFalse((self.eng / setup.POLY_EXE).exists())
+
+    def test_rejects_zip_path_traversal(self):
+        hip_release_zip(self.rel, family="igpu", extra_members=(("../escape.dll", "bad"),))
+        self.assertFalse(setup.get_poly_prebuilt_hip({"arch": "gfx1150"}))
+        self.assertFalse((self.eng / setup.POLY_EXE).exists())
+        self.assertFalse((self.root / "escape.dll").exists())
+
+    def test_reuses_matching_installed_engine_and_skips_compile(self):
+        hip_release_zip(self.rel, family="rdna4")
+        gpu = {"arch": "gfx1201"}
+        self.assertTrue(setup.get_poly_prebuilt_hip(gpu))
+        # build_engine_poly_hip must reuse the installed release-hip binary without invoking cmake
+        with mock.patch.object(setup, "cmake_build", side_effect=AssertionError("must not compile")):
+            eng = setup.build_engine_poly_hip(gpu, None, portable=False)
+        self.assertEqual(eng, self.eng)
+
+    def test_update_poly_engine_release_hip_downloads_or_keeps_installed(self):
+        self.eng.mkdir()
+        (self.eng / "rocm" / "bin").mkdir(parents=True)
+        (self.eng / "rocm" / "bin" / "old.dll").write_text("old")
+        (self.eng / setup.POLY_EXE).write_text("old hip")
+        (self.eng / "BUILD.json").write_text(json.dumps({
+            "source": "release-hip",
+            "backend": "hip",
+            "archs": ["gfx1100", "gfx1101", "gfx1102", "gfx1151"],
+            "src": "older",
+            "lib_dirs": ["rocm/bin"],
+            "portable": True,
+        }))
+        cfg_path = self.root / "strata-test.json"
+        cfg = {"exe": str(self.eng / setup.POLY_EXE), "args": [], "lib_dirs": []}
+        build = mock.Mock()
+
+        # Case 1: no matching release yet -> warn, keep installed binary, never compile
+        with mock.patch.object(setup, "build_engine_poly_hip", build):
+            setup.update_poly_engine(dict(cfg), cfg_path=cfg_path)
+        build.assert_not_called()
+        self.assertEqual((self.eng / setup.POLY_EXE).read_text(), "old hip")
+
+        # Case 2: matching release exists -> replace old engine (including rocm/ dir) and refresh cfg lib_dirs
+        hip_release_zip(self.rel, family="rdna3")
+        with mock.patch.object(setup, "build_engine_poly_hip", build):
+            setup.update_poly_engine(cfg, cfg_path=cfg_path)
+        build.assert_not_called()
+        self.assertEqual((self.eng / setup.POLY_EXE).read_text(), "new hip rdna3")
+        self.assertEqual(cfg["lib_dirs"], [str(self.eng / "rocm" / "bin")])
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["lib_dirs"], [str(self.eng / "rocm" / "bin")])
+
+    def test_update_poly_engine_local_hip_recompiles_instead_of_downloading(self):
+        hip_release_zip(self.rel, family="rdna3")
+        self.eng.mkdir()
+        (self.eng / setup.POLY_EXE).write_text("local hip")
+        (self.eng / "BUILD.json").write_text(json.dumps({
+            "source": "local-hip",
+            "backend": "hip",
+            "archs": ["gfx1102"],
+            "src": "older",
+            "lib_dirs": [],
+        }))
+        build = mock.Mock(return_value=self.eng)
+        with mock.patch.object(setup, "build_engine_poly_hip", build), \
+                mock.patch.object(setup, "get_llama_cpp", lambda: None):
+            setup.update_poly_engine({"exe": str(self.eng / setup.POLY_EXE), "args": []})
+        build.assert_called_once()
+        self.assertEqual((self.eng / setup.POLY_EXE).read_text(), "local hip")
+
+    def test_engine_lib_dirs_relative_escape_and_hip_empty(self):
+        self.eng.mkdir()
+        abs_dir = str((self.root / "abs-rocm").resolve())
+        (self.eng / "BUILD.json").write_text(json.dumps({
+            "backend": "hip",
+            "lib_dirs": ["rocm/bin", "../escape", abs_dir],
+        }))
+        self.assertEqual(setup.engine_lib_dirs(self.eng), [str(self.eng / "rocm" / "bin"), abs_dir])
+        (self.eng / "BUILD.json").write_text(json.dumps({"backend": "hip", "lib_dirs": []}))
+        with mock.patch.object(setup, "cuda_lib_dirs", side_effect=AssertionError("HIP must not ask for CUDA libs")):
+            self.assertEqual(setup.engine_lib_dirs(self.eng), [])
+
+    def test_linux_hip_tarball_install(self):
+        linux_asset = "strata-poly-linux-x64-hip-{family}-{src}.tar.gz"
+        tar_path = self.rel / linux_asset.format(family="rdna3", src=SRC)
+        with tarfile.open(tar_path, "w:gz") as t:
+            for name, data in (
+                (setup.POLY_EXE, b"linux hip rdna3"),
+                ("BUILD.json", json.dumps({
+                    "source": "release-hip",
+                    "backend": "hip",
+                    "platform": "linux-x64",
+                    "family": "rdna3",
+                    "archs": list(setup.POLY_HIP_FAMILIES["rdna3"]),
+                    "src": SRC,
+                    "lib_dirs": ["rocm/lib"],
+                    "portable": True,
+                }).encode()),
+            ):
+                info = tarfile.TarInfo("./" + name)
+                info.size = len(data)
+                info.mode = 0o755 if name == setup.POLY_EXE else 0o644
+                t.addfile(info, io.BytesIO(data))
+        with mock.patch.object(setup, "WIN", False), \
+                mock.patch("sys.platform", "linux"), \
+                mock.patch.object(setup, "is_arm64", lambda: False), \
+                mock.patch.object(setup, "POLY_HIP_ASSET", linux_asset):
+            self.assertTrue(setup.get_poly_prebuilt_hip({"arch": "gfx1100"}))
+            self.assertEqual((self.eng / setup.POLY_EXE).read_text(), "linux hip rdna3")
+            self.assertEqual(setup.engine_lib_dirs(self.eng), [str(self.eng / "rocm" / "lib")])
+
+
 if __name__ == "__main__":
     unittest.main()
