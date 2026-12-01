@@ -41,8 +41,9 @@ TIERS: tuple[int, ...] = (1, 2, 3, 4)
 
 DEFAULT_TOP_K = 128
 
-KLD_BUCKETS: tuple[tuple[int, int, str], ...] = (
+KLD_BUCKETS: tuple[tuple[int, int | None, str], ...] = (
     (0, 4096, "0-4K"),
     (4096, 16384, "4-16K"),
     (16384, 32768, "16-32K"),
+    (32768, None, "32K+"),
 )

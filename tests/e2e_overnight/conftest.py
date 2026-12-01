@@ -1,13 +1,12 @@
 """Pytest configuration, CLI hooks, markers, and shared fixtures for `tests/e2e_overnight`."""
 from __future__ import annotations
 
-import contextlib
+import functools
 import os
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -15,13 +14,14 @@ _TESTS_DIR = str(Path(__file__).resolve().parents[1])
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from e2e_overnight import FEATURES, REPO_ROOT
+from e2e_overnight import FEATURES
 from e2e_overnight.harnesses import (
     FAKE_ENGINE_SCRIPT,
     FAKE_VISION_SCRIPT,
     ensure_terminal_paths,
     probe_binary_capabilities,
     run_cli_probe,
+    start_e2e_server,
     start_fake_server,
     start_mock_server,
 )
@@ -44,10 +44,13 @@ class E2EConfig:
     lock_path: Path
     build_dir: Path | None
     force_mac: bool
+    tokenizer_dir: Path | None = None
+    vision_box_json: Path | None = None
+    bench_machine_cfg: Path | None = None
 
     @property
     def is_live(self) -> bool:
-        return self.mode in ("live", "all")
+        return self.mode == "live"
 
     def require_live_engine(self) -> Path:
         if not self.engine_bin or not self.engine_bin.exists():
@@ -63,6 +66,21 @@ class E2EConfig:
         if not self.logits_dump_bin or not self.logits_dump_bin.exists():
             pytest.fail("--e2e-mode live requires an existing --logits-dump-bin / STRATA_E2E_LOGITS_DUMP_BIN")
         return self.logits_dump_bin
+
+    def require_live_model(self) -> Path:
+        if not self.model_path or not self.model_path.exists():
+            pytest.fail("--e2e-mode live requires an existing --model-path / STRATA_E2E_MODEL_PATH")
+        return self.model_path
+
+    def require_live_mmproj(self) -> Path:
+        if not self.mmproj_path or not self.mmproj_path.exists():
+            pytest.fail("--e2e-mode live requires an existing --mmproj-path / STRATA_E2E_MMPROJ_PATH")
+        return self.mmproj_path
+
+    def require_live_build_dir(self) -> Path:
+        if not self.build_dir or not self.build_dir.exists():
+            pytest.fail("--e2e-mode live requires an existing --build-dir / STRATA_E2E_BUILD_DIR")
+        return self.build_dir
 
     def probe_live_flags(self) -> set[str]:
         if not self.engine_bin or not self.engine_bin.exists():
@@ -94,6 +112,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                   help="Explicit hardware serialization lock file path")
     grp.addoption("--build-dir", default=os.environ.get("STRATA_E2E_BUILD_DIR", ""),
                   help="CMake/CTest build directory for live C++ tests")
+    grp.addoption("--tokenizer-dir", default=os.environ.get("STRATA_E2E_TOKENIZER_DIR", ""),
+                  help="Optional extracted tokenizer directory for live server tests")
+    grp.addoption("--vision-box-json", default=os.environ.get("STRATA_E2E_VISION_BOX", ""),
+                  help="Optional answers_gate.py box JSON config for live vision gating")
+    grp.addoption("--bench-machine-cfg", default=os.environ.get("STRATA_E2E_BENCH_CFG", ""),
+                  help="Optional bench_vs_llama.py machine JSON config")
     grp.addoption("--force-mac", action="store_true",
                   default=os.environ.get("STRATA_E2E_FORCE_MAC", "") == "1",
                   help="Bypass macOS colleague workload check")
@@ -104,6 +128,7 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "feature(*ids): Covered feature IDs (F1..F18)")
     config.addinivalue_line("markers", "target_platform(name): Target platform (win|linux|mac|all)")
     config.addinivalue_line("markers", "live_only: Requires live hardware execution")
+    config.addinivalue_line("markers", "offline_only: Requires offline fake/mock fault injection (deselected in live mode)")
 
 
 def _parse_feature_filter(raw: str) -> set[str]:
@@ -118,8 +143,8 @@ def _parse_feature_filter(raw: str) -> set[str]:
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     wanted = _parse_feature_filter(config.getoption("--e2e-feature"))
-    if wanted == set(FEATURES):
-        return
+    mode = config.getoption("--e2e-mode")
+    target = normalize_target(config.getoption("--e2e-target"))
     kept: list[pytest.Item] = []
     deselected: list[pytest.Item] = []
     for item in items:
@@ -127,10 +152,20 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for mark in item.iter_markers("feature"):
             for arg in mark.args:
                 item_feats.add(str(arg).upper())
-        if not item_feats or (item_feats & wanted):
-            kept.append(item)
-        else:
+        if wanted != set(FEATURES) and item_feats and not (item_feats & wanted):
             deselected.append(item)
+            continue
+        if mode == "live":
+            if item.get_closest_marker("offline_only") is not None:
+                deselected.append(item)
+                continue
+            plat_marks = list(item.iter_markers("target_platform"))
+            if plat_marks:
+                allowed = {str(a).lower() for m in plat_marks for a in m.args}
+                if "all" not in allowed and target not in allowed:
+                    deselected.append(item)
+                    continue
+        kept.append(item)
     if deselected:
         config.hook.pytest_deselected(items=deselected)
         items[:] = kept
@@ -157,13 +192,20 @@ def e2e_config(request: pytest.FixtureRequest) -> E2EConfig:
         lock_path=resolve_lock_path(target, lock_explicit),
         build_dir=_opt_path(request.config.getoption("--build-dir")),
         force_mac=bool(request.config.getoption("--force-mac")),
+        tokenizer_dir=_opt_path(request.config.getoption("--tokenizer-dir")),
+        vision_box_json=_opt_path(request.config.getoption("--vision-box-json")),
+        bench_machine_cfg=_opt_path(request.config.getoption("--bench-machine-cfg")),
     )
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="session", autouse=True)
 def e2e_lock(e2e_config: E2EConfig):
-    """Acquire hardware lock only in live/all mode; no-op in offline mode."""
+    """Acquire hardware lock automatically in live mode, cooperating with `run_e2e.py` owner handoff."""
     if not e2e_config.is_live:
+        yield None
+        return
+    expected_owner = f"{os.getpid()}:{e2e_config.lock_path.resolve()}"
+    if os.environ.get("STRATA_E2E_LOCK_OWNER") == expected_owner:
         yield None
         return
     lock = HardwareLock(
@@ -174,7 +216,15 @@ def e2e_lock(e2e_config: E2EConfig):
         force_mac=e2e_config.force_mac,
     )
     with lock:
-        yield lock
+        prev_owner = os.environ.get("STRATA_E2E_LOCK_OWNER")
+        os.environ["STRATA_E2E_LOCK_OWNER"] = expected_owner
+        try:
+            yield lock
+        finally:
+            if prev_owner is None:
+                os.environ.pop("STRATA_E2E_LOCK_OWNER", None)
+            else:
+                os.environ["STRATA_E2E_LOCK_OWNER"] = prev_owner
 
 
 @pytest.fixture
@@ -189,8 +239,24 @@ def mock_server_factory():
 
 
 @pytest.fixture
-def fake_server_factory():
-    return start_fake_server
+def e2e_server_factory(e2e_config: E2EConfig):
+    """Mode-aware server factory: launches real `strata-poly` in `--mode live`, fake subprocess in `--mode offline`."""
+    return functools.partial(start_e2e_server, e2e_config)
+
+
+@pytest.fixture
+def server_factory(e2e_server_factory):
+    return e2e_server_factory
+
+
+@pytest.fixture
+def fake_server_factory(e2e_config: E2EConfig):
+    """Strict offline-only fault-injection server factory; fails immediately if invoked in live mode."""
+    def _start(*args, **kwargs):
+        if e2e_config.is_live:
+            pytest.fail("fake_server_factory is forbidden in --e2e-mode live")
+        return start_fake_server(*args, **kwargs)
+    return _start
 
 
 @pytest.fixture
@@ -198,14 +264,22 @@ def run_engine_cli(e2e_config: E2EConfig, tmp_workspace: Path):
     """Execute engine CLI probes against real binary (live) or protocol-faithful fake binary (offline)."""
     script = tmp_workspace / "fake_strata_cli.py"
     script.write_text(FAKE_ENGINE_SCRIPT, encoding="utf-8")
+    fake_model = tmp_workspace / "fake_model.gguf"
+    fake_model.write_bytes(b"GGUF")
 
-    def _run(cli_args: list[str], env: dict[str, str] | None = None, force_fake: bool = False):
-        if e2e_config.is_live and not force_fake and e2e_config.engine_bin and e2e_config.engine_bin.exists():
-            return run_cli_probe(e2e_config.engine_bin, cli_args, env=env)
+    def _run(cli_args: list[str], env: dict[str, str] | None = None, inject_model: bool = True):
+        args = list(cli_args)
+        if e2e_config.is_live:
+            exe = e2e_config.require_live_engine()
+            if inject_model and "--model" not in args and "--help" not in args and "-h" not in args:
+                args = ["--model", str(e2e_config.require_live_model()), *args]
+            return run_cli_probe(exe, args, env=env, timeout=120.0)
+        if inject_model and "--model" not in args and "--help" not in args and "-h" not in args:
+            args = ["--model", str(fake_model), *args]
         merged = dict(os.environ)
         if env:
             merged.update(env)
-        return run_cli_probe(sys.executable, [str(script), *cli_args], env=merged)
+        return run_cli_probe(sys.executable, [str(script), *args], env=merged)
 
     return _run
 
@@ -216,9 +290,27 @@ def run_vision_cli(e2e_config: E2EConfig, tmp_workspace: Path):
     script = tmp_workspace / "fake_vision_cli.py"
     script.write_text(FAKE_VISION_SCRIPT, encoding="utf-8")
 
-    def _spawn_cmd(extra_args: list[str]) -> list[str]:
-        if e2e_config.is_live and e2e_config.vision_bin and e2e_config.vision_bin.exists():
-            return [str(e2e_config.vision_bin), *extra_args]
+    def _spawn_cmd(extra_args: list[str], inject_paths: bool = True) -> list[str]:
+        if e2e_config.is_live:
+            exe = e2e_config.require_live_vision()
+            args = list(extra_args)
+            if inject_paths:
+                cleaned: list[str] = []
+                skip_next = False
+                for i, tok in enumerate(args):
+                    if skip_next:
+                        skip_next = False
+                        continue
+                    if tok in ("--mmproj", "--model") and i + 1 < len(args):
+                        skip_next = True
+                        continue
+                    cleaned.append(tok)
+                args = [
+                    "--mmproj", str(e2e_config.require_live_mmproj()),
+                    "--model", str(e2e_config.require_live_model()),
+                    *cleaned,
+                ]
+            return [str(exe), *args]
         return [sys.executable, str(script), *extra_args]
 
     return _spawn_cmd

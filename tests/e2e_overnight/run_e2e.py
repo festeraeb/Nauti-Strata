@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -82,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mmproj-path", default="", help="Path to mmproj GGUF")
     p.add_argument("--draft-model-path", default="", help="Path to draft model")
     p.add_argument("--build-dir", default="", help="CMake/CTest build directory")
+    p.add_argument("--tokenizer-dir", default="", help="Extracted tokenizer directory for live server tests")
+    p.add_argument("--vision-box-json", default="", help="answers_gate.py box JSON config")
+    p.add_argument("--bench-machine-cfg", default="", help="bench_vs_llama.py machine JSON config")
     p.add_argument("--force-mac", action="store_true", help="Override macOS colleague workload deferral")
     p.add_argument("--report-json", default="", help="Write structured JSON test report to this path")
     p.add_argument("-v", "--verbose", action="store_true", help="Verbose pytest output")
@@ -89,18 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
-    args, passthrough = build_parser().parse_known_args(argv)
-    target = normalize_target(args.target)
-    targets = (
-        [str(SUITE_DIR)]
-        if args.tier == "all"
-        else [str(SUITE_DIR / TIER_FILES[args.tier])]
-    )
-
+def _build_pytest_args(args: argparse.Namespace, passthrough: list[str], mode: str, target: str, targets: list[str]) -> list[str]:
     pytest_args: list[str] = [
         *targets,
-        "--e2e-mode", args.mode,
+        "--e2e-mode", mode,
         "--e2e-target", target,
     ]
     if args.feature:
@@ -121,6 +117,12 @@ def main(argv: list[str] | None = None) -> int:
         pytest_args += ["--lock-path", args.lock_path]
     if args.build_dir:
         pytest_args += ["--build-dir", args.build_dir]
+    if args.tokenizer_dir:
+        pytest_args += ["--tokenizer-dir", args.tokenizer_dir]
+    if args.vision_box_json:
+        pytest_args += ["--vision-box-json", args.vision_box_json]
+    if args.bench_machine_cfg:
+        pytest_args += ["--bench-machine-cfg", args.bench_machine_cfg]
     if args.force_mac:
         pytest_args.append("--force-mac")
     if args.verbose:
@@ -128,12 +130,21 @@ def main(argv: list[str] | None = None) -> int:
     elif args.quiet:
         pytest_args.append("-q")
     pytest_args.extend(passthrough)
+    return pytest_args
 
+
+def _run_pass(
+    mode: str,
+    args: argparse.Namespace,
+    passthrough: list[str],
+    target: str,
+    targets: list[str],
+) -> tuple[int, _ResultCollector]:
     collector = _ResultCollector()
-    t0 = time.monotonic()
-
-    if args.mode in ("live", "all"):
+    pytest_args = _build_pytest_args(args, passthrough, mode, target, targets)
+    if mode == "live":
         lock_file = resolve_lock_path(target, args.lock_path or None)
+        owner_token = f"{os.getpid()}:{lock_file.resolve()}"
         with HardwareLock(
             lock_path=lock_file,
             target=target,
@@ -141,16 +152,53 @@ def main(argv: list[str] | None = None) -> int:
             check_headroom=True,
             force_mac=args.force_mac,
         ):
-            rc = int(pytest.main(pytest_args, plugins=[collector]))
-    else:
-        rc = int(pytest.main(pytest_args, plugins=[collector]))
+            prev_owner = os.environ.get("STRATA_E2E_LOCK_OWNER")
+            os.environ["STRATA_E2E_LOCK_OWNER"] = owner_token
+            try:
+                rc = int(pytest.main(pytest_args, plugins=[collector]))
+            finally:
+                if prev_owner is None:
+                    os.environ.pop("STRATA_E2E_LOCK_OWNER", None)
+                else:
+                    os.environ["STRATA_E2E_LOCK_OWNER"] = prev_owner
+        return rc, collector
+    rc = int(pytest.main(pytest_args, plugins=[collector]))
+    return rc, collector
+
+
+def main(argv: list[str] | None = None) -> int:
+    args, passthrough = build_parser().parse_known_args(argv)
+    target = normalize_target(args.target)
+    targets = (
+        [str(SUITE_DIR)]
+        if args.tier == "all"
+        else [str(SUITE_DIR / TIER_FILES[args.tier])]
+    )
+
+    modes = ["offline", "live"] if args.mode == "all" else [args.mode]
+    t0 = time.monotonic()
+
+    combined_outcomes: dict[str, str] = {}
+    combined_durations: dict[str, float] = {}
+    combined_messages: dict[str, str] = {}
+    rc = 0
+    for mode in modes:
+        pass_rc, collector = _run_pass(mode, args, passthrough, target, targets)
+        if pass_rc != 0 and rc == 0:
+            rc = pass_rc
+        for nid, st in collector.outcomes.items():
+            key = f"[{mode}] {nid}" if len(modes) > 1 else nid
+            combined_outcomes[key] = st
+            combined_durations[key] = collector.durations.get(nid, 0.0)
+            if nid in collector.messages:
+                combined_messages[key] = collector.messages[nid]
 
     elapsed_s = round(time.monotonic() - t0, 3)
 
     counts = {"passed": 0, "failed": 0, "skipped": 0, "error": 0}
-    for st in collector.outcomes.values():
+    for st in combined_outcomes.values():
         counts[st] = counts.get(st, 0) + 1
-    total = len(collector.outcomes)
+    total = len(combined_outcomes)
 
     summary: dict[str, Any] = {
         "suite_version": SUITE_VERSION,
@@ -169,10 +217,10 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "nodeid": nid,
                 "outcome": st,
-                "duration_s": round(collector.durations.get(nid, 0.0), 4),
-                **({"message": collector.messages[nid]} if nid in collector.messages else {}),
+                "duration_s": round(combined_durations.get(nid, 0.0), 4),
+                **({"message": combined_messages[nid]} if nid in combined_messages else {}),
             }
-            for nid, st in sorted(collector.outcomes.items())
+            for nid, st in sorted(combined_outcomes.items())
         ],
     }
 

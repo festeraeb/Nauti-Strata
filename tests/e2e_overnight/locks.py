@@ -4,6 +4,7 @@ from __future__ import annotations
 import getpass
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -43,7 +44,52 @@ class HeadroomSnapshot:
     vram_total_mib: int | None
 
 
-_COLLEAGUE_CMD_RE = re.compile(r"(bench\.py|llama-server|strata)", re.IGNORECASE)
+_COLLEAGUE_BENCH_RE = re.compile(r"^bench\.py$", re.IGNORECASE)
+_COLLEAGUE_BIN_RE = re.compile(r"^(?:llama-server|strata(?:-[a-z0-9_]+)?)(?:\.exe)?$", re.IGNORECASE)
+_WRAPPER_CMDS = {"env", "nice", "nohup", "time", "caffeinate", "arch", "sudo"}
+_SEARCH_CMDS = {"grep", "egrep", "fgrep", "rg", "pgrep", "awk", "sed"}
+
+
+def _token_basename(tok: str) -> str:
+    return re.split(r"[/\\]", tok.strip())[-1]
+
+
+def _is_colleague_command(cmd_line: str) -> bool:
+    """Match genuine benchmark/engine invocations by token basename, avoiding path/substring false positives."""
+    try:
+        tokens = shlex.split(cmd_line)
+    except ValueError:
+        tokens = cmd_line.split()
+    if not tokens:
+        return False
+
+    exe_idx: int | None = None
+    for idx, tok in enumerate(tokens):
+        base = _token_basename(tok).lower()
+        if not base:
+            continue
+        if "=" in tok and not tok.startswith(("/", ".", "-", "\\")) and "/" not in tok and "\\" not in tok:
+            continue
+        if base in _WRAPPER_CMDS or tok.startswith("-"):
+            continue
+        exe_idx = idx
+        break
+
+    if exe_idx is None:
+        return False
+
+    exe_base = _token_basename(tokens[exe_idx])
+    if exe_base.lower() in _SEARCH_CMDS:
+        return False
+    if _COLLEAGUE_BIN_RE.match(exe_base):
+        return True
+
+    for tok in tokens[exe_idx + 1 :]:
+        if tok.startswith("-"):
+            continue
+        if _COLLEAGUE_BENCH_RE.match(_token_basename(tok)):
+            return True
+    return False
 
 
 def normalize_target(target: str | None = None) -> str:
@@ -143,7 +189,7 @@ def parse_ps_colleague_output(
     current_user: str | None = None,
     min_cpu_pct: float = 15.0,
 ) -> list[ColleagueProcess]:
-    """Parse `ps -Ao user,pcpu,comm` output for active colleague GPU/bench workloads.
+    """Parse `ps -Ao user,pcpu,args` output for active colleague GPU/bench workloads.
 
     Never kills or signals any colleague process; returns detected conflicts only.
     """
@@ -156,7 +202,7 @@ def parse_ps_colleague_output(
         parts = line.split(None, 2)
         if len(parts) < 3:
             continue
-        user, pcpu_s, comm = parts[0], parts[1], parts[2]
+        user, pcpu_s, args_s = parts[0], parts[1], parts[2]
         if user.lower() in ("user", "uname"):
             continue
         try:
@@ -165,8 +211,8 @@ def parse_ps_colleague_output(
             continue
         if user == me:
             continue
-        if cpu_pct >= min_cpu_pct and _COLLEAGUE_CMD_RE.search(comm):
-            conflicts.append(ColleagueProcess(user=user, cpu_pct=cpu_pct, command=comm))
+        if cpu_pct >= min_cpu_pct and _is_colleague_command(args_s):
+            conflicts.append(ColleagueProcess(user=user, cpu_pct=cpu_pct, command=args_s))
     return conflicts
 
 
@@ -176,12 +222,12 @@ def check_macos_colleague_processes(
     force: bool = False,
     ps_runner=None,
 ) -> list[ColleagueProcess]:
-    """Run `ps -Ao user,pcpu,comm` and reject live GPU execution if colleague benchmarks are active."""
+    """Run `ps -Ao user,pcpu,args` and reject live GPU execution if colleague benchmarks are active."""
     if ps_runner is None:
         if sys.platform != "darwin":
             return []
         res = subprocess.run(
-            ["ps", "-Ao", "user,pcpu,comm"],
+            ["ps", "-Ao", "user,pcpu,args"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -365,7 +411,8 @@ class RamDiskContext:
         attach_cmd = self.attach_command()
         self.commands.append(attach_cmd)
         res = self.runner(attach_cmd, capture_output=True, text=True, check=True)
-        dev = res.stdout.strip().splitlines()[0].strip()
+        lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+        dev = lines[0].split()[0] if lines else ""
         if not dev:
             raise RuntimeError("hdiutil attach returned empty device path")
         self.device = dev
