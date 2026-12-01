@@ -48,6 +48,8 @@
 #undef far   // a word of this file's
 #endif
 
+#include "strata/core/vision_shm.hpp"
+
 #ifndef STRATA_VERSION
 #define STRATA_VERSION "dev"
 #endif
@@ -228,41 +230,99 @@ uint64_t fnv1a(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
 // order of the prompt.
 struct Pictures {
     std::vector<float> rows;
+    std::vector<strata::vision_shm::ShmView> views;
     std::vector<strata::poly::Image> at;
+
+    void release_views() {
+        at.clear();
+        views.clear();
+    }
 };
 
 // Reads a request's pictures and finds their places: each takes the next run of `pad` in ids, a token a row.
 // Those ids then become numbers below zero made from the picture, so that the conversation cache tells a picture
 // from another one of the same size.  Returns what is wrong, or nothing.
-std::string take_pictures(const std::string& path, int32_t pad, int n_embd, std::vector<int32_t>& ids, Pictures& out) {
+std::string take_pictures(const std::string& path, int32_t pad, int n_embd, std::vector<int32_t>& ids, Pictures& out,
+                          const std::vector<uint64_t>& img_keys = {}) {
     struct Record {
         int n, nx;
         size_t off;
+        const float* ptr;
+        size_t seg_idx;
+        int rec_in_seg;
     };
     std::vector<Record> records;
+    std::vector<int> seg_recs;
     out = Pictures{};
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return "cannot open " + path;
-    std::string err;
-    for (;;) {
-        int32_t hdr[5];   // 'SVE1', rows, rows of a line, lines, a row's floats
-        const size_t got = std::fread(hdr, sizeof(int32_t), 5, f);
-        if (got == 0) break;
-        if (got != 5 || hdr[0] != 0x31455653 || hdr[1] < 1 || hdr[1] > 1 << 20 || hdr[2] < 1 || hdr[3] < 1 ||
-            (int64_t) hdr[2] * hdr[3] != hdr[1] || hdr[4] != n_embd) {
-            err = "bad embeddings file (expected strata-vision records of width " + std::to_string(n_embd) + ")";
-            break;
+    const bool is_shm = path.rfind("shm:", 0) == 0;
+    if (is_shm) {
+        const std::string spec = path.substr(4);
+        if (spec.empty()) return "empty shm picture spec";
+        size_t pos = 0;
+        while (pos <= spec.size()) {
+            const size_t comma = spec.find(',', pos);
+            const std::string seg = comma == std::string::npos ? spec.substr(pos) : spec.substr(pos, comma - pos);
+            const size_t col = seg.rfind(':');
+            if (col == std::string::npos || col == 0 || col + 1 >= seg.size())
+                return "bad shm picture segment: " + seg;
+            const std::string name = seg.substr(0, col);
+            const std::string bstr = seg.substr(col + 1);
+            char* end = nullptr;
+            const unsigned long long nbytes_ull = std::strtoull(bstr.c_str(), &end, 10);
+            if (end == bstr.c_str() || *end != '\0' || nbytes_ull < 20 || nbytes_ull > (1ULL << 31))
+                return "bad shm picture byte count: " + seg;
+            const size_t nbytes = (size_t) nbytes_ull;
+            strata::vision_shm::ShmView view;
+            std::string verr;
+            if (!strata::vision_shm::ShmView::open(name, nbytes, view, verr)) return verr;
+            const uint8_t* base = (const uint8_t*) view.ptr;
+            const size_t seg_idx = seg_recs.size();
+            int rec_cnt = 0;
+            size_t off = 0;
+            while (off < nbytes) {
+                if (nbytes - off < 20) return "truncated SVE1 header in shm " + name;
+                int32_t hdr[5];
+                std::memcpy(hdr, base + off, sizeof hdr);
+                if (hdr[0] != 0x31455653 || hdr[1] < 1 || hdr[1] > (1 << 20) || hdr[2] < 1 || hdr[3] < 1 ||
+                    (int64_t) hdr[2] * hdr[3] != hdr[1] || hdr[4] != n_embd) {
+                    return "bad embeddings shm (expected strata-vision records of width " + std::to_string(n_embd) + ")";
+                }
+                const size_t fbytes = (size_t) hdr[1] * (size_t) n_embd * sizeof(float);
+                if (nbytes - off - 20 < fbytes) return "short embeddings shm " + name;
+                records.push_back({hdr[1], hdr[2], 0, (const float*) (base + off + 20), seg_idx, rec_cnt});
+                ++rec_cnt;
+                off += 20 + fbytes;
+            }
+            if (rec_cnt == 0) return "empty embeddings shm " + name;
+            seg_recs.push_back(rec_cnt);
+            out.views.push_back(std::move(view));
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
         }
-        const size_t off = out.rows.size(), count = (size_t) hdr[1] * (size_t) n_embd;
-        out.rows.resize(off + count);
-        if (std::fread(out.rows.data() + off, sizeof(float), count, f) != count) {
-            err = "short embeddings file";
-            break;
+    } else {
+        std::FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return "cannot open " + path;
+        std::string err;
+        for (;;) {
+            int32_t hdr[5];   // 'SVE1', rows, rows of a line, lines, a row's floats
+            const size_t got = std::fread(hdr, sizeof(int32_t), 5, f);
+            if (got == 0) break;
+            if (got != 5 || hdr[0] != 0x31455653 || hdr[1] < 1 || hdr[1] > 1 << 20 || hdr[2] < 1 || hdr[3] < 1 ||
+                (int64_t) hdr[2] * hdr[3] != hdr[1] || hdr[4] != n_embd) {
+                err = "bad embeddings file (expected strata-vision records of width " + std::to_string(n_embd) + ")";
+                break;
+            }
+            const size_t off = out.rows.size(), count = (size_t) hdr[1] * (size_t) n_embd;
+            out.rows.resize(off + count);
+            if (std::fread(out.rows.data() + off, sizeof(float), count, f) != count) {
+                err = "short embeddings file";
+                break;
+            }
+            records.push_back({hdr[1], hdr[2], off, nullptr, 0, (int) records.size()});
         }
-        records.push_back({hdr[1], hdr[2], off});
+        std::fclose(f);
+        if (!err.empty()) return err;
     }
-    std::fclose(f);
-    if (!err.empty()) return err;
 
     size_t i = 0;
     for (size_t k = 0; k < records.size(); ++k) {
@@ -272,9 +332,21 @@ std::string take_pictures(const std::string& path, int32_t pad, int n_embd, std:
             if (i + (size_t) j >= ids.size() || ids[i + (size_t) j] != pad)
                 return "picture " + std::to_string(k + 1) + " has " + std::to_string(r.n) +
                        " rows and the prompt fewer places for it";
-        const float* rows = out.rows.data() + r.off;
+        const float* rows = is_shm ? r.ptr : (out.rows.data() + r.off);
         const int32_t grid[2] = {r.n, r.nx};
-        const uint64_t h = fnv1a(rows, (size_t) r.n * (size_t) n_embd * sizeof(float), fnv1a(grid, sizeof grid));
+        uint64_t h = fnv1a(grid, sizeof grid);
+        if (is_shm && img_keys.size() == seg_recs.size() && !seg_recs.empty()) {
+            if (seg_recs[r.seg_idx] == 1) {
+                h = fnv1a(&img_keys[r.seg_idx], sizeof(uint64_t), h);
+            } else {
+                const uint64_t kp[2] = {img_keys[r.seg_idx], (uint64_t) r.rec_in_seg};
+                h = fnv1a(kp, sizeof kp, h);
+            }
+        } else if (!is_shm && img_keys.size() == records.size() && !records.empty()) {
+            h = fnv1a(&img_keys[k], sizeof(uint64_t), h);
+        } else {
+            h = fnv1a(rows, (size_t) r.n * (size_t) n_embd * sizeof(float), h);
+        }
         for (int j = 0; j < r.n; ++j)
             ids[i + (size_t) j] = -1 - (int32_t) ((h + (uint64_t) j * 0x9E3779B97F4A7C15ull) >> 33);
         out.at.push_back({(int64_t) i, r.n, r.nx, rows});
@@ -682,10 +754,31 @@ struct Session {
 // GEN <max_new> [key=value ...] <id,id,...>, or GENI with the file of the prompt's pictures ahead of the ids and
 // the key image_pad, the token whose runs in the ids are the pictures' places.  turn_at is the place in the ids
 // where the prompt's last turn begins (the server knows the template's turn tokens): a checkpoint goes there.
+bool parse_img_keys(const char* v, std::vector<uint64_t>& out) {
+    out.clear();
+    if (!v || !*v) return false;
+    const char* s = v;
+    while (*s != '\0') {
+        char* end = nullptr;
+        const unsigned long long val = std::strtoull(s, &end, 16);
+        if (end == s) return false;
+        out.push_back((uint64_t) val);
+        s = end;
+        if (*s == ',') {
+            ++s;
+            if (*s == '\0') return false;
+        } else if (*s != '\0') {
+            return false;
+        }
+    }
+    return !out.empty();
+}
+
 bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t& pad, int64_t& turn_at,
-               std::string& pictures, std::vector<int32_t>& ids, bool& prefill_only) {
+               std::string& pictures, std::vector<int32_t>& ids, bool& prefill_only, std::vector<uint64_t>& img_keys) {
     const bool geni = line.rfind("GENI ", 0) == 0;
     prefill_only = false;
+    img_keys.clear();
     char* p = nullptr;
     max_new = std::strtoll(line.c_str() + (geni ? 5 : 4), &p, 10);
     pad = -1;
@@ -714,6 +807,9 @@ bool parse_gen(const std::string& line, long long& max_new, Sampling& s, int32_t
         else if (key == "image_pad") pad = (int32_t) std::atoi(v);
         else if (key == "turn_at") turn_at = std::strtoll(v, nullptr, 10);
         else if (key == "prefill") prefill_only = std::atoi(v) != 0;
+        else if (key == "img_keys") {
+            if (!parse_img_keys(v, img_keys)) img_keys.clear();
+        }
         // other keys belong to the other engine and are skipped
     }
     if (prefill_only ? (max_new != 0 || geni) : max_new < 1) return false;
@@ -1085,7 +1181,7 @@ int serve(Session& ss) {
     engine.trim();
     std::printf("INFO context=%d expert_slots=%d expert_cache_mib=%lld pool_workers=%d conversation_cache_mib=%lld "
                 "conversation_cache_slots=%d conversation_cache_min_free_mib=%lld reserve_mib=%d vram_free_mib=%lld vram_elastic=1 "
-                "batch_slots=%d co_read=%d sessions=1 pinned_tokens=%lld pinned_slots=%zu engine=" STRATA_VERSION "\n",
+                "batch_slots=%d co_read=%d sessions=1 vision_shm=1 pinned_tokens=%lld pinned_slots=%zu engine=" STRATA_VERSION "\n",
                 engine.max_context(), engine.cached_experts(), (long long) (engine.cached_gib() * 1024.0),
                 engine.threads(), (long long) ss.flags.o.park_mib, ss.flags.o.park_slots, ss.flags.min_free_mib,
                 engine.reserve_mib(), (long long) engine.vram_free_mib(), (int) slots.size(),
@@ -1582,7 +1678,8 @@ int serve(Session& ss) {
             continue;
         }
         bool req_prefill_only = false;
-        if (!parse_gen(line, max_new, s, pad, turn_at, file, ids, req_prefill_only)) {
+        std::vector<uint64_t> img_keys;
+        if (!parse_gen(line, max_new, s, pad, turn_at, file, ids, req_prefill_only, img_keys)) {
             std::printf("ERR bad request\n");
             std::fflush(stdout);
             continue;
@@ -1607,8 +1704,9 @@ int serve(Session& ss) {
         std::string wrong;
         if (file.empty()) pictures = Pictures{};
         else if (!engine.sees()) wrong = "this model does not read pictures";
-        else wrong = take_pictures(file, pad, engine.n_embd(), ids, pictures);
+        else wrong = take_pictures(file, pad, engine.n_embd(), ids, pictures, img_keys);
         if (!wrong.empty()) {
+            pictures.release_views();
             std::printf("ERR %s\n", wrong.c_str());
             std::fflush(stdout);
             continue;
@@ -1687,6 +1785,7 @@ int serve(Session& ss) {
                     (slots.empty() || req_prefill_only) ? nullptr : &between, req_prefill_only);
                 co_ok = ss.co_done;
                 ss.co_read.clear();
+                pictures.release_views();
             }
             if (r.gave_way >= 0) {
                 engine.copy_seq(0, gives_to + 1);
@@ -1695,6 +1794,7 @@ int serve(Session& ss) {
                 std::printf("YIELDED %d %lld\n", gives_to, (long long) r.gave_way);
             }
         } catch (const std::exception& e) {
+            pictures.release_views();
             if (failed) return 1;   // step() said ERR: the slots' sequences are in no known state
             // the engine's state is unknown now: the conversation it was reading is lost
             ss.kept.drop();

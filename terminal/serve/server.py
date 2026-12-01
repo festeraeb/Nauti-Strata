@@ -156,6 +156,15 @@ from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file spli
 from serve.server_parts.end_tokens import (  # noqa: F401  (moved unchanged, file split)
     end_token_ids,
 )
+from serve.server_parts.vision_shm import (
+    VisionShmEntry,
+    VisionShmIn,
+    VisionShmRef,
+    next_shm_name,
+    shm_available,
+    shm_enabled,
+    write_mixed_temporary,
+)
 from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file split)
     ByteTokenizer,
     ClientGone,
@@ -1624,6 +1633,17 @@ class StrataEngine:
             raise EngineDied("the engine restarted while this request was running; it was not completed")
         self._send(text)
 
+    @staticmethod
+    def _format_gen_line(cmd: str, max_new: int, keys: str, prompt, embeddings=None, slot: int | None = None) -> str:
+        name = f"{cmd}I" if embeddings else cmd
+        prefix = f"{name} {slot} {int(max_new)}{keys}" if slot is not None else f"{name} {int(max_new)}{keys}"
+        if embeddings:
+            prefix = f"{prefix} {embeddings}"
+        return f"{prefix} {','.join(str(int(t)) for t in prompt)}"
+
+    def _send_gen(self, cmd: str, max_new: int, keys: str, prompt, embeddings=None, slot: int | None = None) -> None:
+        self._send(self._format_gen_line(cmd, max_new, keys, prompt, embeddings=embeddings, slot=slot))
+
     def _quarantine_control(self, until: str, born: int, lines_q, slot, holding: bool) -> None:
         """#4451: a request left (cancel, disconnect, error) and the engine has not yet given the line that ends its
         exchange (`until`: DONE of a solo read, BADM of an admission) while it said nothing for DRAIN_TIMEOUT_S.  The control lines (and the
@@ -2250,12 +2270,11 @@ class StrataEngine:
                     alone = not any(self.slot_busy) and self.waiting == 0
                 if alone and left > 1 and not (not embeddings and self._turn_in_slot(prompt)):
                     pf = self.pen_from_key(orig_len, len(prompt))
-                    head = f"GENI {left}{leg_keys()}{pf} {embeddings}" if embeddings else f"GEN {left}{leg_keys()}{pf}"
                     self._last_done = None                  # (#879: this request's DONE decides below)
                     deadline = getattr(cancel, "_strata_queue_deadline", None)
                     if deadline is not None and time.monotonic() >= deadline:
                         raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
-                    self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
+                    self._send_gen("GEN", left, f"{leg_keys()}{pf}", prompt, embeddings=embeddings)
                     if deadline is not None:
                         cancel._strata_queue_deadline = None
                     started = getattr(cancel, "_strata_queue_started", None)
@@ -2383,8 +2402,6 @@ class StrataEngine:
                         sq[slot].get_nowait()
                     pf = self.pen_from_key(orig_len, len(prompt))
                     sr = " slot_read=1" if self.slot_read else ""    # (the engine may answer without a token: adm_from)
-                    head = (f"BGENI {slot} {left}{leg_keys()}{pf} {embeddings}" if embeddings
-                            else f"BGEN {slot} {left}{leg_keys()}{pf}{sr}")
                     live = {"slot": slot, "request_id": getattr(cancel, "_strata_request_id", None),
                             "state": "reading", "prompt_tokens": len(prompt), "prompt_read": 0, "generated": 0,
                             "started": began, "first_token": None}
@@ -2395,7 +2412,8 @@ class StrataEngine:
                     self._last_done = None                  # (#879: this admission's DONE decides below)
                     if self._co_n() > 1 and not embeddings:
                         self._coalesce(cancel, prompt)
-                    self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
+                    self._send_gen("BGEN", left, f"{leg_keys()}{pf}" if embeddings else f"{leg_keys()}{pf}{sr}",
+                                   prompt, embeddings=embeddings, slot=slot)
                     if deadline is not None:
                         cancel._strata_queue_deadline = None
                     started = getattr(cancel, "_strata_queue_started", None)
@@ -2760,12 +2778,12 @@ class StrataEngine:
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
         hy4 = getattr(self, 'hy4_engine', False)
         keys = self.sampling_keys(sampling or {}, hy4=hy4) + ("" if hy4 else self.turn_key(ids))
-        head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
         if prefill_only:                                 # split serving (serve/split.py): read the prompt, make no token
             if embeddings or int(max_new) != 0:
                 raise ValueError("prefill_only is a text prompt and max_new 0")
-            head = "GEN 0 prefill=1"
-        line = f"{head} {','.join(str(int(t)) for t in ids)}\n"   # (a bad id stays the request's own ValueError)
+            line = self._format_gen_line("GEN", 0, " prefill=1", ids) + "\n"
+        else:
+            line = self._format_gen_line("GEN", int(max_new), keys, ids, embeddings=embeddings) + "\n"   # (a bad id stays the request's own ValueError)
         wlock = getattr(self, "wlock", None)
         try:
             with (wlock if wlock is not None else contextlib.nullcontext()):
@@ -3218,6 +3236,9 @@ class Vision:
         self.cpu_only = not cfg.get("gpu")              # a CPU reader by choice: an on-demand start asks the expert cache for nothing
         self.cpu_note = None                            # why, in words for the person (strata_control/reader_room.py), when the card had no room
         self.reader = None                              # "own" (PolyStrata's) or "mtmd" (llama.cpp's) from the READY line; None for an older reader
+        self.caps: set[str] = set()
+        self.supports_shm = False
+        self._in_shm: VisionShmIn | None = None
         self.proc = None
         self.stopped = True
         self.lock = threading.Lock()
@@ -3279,6 +3300,9 @@ class Vision:
         the files of the new one and has to be started again."""
         if not self.dir.is_dir():
             self.dir.mkdir(parents=True, exist_ok=True)
+            for obj, _ in list(self.cache.values()):
+                if isinstance(obj, VisionShmEntry):
+                    obj.mark_evicted()
             self.cache.clear()
             return True
         return False
@@ -3390,6 +3414,8 @@ class Vision:
         # Since 0.2.16 strata-vision has no other reader to fall back on: a GPU reader that does not start is replaced by the CPU reader (_start).
         words = line.split()
         self.reader = words[2] if len(words) > 2 else None
+        self.caps = set(words[3:])
+        self.supports_shm = ("shm=1" in self.caps) and shm_enabled() and shm_available()
 
     #: how long a reader that has already ended may still hold its output pipe open (a debugger attached to it, a child it started) before the start is
     #: judged: the pipe's end does not come, the process's end is what counts.
@@ -3543,9 +3569,115 @@ class Vision:
         return data
 
     @staticmethod
+    def _jpeg_exif_rotated(data: bytes) -> bool | None:
+        """Pure-Python JPEG APP1 Exif orientation check. Returns None on unknown/malformed headers (falls back to Pillow)."""
+        n = len(data)
+        if n < 4 or data[:2] != b"\xff\xd8":
+            return None
+        pos = 2
+        while pos < n:
+            while pos < n and data[pos] == 0xFF:
+                pos += 1
+            if pos >= n:
+                return None
+            marker = data[pos]
+            pos += 1
+            if marker == 0x00:
+                return None
+            if marker == 0xD9 or marker == 0xDA:  # EOI or SOS
+                return False
+            if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+                continue
+            if pos + 2 > n:
+                return None
+            seg_len = (data[pos] << 8) | data[pos + 1]
+            if seg_len < 2 or pos + seg_len > n:
+                return None
+            if marker == 0xE1 and seg_len >= 8 and data[pos + 2:pos + 8] == b"Exif\x00\x00":
+                tiff = pos + 8
+                tiff_end = pos + seg_len
+                if tiff + 8 > tiff_end:
+                    return None
+                endian_bytes = data[tiff:tiff + 2]
+                if endian_bytes == b"II":
+                    end = "<"
+                elif endian_bytes == b"MM":
+                    end = ">"
+                else:
+                    return None
+                magic, ifd0_off = struct.unpack_from(end + "HI", data, tiff + 2)
+                if magic != 42:
+                    return None
+                ifd0 = tiff + ifd0_off
+                if ifd0 + 2 > tiff_end:
+                    return None
+                n_entries = struct.unpack_from(end + "H", data, ifd0)[0]
+                entry_pos = ifd0 + 2
+                if entry_pos + n_entries * 12 > tiff_end:
+                    return None
+                for i in range(n_entries):
+                    tag, typ, count, _ = struct.unpack_from(end + "HHII", data, entry_pos + i * 12)
+                    if tag == 0x0112:
+                        if typ != 3 or count < 1:
+                            return None
+                        orient = struct.unpack_from(end + "H", data, entry_pos + i * 12 + 8)[0]
+                        return orient not in (0, 1)
+                return False
+            pos += seg_len
+        return False
+
+    @staticmethod
+    def _image_size_fast(data: bytes) -> tuple[int, int] | None:
+        """Pure-Python header dimension parser for PNG, GIF, BMP, and JPEG; returns None to fall back to Pillow."""
+        n = len(data)
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and n >= 24 and data[12:16] == b"IHDR":
+            w, h = struct.unpack_from(">II", data, 16)
+            return (w, h) if w > 0 and h > 0 else None
+        if data[:6] in (b"GIF87a", b"GIF89a") and n >= 10:
+            w, h = struct.unpack_from("<HH", data, 6)
+            return (w, h) if w > 0 and h > 0 else None
+        if data[:2] == b"BM" and n >= 26:
+            dib = struct.unpack_from("<I", data, 14)[0]
+            if dib == 12:
+                w, h = struct.unpack_from("<HH", data, 18)
+                return (w, h) if w > 0 and h > 0 else None
+            if dib >= 40:
+                w, h = struct.unpack_from("<ii", data, 18)
+                return (w, abs(h)) if w > 0 and h != 0 else None
+            return None
+        if n >= 4 and data[:2] == b"\xff\xd8":
+            pos = 2
+            while pos < n:
+                while pos < n and data[pos] == 0xFF:
+                    pos += 1
+                if pos >= n:
+                    return None
+                marker = data[pos]
+                pos += 1
+                if marker == 0x00 or marker == 0xD9 or marker == 0xDA:
+                    return None
+                if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+                    continue
+                if pos + 2 > n:
+                    return None
+                seg_len = (data[pos] << 8) | data[pos + 1]
+                if seg_len < 2 or pos + seg_len > n:
+                    return None
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                    if seg_len < 7:
+                        return None
+                    h, w = struct.unpack_from(">HH", data, pos + 3)
+                    return (w, h) if w > 0 and h > 0 else None
+                pos += seg_len
+        return None
+
+    @staticmethod
     def _exif_rotated(data: bytes) -> bool:
         """A JPEG whose EXIF Orientation says it is stored turned (phones do this for portrait photos): the decoder
         (stb_image) ignores the tag.  False without Pillow, or when the tag is missing, 1 or unreadable (#1229)."""
+        fast = Vision._jpeg_exif_rotated(data)
+        if fast is not None:
+            return fast
         try:
             import io
             from PIL import Image
@@ -3586,6 +3718,9 @@ class Vision:
         Pillow cannot read: the image then goes through as it was, and the encoder's max_tokens still caps it."""
         if not box:
             return False
+        sz = Vision._image_size_fast(data)
+        if sz is not None:
+            return Vision.fit(sz, box) is not None
         try:
             import io
             from PIL import Image
@@ -3628,7 +3763,7 @@ class Vision:
         if smaller is not None:
             im = im.resize(smaller, Image.LANCZOS)
         out = io.BytesIO()
-        im.save(out, format="PNG")
+        im.save(out, format="PNG", compress_level=1)
         return out.getvalue()
 
     def encode_all(self, sources: list, cancel=None) -> list[tuple[Path, int]]:
@@ -3642,9 +3777,9 @@ class Vision:
             out.append(self.encode(src, keep=[p for p, _ in out]))
         return out
 
-    def encode(self, source: str | bytes, keep=()) -> tuple[Path, int]:
-        """-> (embeddings file, number of image tokens).  `source`: what load() reads, or the image's bytes.
-        `keep`: files the caller still needs (never evicted by this call)."""
+    def encode(self, source: str | bytes, keep=()) -> tuple[Path | VisionShmEntry, int]:
+        """-> (embeddings file or VisionShmEntry, number of image tokens).  `source`: what load() reads, or the
+        image's bytes.  `keep`: objects/files the caller still needs (never evicted by this call)."""
         raw = source if isinstance(source, bytes) else self.load(source)
         box = getattr(self, "max_size", None)
         data = self.normalize(raw, box) if box else self.normalize(raw)
@@ -3658,29 +3793,81 @@ class Vision:
                 return self.cache[key]
             if self.proc is None or self.proc.stdin is None:           # an elastic encoder not started yet, or one that was unloaded
                 raise ValueError("the picture reader is not running")
-            img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
-            img.write_bytes(data)
-            try:
-                self.proc.stdin.write(f"ENC {img.name} {out.name}\n")      # relative to the encoder's cwd (#480)
+            if getattr(self, "supports_shm", False) and shm_enabled() and shm_available():
+                in_shm = getattr(self, "_in_shm", None)
+                if in_shm is None or in_shm.capacity < len(data):
+                    if in_shm is not None:
+                        in_shm.close()
+                        self._in_shm = None
+                    cap = max(len(data), 1 << 20)
+                    cap = (cap + 65535) & ~65535
+                    in_name = next_shm_name("sv_in")
+                    self.proc.stdin.write(f"INSHM {in_name} {cap}\n")
+                    self.proc.stdin.flush()
+                    try:
+                        in_line = self._readline(VISION_ENCODE_S, "the image could not be staged").strip()
+                    except RuntimeError as e:
+                        self.stopped = True
+                        raise ValueError(str(e)) from None
+                    if not in_line.startswith("OK"):
+                        raise ValueError("the image could not be staged: " + (in_line[4:] if in_line.startswith("ERR") else
+                                                                              "the vision encoder stopped"))
+                    in_shm = VisionShmIn(in_name, cap)
+                    self._in_shm = in_shm
+                in_shm.write(data)
+                out_name = next_shm_name("sv")
+                self.proc.stdin.write(f"ENCS shm:{in_shm.name}:{len(data)} shm:{out_name}\n")
                 self.proc.stdin.flush()
                 try:
                     line = self._readline(VISION_ENCODE_S, "the image could not be read").strip()
-                except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
-                    self.stopped = True                   # alive() is False, so the next request starts it again
+                except RuntimeError as e:
+                    self.stopped = True
                     raise ValueError(str(e)) from None
-            finally:                                                   # #352: also when the encoder's pipe is gone
-                img.unlink(missing_ok=True)
-            if not line.startswith("OK"):
-                raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
-                                                                     "the vision encoder stopped"))
-            self.cache[key] = (out, int(line.split()[1]))
-            self.warn_if_over_limit(self.cache[key][1])
-            held = {str(p) for p in keep} | {str(out)}
+                if not line.startswith("OK"):
+                    raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
+                                                                        "the vision encoder stopped"))
+                parts = line.split()
+                tokens = int(parts[1])
+                nbytes = int(parts[5])
+                entry = VisionShmEntry(out_name, nbytes, key[:16], tokens)
+                try:
+                    self.proc.stdin.write(f"REL {out_name}\n")
+                    self.proc.stdin.flush()
+                except (OSError, ValueError):
+                    pass
+                out_obj: Path | VisionShmEntry = entry
+            else:
+                img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
+                img.write_bytes(data)
+                try:
+                    self.proc.stdin.write(f"ENC {img.name} {out.name}\n")      # relative to the encoder's cwd (#480)
+                    self.proc.stdin.flush()
+                    try:
+                        line = self._readline(VISION_ENCODE_S, "the image could not be read").strip()
+                    except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
+                        self.stopped = True                   # alive() is False, so the next request starts it again
+                        raise ValueError(str(e)) from None
+                finally:                                                   # #352: also when the encoder's pipe is gone
+                    img.unlink(missing_ok=True)
+                if not line.startswith("OK"):
+                    raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
+                                                                        "the vision encoder stopped"))
+                tokens = int(line.split()[1])
+                out_obj = out
+            self.cache[key] = (out_obj, tokens)
+            self.warn_if_over_limit(tokens)
+            held_ids = {id(p) for p in keep} | {id(out_obj)}
+            held_strs = {str(p) for p in keep} | {str(out_obj)}
             for old in list(self.cache):                               # oldest first, but never one still in use
                 if len(self.cache) <= 64:
                     break
-                if str(self.cache[old][0]) not in held:
-                    self.cache.pop(old)[0].unlink(missing_ok=True)
+                cand = self.cache[old][0]
+                if id(cand) not in held_ids and str(cand) not in held_strs:
+                    evicted_obj = self.cache.pop(old)[0]
+                    if isinstance(evicted_obj, VisionShmEntry):
+                        evicted_obj.mark_evicted()
+                    else:
+                        evicted_obj.unlink(missing_ok=True)
             return self.cache[key]
 
     def warn_if_over_limit(self, tokens: int) -> None:
@@ -3693,6 +3880,10 @@ class Vision:
                   "tokens' from the reader's log with the report", flush=True)
 
     def close(self):
+        in_shm = getattr(self, "_in_shm", None)
+        self._in_shm = None
+        if in_shm is not None:
+            in_shm.close()
         proc, self.proc = self.proc, None
         if proc is None:
             self.stopped = True
@@ -3716,7 +3907,24 @@ class Vision:
         """#914: close() for good: the server ends, so the encoder's directory (one ~10 MB .sve per image, on a tmpfs
         /tmp that is RAM) goes with it instead of piling up with every start.  unload() keeps it for the restart."""
         self.close()
+        for obj, _ in list(getattr(self, "cache", {}).values()):
+            if isinstance(obj, VisionShmEntry):
+                obj.mark_evicted()
+        if hasattr(self, "cache"):
+            self.cache.clear()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def __del__(self):
+        try:
+            in_shm = getattr(self, "_in_shm", None)
+            self._in_shm = None
+            if in_shm is not None:
+                in_shm.close()
+            for obj, _ in list(getattr(self, "cache", {}).values()):
+                if isinstance(obj, VisionShmEntry):
+                    obj.mark_evicted()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
@@ -6394,17 +6602,29 @@ class Service:
                   f"of the context ({ctx}); \"fit_max_tokens\": false answers 400 instead", flush=True)
             max_new = max(1, room)          # a shorter completion beats a 400 (the default)
         if images:
-            # The request's images in one file for GENI (~10 MB a picture), written once nothing above refuses the
-            # request: one refused after it (the engine starting, no room) left it in the vision directory for good,
-            # one more for every retry of a 503.  run() deletes it; drop_embeddings() if run() never starts.
-            combined = combined_embeddings_path(self.vision.dir, sum(Path(p).stat().st_size for p, _ in encoded))
-            self.embeddings.path = combined             # first, so a half-written one is found as well
-            self.embeddings.pad = pad                   # strata-poly finds the images' rows by their token
-            # #2228: each picture's key is its normalized bytes' hash (the encoder's file name), so the engine's
-            # conversation cache matches a picture by what it is, not by its embedding floats: a picture encoded again
-            # (an encoder restart, the cache's eviction) with other bits still matches its checkpoints
-            self.embeddings.keys = [Path(p).stem[:16] for p, _ in encoded]
-            write_temporary(combined, [p for p, _ in encoded])
+            engine_shm = bool((getattr(self.engine, "info", None) or {}).get("vision_shm")) and shm_enabled()
+            all_shm = all(isinstance(p, VisionShmEntry) for p, _ in encoded)
+            if engine_shm and all_shm:
+                shm_ref = VisionShmRef([p for p, _ in encoded])
+                self.embeddings.path = shm_ref
+                self.embeddings.pad = pad
+                self.embeddings.keys = [p.key16 for p, _ in encoded]
+            else:
+                # The request's images in one file for GENI (~10 MB a picture), written once nothing above refuses the
+                # request: one refused after it (the engine starting, no room) left it in the vision directory for good,
+                # one more for every retry of a 503.  run() deletes it; drop_embeddings() if run() never starts.
+                total_bytes = sum(p.nbytes if isinstance(p, VisionShmEntry) else Path(p).stat().st_size for p, _ in encoded)
+                combined = combined_embeddings_path(self.vision.dir, total_bytes)
+                self.embeddings.path = combined             # first, so a half-written one is found as well
+                self.embeddings.pad = pad                   # strata-poly finds the images' rows by their token
+                # #2228: each picture's key is its normalized bytes' hash (the encoder's file name), so the engine's
+                # conversation cache matches a picture by what it is, not by its embedding floats: a picture encoded again
+                # (an encoder restart, the cache's eviction) with other bits still matches its checkpoints
+                self.embeddings.keys = [p.key16 if isinstance(p, VisionShmEntry) else Path(p).stem[:16] for p, _ in encoded]
+                if any(isinstance(p, VisionShmEntry) for p, _ in encoded):
+                    write_mixed_temporary(combined, [p for p, _ in encoded])
+                else:
+                    write_temporary(combined, [p for p, _ in encoded])
         if req is not None and req.get("strata_prefix") is not None:
             req["strata_prefix"] = self.resolve_prefix(req["strata_prefix"], messages, tools, kwargs, ids, bool(images))
         return ids, kwargs.get("enable_thinking", True) is not False, max_new
@@ -6666,7 +6886,10 @@ class Service:
         then nothing else would.  The handler calls this when a request is done."""
         path, self.embeddings.path = getattr(self.embeddings, "path", None), None
         if path is not None:
-            Path(path).unlink(missing_ok=True)
+            if hasattr(path, "release"):
+                path.release()
+            else:
+                Path(path).unlink(missing_ok=True)
         self.embeddings.hy4 = self._drop_hy4_images(getattr(self.embeddings, "hy4", None))
 
     @staticmethod
@@ -7414,7 +7637,10 @@ class Service:
                          "disconnect": "disconnected", "timeout": "timeout", "error": "error"}.get(finish, "error")
                 self._terminal_event_locked(request_id, event, finish)
             if emb:
-                Path(emb).unlink(missing_ok=True)
+                if hasattr(emb, "release"):
+                    emb.release()
+                else:
+                    Path(emb).unlink(missing_ok=True)
         if not parser_done:
             for ev in cut(parser.finish(finish)):
                 yield "event", ev

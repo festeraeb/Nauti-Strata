@@ -81,6 +81,8 @@ struct WindowArgs { int32_t pw, heads, hd; };
 struct Gather4Args { int32_t gw, D; };
 struct InkPosArgs { int32_t G, pw, ph, D; };
 struct InkQkvArgs { int32_t row0, pw, heads, hd; float theta_scale, qscale; };
+struct PatchArgs { int32_t w, h, P, pw, merge2x2, nbx; float mul, add; };
+struct ViTFlashArgs { int32_t N, D, H, HD; };
 
 uint16_t host_f32_to_bf16(float f) {
     uint32_t u;
@@ -143,7 +145,7 @@ struct VitGpuImpl {
     bool f32_scores() const { return gemma() || g.minicpmv(); }
 
     // the product kernels chosen at load (the self-test): tensor op or plain, per product
-    bool mpp_bf16 = false, mpp_f16 = false, mpp_s = false, mpp_pv = false;
+    bool mpp_bf16 = false, mpp_f16 = false, mpp_s = false, mpp_pv = false, mpp_f32 = false, mpp_fa = false, use_fa = false;
 
     int cap_patches = 0;
     // work buffers (as vit_gpu.cu): d_x residual [N][D]; d_ctx context [N][D] (also the patch matrix, and the projector's output at the end); d_y one
@@ -152,7 +154,7 @@ struct VitGpuImpl {
     id<MTLBuffer> d_qf = nil, d_kf = nil;     // gemma_qk32: q and k float32 [N][D]
     bool gemma_qk32 = false;                  // Gemma 4 with the float32 tensor-op product: q and k float32 for its unscaled scores
     size_t sp_elems = 0, y_elems = 0, f16_elems = 0;     // the scores of a chunk, the floats d_y holds, the 16-bit values d_f16 holds
-    int kRows = 512;
+    int kRows = 4096;
     // scores per attention chunk, 32M (64 MB of F16).  With 8M a 2,256-token picture (9,024 patches) ran 58 queries a chunk and its P V products 32 groups
     // on the GPU: Qwen3.6 on the M5 Ultra 972 ms at 8M, 808 at 32M, 778 at 64M, 856 at 256M (1,900 tokens: 711, 585, 590, 594; 1,024 tokens 154, 140)
     size_t kScoreElems = (size_t) 32 << 20;
@@ -377,6 +379,21 @@ struct VitGpuImpl {
         }
     }
     static NSUInteger blocks_for(size_t n, int per = 256) { return (NSUInteger) std::min<size_t>((n + per - 1) / per, 65535); }
+    static int split_every_for(int N) {
+        if (const char* e = std::getenv("STRATA_VIT_SPLIT_LAYERS")) {
+            const int v = std::atoi(e);
+            return v >= 0 ? v : 0;
+        }
+        return N > 8192 ? 8 : 0;
+    }
+    void patch_gemm(int N, int K0, int D, BO dst) {
+        if (mpp_f32) {
+            gemm("vk_gemm_f32_tiled", "vm_gemm_f32_64", BO(d_ctx), BO(patch_w), dst, N, K0, D, K0, K0, D, 0, 0, 0, 1, 64);
+        } else {
+            const GemmArgs a{(uint32_t) N, (uint32_t) K0, (uint32_t) D, (uint32_t) K0, (uint32_t) K0, (uint32_t) D, 0, 0, 0};
+            go("vk_gemm_f32_tiled", {BO(d_ctx), BO(patch_w), dst}, &a, sizeof a, MTLSizeMake((D + 31) / 32, (N + 31) / 32, 1), 256);
+        }
+    }
 
     bool size_buffers(int patches, std::string& err) {
         if (patches <= cap_patches) return true;
@@ -392,7 +409,7 @@ struct VitGpuImpl {
         const size_t R = std::min<size_t>(N, (size_t) kRows);
         const size_t x_elems = std::max(N * D, (N / 4) * (size_t) g.out_dim);
         const size_t ctx_elems = std::max({N * D, N * K0, (N / 4) * (size_t) g.out_dim});
-        y_elems = R * std::max<size_t>(3 * D, gemma() ? 2 * F : F);     // Gemma 4: gate and up side by side
+        y_elems = std::max(R * std::max<size_t>(3 * D, gemma() ? 2 * F : F), N * K0);   // d_y holds img.chw for GPU vk_patches
         f16_elems = R * F;
         d_x = buf(x_elems * 4, false, err);
         d_ctx = d_x ? buf(ctx_elems * 4, false, err) : nil;
@@ -403,18 +420,20 @@ struct VitGpuImpl {
         d_k16 = d_q16 ? buf(N * D * 2, false, err) : nil;
         d_v16 = d_k16 ? buf(N * D * 2, false, err) : nil;
         if (!d_v16) { cap_patches = 0; return false; }
-        // f32_scores(): the scores in float32 (d_S) and their F16 probabilities (d_P); else F16 scores in d_S, the probabilities in place
-        const size_t sb = f32_scores() ? 4 : 2;
-        d_S = buf(sp_elems * sb, false, err);
-        if (!d_S && budget != kScoreElems) {      // no room for the large chunk: the default chunk instead, slower, never an error
-            err.clear();
-            sp_elems = std::min<size_t>((size_t) g.heads * N * Np, std::max<size_t>(kScoreElems, (size_t) g.heads * Np * 64));
+        // Skip score/probability allocation when FlashAttention handles attention for this tower.
+        if (!use_fa || gemma_qk32) {
+            const size_t sb = f32_scores() ? 4 : 2;
             d_S = buf(sp_elems * sb, false, err);
-        }
-        if (!d_S) { cap_patches = 0; return false; }
-        if (f32_scores()) {
-            d_P = buf(sp_elems * 2, false, err);
-            if (!d_P) { cap_patches = 0; return false; }
+            if (!d_S && budget != kScoreElems) {      // no room for the large chunk: the default chunk instead, slower, never an error
+                err.clear();
+                sp_elems = std::min<size_t>((size_t) g.heads * N * Np, std::max<size_t>(kScoreElems, (size_t) g.heads * Np * 64));
+                d_S = buf(sp_elems * sb, false, err);
+            }
+            if (!d_S) { cap_patches = 0; return false; }
+            if (f32_scores()) {
+                d_P = buf(sp_elems * 2, false, err);
+                if (!d_P) { cap_patches = 0; return false; }
+            }
         }
         if (gemma_qk32) {
             d_qf = buf(N * D * 4, false, err);
@@ -423,6 +442,19 @@ struct VitGpuImpl {
         }
         cap_patches = patches;
         return true;
+    }
+
+    void attend_fa(int n) {
+        const int D = g.width, H = g.heads, HD = g.head_dim;
+        const ViTFlashArgs fa{n, D, H, HD};
+        if (mpp_fa && HD <= 128) {
+            const char* fn = HD <= 64 ? "vm_flash_attn_64" : "vm_flash_attn_128";
+            const NSUInteger th = HD <= 64 ? 128 : 64;
+            const int qb = HD <= 64 ? 64 : 16;
+            go(fn, {BO(d_q16), BO(d_k16), BO(d_v16), BO(d_ctx)}, &fa, sizeof fa, MTLSizeMake((n + qb - 1) / qb, H, 1), th);
+        } else {
+            go("vk_flash_attn", {BO(d_q16), BO(d_k16), BO(d_v16), BO(d_ctx)}, &fa, sizeof fa, MTLSizeMake((n + 7) / 8, H, 1), 256);
+        }
     }
 
     // softmax(q k^T) v of every head over n tokens into d_ctx (float32), q, k, v F16 [n][D] in d_q16, d_k16, d_v16 (any scale already in q): the scores
@@ -498,24 +530,12 @@ struct VitGpuImpl {
             pmark = now;
         };
         const int K0 = 3 * P * P;
-        {   // the patch matrix [N][K0] in reading order, written by the host into the context buffer (the GPU is idle here)
-            float* pm = (float*) [d_ctx contents];
-            const size_t plane = (size_t) img.w * img.h;
-            for (int t = 0; t < N; ++t) {
-                const int py = t / pw, px = t % pw;
-                float* a = pm + (size_t) t * K0;
-                for (int c = 0; c < 3; ++c)
-                    for (int ky = 0; ky < P; ++ky) {
-                        const float* src = &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P];
-                        float* dst = a + (size_t) c * P * P + (size_t) ky * P;
-                        for (int kx = 0; kx < P; ++kx) dst[kx] = src[kx] * 2.0f - 1.0f;
-                    }
-            }
-        }
         {
-            const GemmArgs a{(uint32_t) N, (uint32_t) K0, (uint32_t) D, (uint32_t) K0, (uint32_t) K0, (uint32_t) D, 0, 0, 0};
-            go("vk_gemm_seq_f32", {BO(d_ctx), BO(patch_w), BO(d_x)}, &a, sizeof a, MTLSizeMake((D + 63) / 64, N, 1), 64);
+            std::memcpy([d_y contents], img.chw.data(), img.chw.size() * 4);
+            const PatchArgs pa{img.w, img.h, P, pw, 0, 0, 2.0f, -1.0f};
+            go("vk_patches", {BO(d_y), BO(d_ctx)}, &pa, sizeof pa, MTLSizeMake(N, 1, 1), 256);
         }
+        patch_gemm(N, K0, D, BO(d_x));
         {
             const GemmaPosArgs pa{T, pw, D};
             go("vk_gemma_pos", {BO(d_x), BO(pos)}, &pa, sizeof pa, MTLSizeMake(N, 1, 1), 256);
@@ -524,11 +544,15 @@ struct VitGpuImpl {
         const float eps = g.eps;
         const float theta_scale = std::pow(g.rope_theta, -2.0f / (float) (HD / 2));
         const int R = kRows;
-        for (const GemmaLayer& L : glayers) {
+        const int split_n = split_every_for(N);
+        const bool fuse_single = !prof && N <= R;
+        for (size_t il = 0; il < glayers.size(); ++il) {
+            const GemmaLayer& L = glayers[il];
             for (int r0 = 0; r0 < N; r0 += R) {
                 const int rn = std::min(R, N - r0);
                 const RmsArgs na{D, (int32_t) L.q.kind, 1, eps};
-                go("vk_rms_cast", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln1), BO(d_a)}, &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
+                if (!(fuse_single && il > 0))
+                    go("vk_rms_cast", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln1), BO(d_a)}, &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
                 wgemm(L.q, BO(d_a), rn, BO(d_y));
                 wgemm(L.k, BO(d_a), rn, BO(d_y, (size_t) rn * D * 4));
                 wgemm(L.v, BO(d_a), rn, BO(d_y, (size_t) 2 * rn * D * 4));
@@ -537,26 +561,39 @@ struct VitGpuImpl {
                    BO(L.k_norm), BO(gemma_qk32 ? d_qf : d_q16), BO(gemma_qk32 ? d_kf : d_k16), BO(d_v16)}, &qa, sizeof qa, MTLSizeMake(rn, 1, 1), 256);
             }
             stage(1);
-            attend_f32(N);      // no scale: q is as the norm and the rotary leave it
+            if (use_fa && !gemma_qk32 && HD <= 128) attend_fa(N);
+            else attend_f32(N);      // no scale: q is as the norm and the rotary leave it
             stage(2);
             for (int r0 = 0; r0 < N; r0 += R) {
                 const int rn = std::min(R, N - r0);
                 const EltArgs ca{(uint64_t) rn * D, (int32_t) L.o.kind, D};
                 go("vk_cast", {BO(d_ctx, (size_t) r0 * D * 4), BO(d_a)}, &ca, sizeof ca, MTLSizeMake(VitGpuImpl::blocks_for(ca.n), 1, 1), 256);
                 wgemm(L.o, BO(d_a), rn, BO(d_y));
-                const RmsArgs pa{D, 0, 1, eps};
-                go("vk_rms_add", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.attn_post)}, &pa, sizeof pa, MTLSizeMake(rn, 1, 1), 256);
-                const RmsArgs fa{D, (int32_t) L.gate.kind, 1, eps};
-                go("vk_rms_cast", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln2), BO(d_a)}, &fa, sizeof fa, MTLSizeMake(rn, 1, 1), 256);
+                if (fuse_single) {
+                    const RmsArgs fa{D, (int32_t) L.gate.kind, 1, eps};
+                    go("vk_rms_add_norm", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.attn_post), BO(L.ln2), BO(d_a)}, &fa, sizeof fa, MTLSizeMake(rn, 1, 1), 256);
+                } else {
+                    const RmsArgs pa{D, 0, 1, eps};
+                    go("vk_rms_add", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.attn_post)}, &pa, sizeof pa, MTLSizeMake(rn, 1, 1), 256);
+                    const RmsArgs fa{D, (int32_t) L.gate.kind, 1, eps};
+                    go("vk_rms_cast", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln2), BO(d_a)}, &fa, sizeof fa, MTLSizeMake(rn, 1, 1), 256);
+                }
                 wgemm(L.gate, BO(d_a), rn, BO(d_y));
                 wgemm(L.up, BO(d_a), rn, BO(d_y, (size_t) rn * F * 4));
                 const EltArgs ga{(uint64_t) rn * F, (int32_t) L.down.kind, F};
                 go("vk_geglu_quick_cast", {BO(d_y), BO(d_y, (size_t) rn * F * 4), BO(d_f16)}, &ga, sizeof ga, MTLSizeMake(VitGpuImpl::blocks_for(ga.n), 1, 1), 256);
                 wgemm(L.down, BO(d_f16), rn, BO(d_y));
-                go("vk_rms_add", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.ffn_post)}, &pa, sizeof pa, MTLSizeMake(rn, 1, 1), 256);
+                if (fuse_single && il + 1 < glayers.size()) {
+                    const GemmaLayer& Ln = glayers[il + 1];
+                    const RmsArgs na{D, (int32_t) Ln.q.kind, 1, eps};
+                    go("vk_rms_add_norm", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.ffn_post), BO(Ln.ln1), BO(d_a)}, &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
+                } else {
+                    const RmsArgs pa{D, 0, 1, eps};
+                    go("vk_rms_add", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.ffn_post)}, &pa, sizeof pa, MTLSizeMake(rn, 1, 1), 256);
+                }
             }
             stage(3);
-            split();      // each layer is its own command buffer, as the Qwen tower's
+            if (split_n > 0 && ((int) il + 1) % split_n == 0) split();
         }
         const int ox = pw / K, oy = ph / K, M = ox * oy;
         const float sq = std::sqrt((float) D);
@@ -629,24 +666,18 @@ struct VitGpuImpl {
         const int RC = (int) std::max<size_t>(1, std::min({(size_t) R / 4, y_elems / (size_t) std::max(g.ds_ffn, g.merger_hidden), f16_elems / (size_t) g.ds_ffn}));
         if ((size_t) N2 * D > y_elems) { err = "the tile is larger than the work buffers"; return false; }
         const int K0 = 3 * P * P;
-        {   // the patch matrix [N][K0] in reading order, written by the host into the context buffer (the GPU is idle here)
-            float* pm = (float*) [d_ctx contents];
-            const size_t plane = (size_t) img.w * img.h;
-            for (int t = 0; t < N; ++t) {
-                const int py = t / pw, px = t % pw;
-                float* a = pm + (size_t) t * K0;
-                for (int c = 0; c < 3; ++c)
-                    for (int ky = 0; ky < P; ++ky)
-                        std::memcpy(a + (size_t) c * P * P + (size_t) ky * P, &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P], (size_t) P * sizeof(float));
-            }
-        }
         {
-            const GemmArgs a{(uint32_t) N, (uint32_t) K0, (uint32_t) D, (uint32_t) K0, (uint32_t) K0, (uint32_t) D, 0, 0, 0};
-            go("vk_gemm_seq_f32", {BO(d_ctx), BO(patch_w), BO(d_x)}, &a, sizeof a, MTLSizeMake((D + 63) / 64, N, 1), 64);
+            std::memcpy([d_y contents], img.chw.data(), img.chw.size() * 4);
+            const PatchArgs pa{img.w, img.h, P, pw, 0, 0, 1.0f, 0.0f};
+            go("vk_patches", {BO(d_y), BO(d_ctx)}, &pa, sizeof pa, MTLSizeMake(N, 1, 1), 256);
+        }
+        patch_gemm(N, K0, D, BO(d_x));
+        {
             const MiniPosArgs pa{T, pw, ph, D};
             go("vk_mini_pos", {BO(d_x), BO(patch_b), BO(pos)}, &pa, sizeof pa, MTLSizeMake(N, 1, 1), 256);
         }
         const float qscale = 1.0f / std::sqrt((float) HD);
+        const int split_n = split_every_for(N);
         auto project = [&](const DevLayer& L, int n) {      // LN1, the joined q / k / v product, its bias, q scaled, into F16
             for (int r0 = 0; r0 < n; r0 += R) {
                 const int rn = std::min(R, n - r0);
@@ -657,24 +688,33 @@ struct VitGpuImpl {
                 go("vk_mini_qkv", {BO(d_y), BO(L.qkv_b), BO(d_q16), BO(d_k16), BO(d_v16)}, &qa, sizeof qa, MTLSizeMake(rn, 1, 1), 256);
             }
         };
-        auto out_proj = [&](const DevLayer& L, int n) {     // x += o(ctx)
+        auto out_proj = [&](const DevLayer& L, int n, bool fuse_ln2) {     // x += o(ctx) (and optionally LN2 -> d_a)
             for (int r0 = 0; r0 < n; r0 += R) {
                 const int rn = std::min(R, n - r0);
                 const EltArgs ca{(uint64_t) rn * D, (int32_t) L.o.kind, D};
                 go("vk_cast", {BO(d_ctx, (size_t) r0 * D * 4), BO(d_a)}, &ca, sizeof ca, MTLSizeMake(blocks_for(ca.n), 1, 1), 256);
                 wgemm(L.o, BO(d_a), rn, BO(d_y));
-                const EltArgs ra{0, 0, D};
-                go("vk_add_bias_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.o_b)}, &ra, sizeof ra, MTLSizeMake(rn, 1, 1), 256);
+                if (fuse_ln2) {
+                    const NormArgs na{D, (int32_t) L.up.kind, g.eps};
+                    go("vk_res_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.o_b), BO(L.ln2_w), BO(L.ln2_b), BO(d_a)}, &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
+                } else {
+                    const EltArgs ra{0, 0, D};
+                    go("vk_add_bias_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.o_b)}, &ra, sizeof ra, MTLSizeMake(rn, 1, 1), 256);
+                }
             }
         };
-        auto layer = [&](const DevLayer& L, int n) {
+        auto layer = [&](const DevLayer& L, int n, int il) {
             project(L, n);
-            attend_f32(n);
-            out_proj(L, n);
+            if (use_fa && HD <= 128) attend_fa(n);
+            else attend_f32(n);
+            const bool fuse_ln2 = n <= R;
+            out_proj(L, n, fuse_ln2);
             for (int r0 = 0; r0 < n; r0 += R) {      // x += down(gelu(up(LN2 x)))
                 const int rn = std::min(R, n - r0);
-                const NormArgs na{D, (int32_t) L.up.kind, g.eps};
-                go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln2_w), BO(L.ln2_b), BO(d_a)}, &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
+                if (!fuse_ln2) {
+                    const NormArgs na{D, (int32_t) L.up.kind, g.eps};
+                    go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln2_w), BO(L.ln2_b), BO(d_a)}, &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
+                }
                 wgemm(L.up, BO(d_a), rn, BO(d_y));
                 const EltArgs ga{0, (int32_t) L.down.kind, F};
                 go("vk_bias_gelu_cast", {BO(d_y), BO(L.up_b), BO(d_f16)}, &ga, sizeof ga, MTLSizeMake(rn, 1, 1), 256);
@@ -682,7 +722,7 @@ struct VitGpuImpl {
                 const EltArgs ra{0, 0, D};
                 go("vk_add_bias_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.down_b)}, &ra, sizeof ra, MTLSizeMake(rn, 1, 1), 256);
             }
-            split();      // each layer is its own command buffer, as the Qwen tower's
+            if (split_n > 0 && (il + 1) % split_n == 0) split();
         };
         // the four rows of each 2x2 window side by side into d_ctx, through LN (4 D wide), up, the activation and down: the downsample (tanh GELU, then
         // the four rows' mean added) or the final merger (erf GELU, into the output rows)
@@ -708,17 +748,17 @@ struct VitGpuImpl {
             }
         };
 
-        for (int il = 0; il <= g.insert_layer; ++il) layer(layers[(size_t) il], N);
+        for (int il = 0; il <= g.insert_layer; ++il) layer(layers[(size_t) il], N, il);
         // the window merger: attention inside each 2x2 window, its residual; then the downsample into the first N2 rows of x
         project(wm, N);
         {
             const WindowArgs wa{pw, H, HD};
             go("vk_window_attn", {BO(d_q16), BO(d_k16), BO(d_v16), BO(d_ctx)}, &wa, sizeof wa, MTLSizeMake(N2, 1, 1), 32 * H);
         }
-        out_proj(wm, N);
+        out_proj(wm, N, false);
         merge4(BO(d_x), pw, N2, ds_ln_w, ds_ln_b, ds_up, ds_up_b, ds_down, ds_down_b, false);
-        split();
-        for (int il = g.insert_layer + 1; il < g.layers; ++il) layer(layers[(size_t) il], N2);
+        if (split_n > 0) split();
+        for (int il = g.insert_layer + 1; il < g.layers; ++il) layer(layers[(size_t) il], N2, il);
         // the post norm (float32, into d_y), then the final 2x2 merger into the output rows
         {
             const NormArgs na{D, (int32_t) K_F32, g.eps};
@@ -794,25 +834,24 @@ struct VitGpuImpl {
         const int pw = img.w / P, ph = img.h / P, N = pw * ph, N1 = N + 1;
         if (!size_buffers(N1, err)) return false;
         fail.clear();
+        static const bool prof = std::getenv("STRATA_VIT_PROF") != nullptr;
+        double pt[6] = {0, 0, 0, 0, 0, 0};
+        auto pclock = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        double pmark = prof ? pclock() : 0.0;
+        auto stage = [&](int i) {
+            if (!prof) return;
+            (void) finish();
+            const double now = pclock();
+            pt[i] += now - pmark;
+            pmark = now;
+        };
         const int K0 = 3 * P * P;
-        {   // patch matrix [N][K0] in reading order written into unified shared d_ctx
-            float* pm = (float*) [d_ctx contents];
-            const size_t plane = (size_t) img.w * img.h;
-            for (int t = 0; t < N; ++t) {
-                const int py = t / pw, px = t % pw;
-                float* a = pm + (size_t) t * K0;
-                for (int c = 0; c < 3; ++c)
-                    for (int ky = 0; ky < P; ++ky)
-                        std::memcpy(a + (size_t) c * P * P + (size_t) ky * P,
-                                    &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P],
-                                    (size_t) P * sizeof(float));
-            }
-        }
         {
-            const GemmArgs a{(uint32_t) N, (uint32_t) K0, (uint32_t) D, (uint32_t) K0, (uint32_t) K0, (uint32_t) D, 0, 0, 0};
-            go("vk_gemm_seq_f32", {BO(d_ctx), BO(patch_w), BO(d_x, (size_t) D * 4)}, &a, sizeof a,
-               MTLSizeMake((D + 63) / 64, N, 1), 64);
+            std::memcpy([d_y contents], img.chw.data(), img.chw.size() * 4);
+            const PatchArgs pa{img.w, img.h, P, pw, 0, 0, 1.0f, 0.0f};
+            go("vk_patches", {BO(d_y), BO(d_ctx)}, &pa, sizeof pa, MTLSizeMake(N, 1, 1), 256);
         }
+        patch_gemm(N, K0, D, BO(d_x, (size_t) D * 4));
         {
             const InkPosArgs pa{G, pw, ph, D};
             go("vk_ink_pos", {BO(d_x), BO(cls), BO(pos)}, &pa, sizeof pa, MTLSizeMake(N1, 1, 1), 256);
@@ -821,65 +860,89 @@ struct VitGpuImpl {
             const NormArgs na{D, (int32_t) K_F32, g.eps};
             go("vk_layernorm", {BO(d_x), BO(pre_w), BO(pre_b), BO(d_x)}, &na, sizeof na, MTLSizeMake(N1, 1, 1), 256);
         }
+        stage(0);
 
         const float theta_scale = std::pow(g.rope_theta, -2.0f / (float) (HD / 2));
         const float qscale = 1.0f / std::sqrt((float) HD);
         const int R = kRows;
+        const int split_n = split_every_for(N1);
+        const bool fuse_single = !prof && N1 <= R;
         for (int il = 0; il < g.layers; ++il) {
             const DevLayer& L = layers[(size_t) il];
             for (int r0 = 0; r0 < N1; r0 += R) {
                 const int rn = std::min(R, N1 - r0);
                 const NormArgs na{D, (int32_t) L.qkv.kind, g.eps};
-                go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln1_w), BO(L.ln1_b), BO(d_a)}, &na, sizeof na,
-                   MTLSizeMake(rn, 1, 1), 256);
+                if (!(fuse_single && il > 0))
+                    go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln1_w), BO(L.ln1_b), BO(d_a)}, &na, sizeof na,
+                       MTLSizeMake(rn, 1, 1), 256);
                 wgemm(L.qkv, BO(d_a), rn, BO(d_y));
                 const InkQkvArgs qa{r0, pw, H, HD, theta_scale, qscale};
                 go("vk_ink_qkv", {BO(d_y), BO(L.qkv_b), BO(d_q16), BO(d_k16), BO(d_v16)}, &qa, sizeof qa,
                    MTLSizeMake(rn, 1, 1), 256);
             }
-            const int Np = (int) padded((size_t) N1);
-            int QC = (int) std::max<size_t>(1, std::min<size_t>((size_t) N1, sp_elems / ((size_t) H * Np)));
-            const int qa_align = align_for((size_t) N1);
-            if (qa_align > 1 && QC < N1 && QC >= qa_align) QC -= QC % qa_align;
-            for (int q0 = 0; q0 < N1; q0 += QC) {
-                const int qc = std::min(QC, N1 - q0);
-                gemm("vk_gemm_s", mpp_s ? "vm_gemm_s" : nullptr, BO(d_q16, (size_t) q0 * D * 2), BO(d_k16), BO(d_S),
-                     qc, HD, N1, D, D, Np, (size_t) HD, (size_t) HD, (size_t) qc * Np, H);
-                const SoftmaxArgs sa{N1, Np};
-                const char* sm = nullptr;
-                NSUInteger st = 256;
-                if (N1 <= 128) { sm = "vk_softmax_rows_2"; st = 64; }
-                else if (N1 <= 512) { sm = "vk_softmax_rows_8"; st = 64; }
-                else if (N1 <= 1024) { sm = "vk_softmax_rows_8"; st = 128; }
-                else if (N1 <= 4096) { sm = "vk_softmax_rows_16"; st = 256; }
-                else if (N1 <= 16384) { sm = "vk_softmax_rows_64"; st = 256; }
-                if (sm && [pipe(sm) maxTotalThreadsPerThreadgroup] < st) sm = nullptr;
-                if (sm) go(sm, {BO(d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), st);
-                else go("vk_softmax_rows_long", {BO(d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), 256);
-                gemm("vk_gemm_pv", mpp_pv ? "vm_gemm_pv" : nullptr, BO(d_S), BO(d_v16), BO(d_ctx, (size_t) q0 * D * 4),
-                     qc, N1, HD, Np, D, D, (size_t) qc * Np, (size_t) HD, (size_t) HD, H);
+            stage(1);
+            if (use_fa && HD <= 128) {
+                attend_fa(N1);
+            } else {
+                const int Np = (int) padded((size_t) N1);
+                int QC = (int) std::max<size_t>(1, std::min<size_t>((size_t) N1, sp_elems / ((size_t) H * Np)));
+                const int qa_align = align_for((size_t) N1);
+                if (qa_align > 1 && QC < N1 && QC >= qa_align) QC -= QC % qa_align;
+                for (int q0 = 0; q0 < N1; q0 += QC) {
+                    const int qc = std::min(QC, N1 - q0);
+                    gemm("vk_gemm_s", mpp_s ? "vm_gemm_s" : nullptr, BO(d_q16, (size_t) q0 * D * 2), BO(d_k16), BO(d_S),
+                         qc, HD, N1, D, D, Np, (size_t) HD, (size_t) HD, (size_t) qc * Np, H);
+                    const SoftmaxArgs sa{N1, Np};
+                    const char* sm = nullptr;
+                    NSUInteger st = 256;
+                    if (N1 <= 128) { sm = "vk_softmax_rows_2"; st = 64; }
+                    else if (N1 <= 512) { sm = "vk_softmax_rows_8"; st = 64; }
+                    else if (N1 <= 1024) { sm = "vk_softmax_rows_8"; st = 128; }
+                    else if (N1 <= 4096) { sm = "vk_softmax_rows_16"; st = 256; }
+                    else if (N1 <= 16384) { sm = "vk_softmax_rows_64"; st = 256; }
+                    if (sm && [pipe(sm) maxTotalThreadsPerThreadgroup] < st) sm = nullptr;
+                    if (sm) go(sm, {BO(d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), st);
+                    else go("vk_softmax_rows_long", {BO(d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), 256);
+                    gemm("vk_gemm_pv", mpp_pv ? "vm_gemm_pv" : nullptr, BO(d_S), BO(d_v16), BO(d_ctx, (size_t) q0 * D * 4),
+                         qc, N1, HD, Np, D, D, (size_t) qc * Np, (size_t) HD, (size_t) HD, H);
+                }
             }
+            stage(2);
             for (int r0 = 0; r0 < N1; r0 += R) {
                 const int rn = std::min(R, N1 - r0);
                 const EltArgs ca{(uint64_t) rn * D, (int32_t) L.o.kind, D};
                 go("vk_cast", {BO(d_ctx, (size_t) r0 * D * 4), BO(d_a)}, &ca, sizeof ca,
-                   MTLSizeMake(blocks_for(ca.n), 1, 1), 256);
+                   MTLSizeMake(VitGpuImpl::blocks_for(ca.n), 1, 1), 256);
                 wgemm(L.o, BO(d_a), rn, BO(d_y));
                 const EltArgs lsa{0, 0, D};
-                go("vk_ls_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.o_b), BO(ls1[(size_t) il])},
-                   &lsa, sizeof lsa, MTLSizeMake(rn, 1, 1), 256);
-                const NormArgs na{D, (int32_t) L.up.kind, g.eps};
-                go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln2_w), BO(L.ln2_b), BO(d_a)}, &na, sizeof na,
-                   MTLSizeMake(rn, 1, 1), 256);
+                if (fuse_single) {
+                    const NormArgs na{D, (int32_t) L.up.kind, g.eps};
+                    go("vk_ls_res_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.o_b), BO(ls1[(size_t) il]), BO(L.ln2_w), BO(L.ln2_b), BO(d_a)},
+                       &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
+                } else {
+                    go("vk_ls_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.o_b), BO(ls1[(size_t) il])},
+                       &lsa, sizeof lsa, MTLSizeMake(rn, 1, 1), 256);
+                    const NormArgs na{D, (int32_t) L.up.kind, g.eps};
+                    go("vk_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(L.ln2_w), BO(L.ln2_b), BO(d_a)}, &na, sizeof na,
+                       MTLSizeMake(rn, 1, 1), 256);
+                }
                 wgemm(L.up, BO(d_a), rn, BO(d_y));
                 const EltArgs ga{0, (int32_t) L.down.kind, F};
                 go("vk_bias_gelu_erf_cast", {BO(d_y), BO(L.up_b), BO(d_f16)}, &ga, sizeof ga,
                    MTLSizeMake(rn, 1, 1), 256);
                 wgemm(L.down, BO(d_f16), rn, BO(d_y));
-                go("vk_ls_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.down_b), BO(ls2[(size_t) il])},
-                   &lsa, sizeof lsa, MTLSizeMake(rn, 1, 1), 256);
+                if (fuse_single && il + 1 < g.layers) {
+                    const DevLayer& Ln = layers[(size_t) il + 1];
+                    const NormArgs na{D, (int32_t) Ln.qkv.kind, g.eps};
+                    go("vk_ls_res_layernorm", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.down_b), BO(ls2[(size_t) il]), BO(Ln.ln1_w), BO(Ln.ln1_b), BO(d_a)},
+                       &na, sizeof na, MTLSizeMake(rn, 1, 1), 256);
+                } else {
+                    go("vk_ls_res", {BO(d_x, (size_t) r0 * D * 4), BO(d_y), BO(L.down_b), BO(ls2[(size_t) il])},
+                       &lsa, sizeof lsa, MTLSizeMake(rn, 1, 1), 256);
+                }
             }
-            split();
+            stage(3);
+            if (split_n > 0 && (il + 1) % split_n == 0) split();
         }
         if (g.post_ln) {
             const NormArgs na{D, (int32_t) K_F32, g.eps};
@@ -908,9 +971,14 @@ struct VitGpuImpl {
         const bool ok = finish(&ferr);
         if (!fail.empty()) { err = fail; fail.clear(); return false; }
         if (!ok) { err = ferr; return false; }
+        stage(4);
         rows.resize((size_t) M * g.out_dim);
         std::memcpy(rows.data(), [d_x contents], rows.size() * 4);
         malloc_zone_pressure_relief(nullptr, 0);
+        stage(5);
+        if (prof)
+            std::fprintf(stderr, "vit-prof inkling N=%d: patches %.2f, ln+qkv %.2f, attention %.2f, o-proj+ffn %.2f, merge %.2f, copy-out %.2f ms\n",
+                         N, pt[0], pt[1], pt[2], pt[3], pt[4], pt[5]);
         nx = ox;
         ny = oy;
         return true;
@@ -989,6 +1057,66 @@ struct VitGpuImpl {
                 }
         return true;
     }
+
+    bool mpp_flash_check(std::string& why) {
+        auto run_case = [&](int HD, const char* fn, NSUInteger th, int qb) {
+            const int N = 100, H = 2, D = H * HD;
+            const size_t n16 = (size_t) N * D;
+            std::string e;
+            id<MTLBuffer> bq = buf(n16 * 2, false, e), bk = buf(n16 * 2, false, e), bv = buf(n16 * 2, false, e), bo = buf(n16 * 4, false, e);
+            if (!bq || !bk || !bv || !bo) { why = "no memory for flash check"; return false; }
+            uint32_t seed = 54321u;
+            auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float) ((seed >> 8) & 0xffffu) / 32768.0f - 1.0f; };
+            const float sc = 1.0f / std::sqrt((float) HD);
+            uint16_t* pq = (uint16_t*) [bq contents];
+            uint16_t* pk = (uint16_t*) [bk contents];
+            uint16_t* pv = (uint16_t*) [bv contents];
+            for (size_t i = 0; i < n16; ++i) {
+                pq[i] = host_f32_to_f16(rnd() * sc);
+                pk[i] = host_f32_to_f16(rnd());
+                pv[i] = host_f32_to_f16(rnd());
+            }
+            std::memset([bo contents], 0, n16 * 4);
+            const ViTFlashArgs fa{N, D, H, HD};
+            go(fn, {BO(bq), BO(bk), BO(bv), BO(bo)}, &fa, sizeof fa, MTLSizeMake((N + qb - 1) / qb, H, 1), th);
+            std::string ferr;
+            const bool ran = fail.empty() && finish(&ferr);
+            bytes -= n16 * 10;
+            work_bytes -= n16 * 10;
+            if (!ran) { why = fail.empty() ? ferr : fail; fail.clear(); return false; }
+            const float* out = (const float*) [bo contents];
+            for (int h = 0; h < H; ++h) {
+                for (int i = 0; i < N; ++i) {
+                    std::vector<double> scores(N);
+                    double mx = -1e30;
+                    for (int j = 0; j < N; ++j) {
+                        double s = 0.0;
+                        for (int d = 0; d < HD; ++d)
+                            s += (double) host_f16_to_f32(pq[(size_t) i * D + h * HD + d]) * (double) host_f16_to_f32(pk[(size_t) j * D + h * HD + d]);
+                        scores[j] = s;
+                        mx = std::max(mx, s);
+                    }
+                    double sum = 0.0;
+                    for (int j = 0; j < N; ++j) { scores[j] = std::exp(scores[j] - mx); sum += scores[j]; }
+                    for (int d = 0; d < HD; ++d) {
+                        double acc = 0.0;
+                        for (int j = 0; j < N; ++j) acc += scores[j] * (double) host_f16_to_f32(pv[(size_t) j * D + h * HD + d]);
+                        const double ref = acc / sum;
+                        const double got = (double) out[(size_t) i * D + h * HD + d];
+                        const double diff = std::fabs(got - ref);
+                        if (!(diff <= 2e-3 + 2e-3 * std::fabs(ref))) {
+                            char msg[160];
+                            std::snprintf(msg, sizeof msg, "HD=%d flash mismatch (%g vs %g at h=%d,i=%d,d=%d)", HD, got, ref, h, i, d);
+                            why = msg;
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        };
+        return run_case(64, "vm_flash_attn_64", 128, 64) && run_case(72, "vm_flash_attn_128", 64, 16);
+    }
 };
 
 VitGpu::VitGpu() : impl_(new VitGpuImpl()) {}
@@ -1060,24 +1188,29 @@ bool VitGpu::load(const Gguf& gg, const VitGeometry& g, int device, int max_patc
             m.lib_mpp = [m.dev newLibraryWithSource:[NSString stringWithUTF8String:kVitMetalMppSrc] options:o error:&e];
             if (!m.lib_mpp) mpp_why = std::string("the tensor-op kernels do not compile (") + (e ? std::string([[e localizedDescription] UTF8String]).substr(0, 160) : "unknown") + ")";
         }
-        std::string w_bf, w_f16, w_s, w_pv, w_f32;
+        std::string w_bf, w_f16, w_s, w_pv, w_f32, w_fa;
         if (m.lib_mpp) {
             m.mpp_bf16 = m.mpp_check("vk_gemm_bf16", "vm_gemm_bf16_64", 2, false, false, w_bf);
             m.mpp_f16 = m.mpp_check("vk_gemm_f16", "vm_gemm_f16_64", 1, false, false, w_f16);
             m.mpp_s = m.mpp_check("vk_gemm_s", "vm_gemm_s", 1, false, true, w_s);
             m.mpp_pv = m.mpp_check("vk_gemm_pv", "vm_gemm_pv", 1, true, false, w_pv);
-            if (m.gemma()) m.gemma_qk32 = m.mpp_check("vk_gemm_f32", "vm_gemm_f32_64", 0, false, false, w_f32);
+            m.mpp_f32 = m.mpp_check("vk_gemm_f32", "vm_gemm_f32_64", 0, false, false, w_f32);
+            if (m.gemma()) m.gemma_qk32 = m.mpp_f32;
+            m.mpp_fa = m.mpp_flash_check(w_fa);
         }
         if (m.gemma() && std::getenv("STRATA_VIT_QK16")) { m.gemma_qk32 = false; w_f32 = "STRATA_VIT_QK16"; }     // a diagnostic: Gemma 4's q and k in F16
         if (m.gemma())
             std::fprintf(stderr, "strata-vision: Gemma 4's q and k %s\n", m.gemma_qk32 ? "float32 (float32 tensor-op scores)" : ("F16 (" + (w_f32.empty() ? mpp_why : w_f32) + ")").c_str());
         // diagnostics: the plain kernel for one product only (STRATA_VIT_NO_MPP_W: the weight products, _S: the scores, _PV: the context)
-        if (std::getenv("STRATA_VIT_NO_MPP_W")) { m.mpp_bf16 = m.mpp_f16 = false; w_bf = w_f16 = "STRATA_VIT_NO_MPP_W"; }
+        if (std::getenv("STRATA_VIT_NO_MPP_W")) { m.mpp_bf16 = m.mpp_f16 = m.mpp_f32 = false; w_bf = w_f16 = w_f32 = "STRATA_VIT_NO_MPP_W"; }
         if (std::getenv("STRATA_VIT_NO_MPP_S")) { m.mpp_s = false; w_s = "STRATA_VIT_NO_MPP_S"; }
         if (std::getenv("STRATA_VIT_NO_MPP_PV")) { m.mpp_pv = false; w_pv = "STRATA_VIT_NO_MPP_PV"; }
+        if (std::getenv("STRATA_VIT_NO_MPP_FA")) { m.mpp_fa = false; w_fa = "STRATA_VIT_NO_MPP_FA"; }
+        m.use_fa = (std::getenv("STRATA_VIT_NO_FA") == nullptr) && !m.gemma_qk32 && (m.mpp_fa || m.pipe("vk_flash_attn") != nil);
         auto say = [&](bool on, const std::string& w) { return on ? std::string("tensor op") : "plain" + (w.empty() ? (mpp_why.empty() ? std::string() : " (" + mpp_why + ")") : " (" + w + ")"); };
-        std::fprintf(stderr, "strata-vision: Metal tower on %s; products: BF16 weights %s, F16 weights %s, attention S %s, P*V %s; patch matrix float32, one output a thread\n",
-                     [[m.dev name] UTF8String], say(m.mpp_bf16, w_bf).c_str(), say(m.mpp_f16, w_f16).c_str(), say(m.mpp_s, w_s).c_str(), say(m.mpp_pv, w_pv).c_str());
+        std::fprintf(stderr, "strata-vision: Metal tower on %s; products: BF16 weights %s, F16 weights %s, F32 patch %s, FA %s, attention S %s, P*V %s\n",
+                     [[m.dev name] UTF8String], say(m.mpp_bf16, w_bf).c_str(), say(m.mpp_f16, w_f16).c_str(), say(m.mpp_f32, w_f32).c_str(),
+                     m.use_fa ? (m.mpp_fa ? "MPP" : "plain") : "off", say(m.mpp_s, w_s).c_str(), say(m.mpp_pv, w_pv).c_str());
         m.bytes = m.work_bytes = 0;
         footprint_note("kernels compiled, self-test done");
         // the patch embedding: the two temporal taps summed, kept in float32 (a small matrix)
@@ -1169,22 +1302,13 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
             pmark = now;
         };
         const int K0 = 3 * P * P;
-        {   // the patch matrix [N][K0], channel-major per patch, tokens in 2x2-merge order, written by the host into the context buffer (the GPU is idle here)
-            float* pm = (float*) [m.d_ctx contents];
-            const size_t plane = (size_t) img.w * img.h;
-            for (int t = 0; t < N; ++t) {
-                const int b = t / 4, r = t % 4, py = 2 * (b / nbx) + r / 2, px = 2 * (b % nbx) + r % 2;
-                float* a = pm + (size_t) t * K0;
-                for (int c = 0; c < 3; ++c)
-                    for (int ky = 0; ky < P; ++ky)
-                        std::memcpy(a + (size_t) c * P * P + (size_t) ky * P, &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P], (size_t) P * sizeof(float));
-            }
+        {
+            std::memcpy([m.d_y contents], img.chw.data(), img.chw.size() * 4);
+            const PatchArgs pa{img.w, img.h, P, pw, 1, nbx, 1.0f, 0.0f};
+            m.go("vk_patches", {BO(m.d_y), BO(m.d_ctx)}, &pa, sizeof pa, MTLSizeMake(N, 1, 1), 256);
         }
         stage(0);
-        {
-            const GemmArgs a{(uint32_t) N, (uint32_t) K0, (uint32_t) D, (uint32_t) K0, (uint32_t) K0, (uint32_t) D, 0, 0, 0};
-            m.go("vk_gemm_seq_f32", {BO(m.d_ctx), BO(m.patch_w), BO(m.d_x)}, &a, sizeof a, MTLSizeMake((D + 63) / 64, N, 1), 64);
-        }
+        m.patch_gemm(N, K0, D, BO(m.d_x));
         {
             const PatchPostArgs a{g.pos_grid, pw, ph, nbx, D};
             m.go("vk_patch_post", {BO(m.d_x), BO(m.patch_b), BO(m.pos)}, &a, sizeof a, MTLSizeMake(N, 1, 1), 256);
@@ -1193,41 +1317,49 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
         const float theta_scale = std::pow(g.rope_theta, -2.0f / (float) (HD / 2));
         const float kq_scale = 1.0f / std::sqrt((float) HD);
         const int R = m.kRows;
-        for (const DevLayer& L : m.layers) {
+        const int split_n = VitGpuImpl::split_every_for(N);
+        const bool fuse_single = !prof && N <= R;
+        for (size_t il = 0; il < m.layers.size(); ++il) {
+            const DevLayer& L = m.layers[il];
             for (int r0 = 0; r0 < N; r0 += R) {
                 const int rows_c = std::min(R, N - r0);
                 const NormArgs na{D, (int32_t) L.qkv.kind, g.eps};
-                m.go("vk_layernorm", {BO(m.d_x, (size_t) r0 * D * 4), BO(L.ln1_w), BO(L.ln1_b), BO(m.d_a)}, &na, sizeof na, MTLSizeMake(rows_c, 1, 1), 256);
+                if (!(fuse_single && il > 0))
+                    m.go("vk_layernorm", {BO(m.d_x, (size_t) r0 * D * 4), BO(L.ln1_w), BO(L.ln1_b), BO(m.d_a)}, &na, sizeof na, MTLSizeMake(rows_c, 1, 1), 256);
                 m.wgemm(L.qkv, BO(m.d_a), rows_c, BO(m.d_y));
                 const RopeArgs ra{r0, nbx, H, HD, theta_scale, kq_scale};
                 m.go("vk_qkv_rope", {BO(m.d_y), BO(L.qkv_b), BO(m.d_q16), BO(m.d_k16), BO(m.d_v16)}, &ra, sizeof ra, MTLSizeMake(rows_c, 1, 1), 256);
             }
             stage(2);
-            const int Np = (int) m.padded((size_t) N);
-            int QC = (int) std::max<size_t>(1, std::min<size_t>((size_t) N, m.sp_elems / ((size_t) H * Np)));
-            const int qa = m.align_for((size_t) N);
-            if (qa > 1 && QC < N && QC >= qa) QC -= QC % qa;
-            for (int q0 = 0; q0 < N; q0 += QC) {
-                const int qc = std::min(QC, N - q0);
-                // S [head][query][key] = q k^T (q carries the scale), F16
-                m.gemm("vk_gemm_s", m.mpp_s ? "vm_gemm_s" : nullptr, BO(m.d_q16, (size_t) q0 * D * 2), BO(m.d_k16), BO(m.d_S), qc, HD, N, D, D, Np,
-                       (size_t) HD, (size_t) HD, (size_t) qc * Np, H);
-                stage(8);
-                const SoftmaxArgs sa{N, Np};
-                const char* sm = nullptr;
-                NSUInteger st = 256;
-                if (N <= 128) { sm = "vk_softmax_rows_2"; st = 64; }
-                else if (N <= 512) { sm = "vk_softmax_rows_8"; st = 64; }
-                else if (N <= 1024) { sm = "vk_softmax_rows_8"; st = 128; }
-                else if (N <= 4096) { sm = "vk_softmax_rows_16"; st = 256; }
-                else if (N <= 16384) { sm = "vk_softmax_rows_64"; st = 256; }
-                if (sm && [m.pipe(sm) maxTotalThreadsPerThreadgroup] < st) sm = nullptr;     // registers too few for that group here: the long-row kernel
-                if (sm) m.go(sm, {BO(m.d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), st);
-                else m.go("vk_softmax_rows_long", {BO(m.d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), 256);
-                stage(9);
-                // context [query][head * HD + d] = P V, float32
-                m.gemm("vk_gemm_pv", m.mpp_pv ? "vm_gemm_pv" : nullptr, BO(m.d_S), BO(m.d_v16), BO(m.d_ctx, (size_t) q0 * D * 4), qc, N, HD, Np, D, D,
-                       (size_t) qc * Np, (size_t) HD, (size_t) HD, H);
+            if (m.use_fa && HD <= 128) {
+                m.attend_fa(N);
+            } else {
+                const int Np = (int) m.padded((size_t) N);
+                int QC = (int) std::max<size_t>(1, std::min<size_t>((size_t) N, m.sp_elems / ((size_t) H * Np)));
+                const int qa = m.align_for((size_t) N);
+                if (qa > 1 && QC < N && QC >= qa) QC -= QC % qa;
+                for (int q0 = 0; q0 < N; q0 += QC) {
+                    const int qc = std::min(QC, N - q0);
+                    // S [head][query][key] = q k^T (q carries the scale), F16
+                    m.gemm("vk_gemm_s", m.mpp_s ? "vm_gemm_s" : nullptr, BO(m.d_q16, (size_t) q0 * D * 2), BO(m.d_k16), BO(m.d_S), qc, HD, N, D, D, Np,
+                           (size_t) HD, (size_t) HD, (size_t) qc * Np, H);
+                    stage(8);
+                    const SoftmaxArgs sa{N, Np};
+                    const char* sm = nullptr;
+                    NSUInteger st = 256;
+                    if (N <= 128) { sm = "vk_softmax_rows_2"; st = 64; }
+                    else if (N <= 512) { sm = "vk_softmax_rows_8"; st = 64; }
+                    else if (N <= 1024) { sm = "vk_softmax_rows_8"; st = 128; }
+                    else if (N <= 4096) { sm = "vk_softmax_rows_16"; st = 256; }
+                    else if (N <= 16384) { sm = "vk_softmax_rows_64"; st = 256; }
+                    if (sm && [m.pipe(sm) maxTotalThreadsPerThreadgroup] < st) sm = nullptr;     // registers too few for that group here: the long-row kernel
+                    if (sm) m.go(sm, {BO(m.d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), st);
+                    else m.go("vk_softmax_rows_long", {BO(m.d_S)}, &sa, sizeof sa, MTLSizeMake((size_t) H * qc, 1, 1), 256);
+                    stage(9);
+                    // context [query][head * HD + d] = P V, float32
+                    m.gemm("vk_gemm_pv", m.mpp_pv ? "vm_gemm_pv" : nullptr, BO(m.d_S), BO(m.d_v16), BO(m.d_ctx, (size_t) q0 * D * 4), qc, N, HD, Np, D, D,
+                           (size_t) qc * Np, (size_t) HD, (size_t) HD, H);
+                }
             }
             stage(3);
             for (int r0 = 0; r0 < N; r0 += R) {
@@ -1235,23 +1367,36 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
                 const EltArgs ca{(uint64_t) rows_c * D, (int32_t) L.o.kind, D};
                 m.go("vk_cast", {BO(m.d_ctx, (size_t) r0 * D * 4), BO(m.d_a)}, &ca, sizeof ca, MTLSizeMake(VitGpuImpl::blocks_for(ca.n), 1, 1), 256);
                 m.wgemm(L.o, BO(m.d_a), rows_c, BO(m.d_y));
-                const EltArgs ra{0, 0, D};
-                m.go("vk_add_bias_res", {BO(m.d_x, (size_t) r0 * D * 4), BO(m.d_y), BO(L.o_b)}, &ra, sizeof ra, MTLSizeMake(rows_c, 1, 1), 256);
+                if (fuse_single) {
+                    const NormArgs na{D, (int32_t) L.up.kind, g.eps};
+                    m.go("vk_res_layernorm", {BO(m.d_x, (size_t) r0 * D * 4), BO(m.d_y), BO(L.o_b), BO(L.ln2_w), BO(L.ln2_b), BO(m.d_a)}, &na, sizeof na, MTLSizeMake(rows_c, 1, 1), 256);
+                } else {
+                    const EltArgs ra{0, 0, D};
+                    m.go("vk_add_bias_res", {BO(m.d_x, (size_t) r0 * D * 4), BO(m.d_y), BO(L.o_b)}, &ra, sizeof ra, MTLSizeMake(rows_c, 1, 1), 256);
+                }
             }
             stage(4);
             for (int r0 = 0; r0 < N; r0 += R) {
                 const int rows_c = std::min(R, N - r0);
-                const NormArgs na{D, (int32_t) L.up.kind, g.eps};
-                m.go("vk_layernorm", {BO(m.d_x, (size_t) r0 * D * 4), BO(L.ln2_w), BO(L.ln2_b), BO(m.d_a)}, &na, sizeof na, MTLSizeMake(rows_c, 1, 1), 256);
+                if (!fuse_single) {
+                    const NormArgs na{D, (int32_t) L.up.kind, g.eps};
+                    m.go("vk_layernorm", {BO(m.d_x, (size_t) r0 * D * 4), BO(L.ln2_w), BO(L.ln2_b), BO(m.d_a)}, &na, sizeof na, MTLSizeMake(rows_c, 1, 1), 256);
+                }
                 m.wgemm(L.up, BO(m.d_a), rows_c, BO(m.d_y));
                 const EltArgs ga{0, (int32_t) L.down.kind, F};
                 m.go("vk_bias_gelu_cast", {BO(m.d_y), BO(L.up_b), BO(m.d_f16)}, &ga, sizeof ga, MTLSizeMake(rows_c, 1, 1), 256);
                 m.wgemm(L.down, BO(m.d_f16), rows_c, BO(m.d_y));
-                const EltArgs ra{0, 0, D};
-                m.go("vk_add_bias_res", {BO(m.d_x, (size_t) r0 * D * 4), BO(m.d_y), BO(L.down_b)}, &ra, sizeof ra, MTLSizeMake(rows_c, 1, 1), 256);
+                if (fuse_single && il + 1 < m.layers.size()) {
+                    const DevLayer& Ln = m.layers[il + 1];
+                    const NormArgs na{D, (int32_t) Ln.qkv.kind, g.eps};
+                    m.go("vk_res_layernorm", {BO(m.d_x, (size_t) r0 * D * 4), BO(m.d_y), BO(L.down_b), BO(Ln.ln1_w), BO(Ln.ln1_b), BO(m.d_a)}, &na, sizeof na, MTLSizeMake(rows_c, 1, 1), 256);
+                } else {
+                    const EltArgs ra{0, 0, D};
+                    m.go("vk_add_bias_res", {BO(m.d_x, (size_t) r0 * D * 4), BO(m.d_y), BO(L.down_b)}, &ra, sizeof ra, MTLSizeMake(rows_c, 1, 1), 256);
+                }
             }
             stage(5);
-            m.split();      // each layer is its own command buffer: none runs long enough for the system to cut it short
+            if (split_n > 0 && ((int) il + 1) % split_n == 0) m.split();
         }
         // post norm (into the merger's input kind), then the merger on 4-patch rows, in chunks; the output rows go to the context buffer
         const int M = N / 4, RM = std::max(1, R / 4);
