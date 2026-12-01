@@ -494,8 +494,8 @@ public:
     size_t evict_to_ram_budget(uint64_t min_free_bytes) {
         std::lock_guard<std::recursive_mutex> lk(m_);
         if (!o_.available) return 0;
+        const size_t held_before = held(slots_.size()).bytes;
         size_t evicted = 0;
-        size_t freed_bytes = 0;
         uint64_t last_avail = 0;
         for (;;) {
             const std::optional<uint64_t> avail = o_.available();
@@ -507,13 +507,13 @@ public:
                     (out == slots_.size() || slots_[i].stamp < slots_[out].stamp))
                     out = i;
             if (out == slots_.size()) break;
-            freed_bytes += slot_bytes(slots_[out]);
             slots_[out] = Slot{};
             ++evictions_;
             ++evicted;
         }
         if (evicted > 0 && o_.log) {
             const Held h = held(slots_.size());
+            const size_t freed_bytes = held_before > h.bytes ? held_before - h.bytes : 0;
             std::fprintf(o_.log,
                          "strata-poly: conversation cache: evicted %zu parked (%zu MiB) for host RAM "
                          "(avail=%llu MiB < floor=%llu MiB); parked=%zu bytes=%zu evictions=%zu\n",

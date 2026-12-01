@@ -160,6 +160,16 @@ void host_ram_pressure_policy_cases() {
     // Unknown sample keeps state safely without crashing.
     d = pol.evaluate(t0 + std::chrono::milliseconds(1100), std::nullopt);
     check(d.polled && !d.under_pressure && d.active, "nullopt preserves active latch safely");
+
+    // Near UINT64_MAX must saturate without unsigned wrap-around.
+    const uint64_t near_max = std::numeric_limits<uint64_t>::max() - 1024;
+    check(host_ram_soft_floor(near_max) == std::numeric_limits<uint64_t>::max(),
+          "host_ram_soft_floor saturates near UINT64_MAX");
+    HostRamPressurePolicy sat(near_max);
+    check(sat.soft_floor_bytes() == std::numeric_limits<uint64_t>::max(),
+          "HostRamPressurePolicy soft_floor saturates near UINT64_MAX");
+    check(sat.recover_bytes() == std::numeric_limits<uint64_t>::max(),
+          "HostRamPressurePolicy recover_bytes saturates near UINT64_MAX");
 }
 
 }  // namespace

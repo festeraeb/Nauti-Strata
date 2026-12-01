@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <dxgi1_4.h>
 #include <cstring>
+#include <mutex>
 #else
 #include <algorithm>
 #include <cstdio>
@@ -97,7 +98,12 @@ LockResult lock_resident(void* p, uint64_t bytes) {
 LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& regions) {
     LockResult r;
     uint64_t total = 0;
-    for (const auto& g : regions) total += g.second;
+    size_t valid_regions = 0;
+    for (const auto& g : regions) {
+        if (g.first == nullptr || g.second == 0) continue;
+        total += g.second;
+        ++valid_regions;
+    }
     if (total == 0) { r.note = "nothing to lock"; return r; }
     std::string ws_note;
     raise_working_set_with_backoff(GetCurrentProcess(), total, ws_note);
@@ -105,9 +111,9 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
         if (g.first == nullptr || g.second == 0) continue;
         if (!lock_region_chunked((uint8_t*) g.first, g.second, total, r, ws_note)) return r;
     }
-    r.ok = true;
+    r.ok = r.locked_bytes > 0;
     r.note = "locked " + std::to_string((unsigned long long) (total >> 20)) + " MiB in " +
-             std::to_string(regions.size()) + " regions via working-set minimum + VirtualLock";
+             std::to_string(valid_regions) + " regions via working-set minimum + VirtualLock";
     if (!ws_note.empty()) r.note += " (" + ws_note + ")";
     return r;
 }
@@ -119,47 +125,120 @@ void unlock_resident(void* p, uint64_t bytes) {
         VirtualUnlock((uint8_t*) p + off, (SIZE_T) (bytes - off < chunk ? bytes - off : chunk));
 }
 
+namespace {
+
+struct DxgiAdapterEntry {
+    uint8_t luid[8] = {};
+    IDXGIAdapter3* adapter = nullptr;
+};
+
+struct DxgiCache {
+    std::mutex mu;
+    HMODULE dxgi = nullptr;
+    IDXGIFactory1* factory = nullptr;
+    std::vector<DxgiAdapterEntry> adapters;
+
+    void clear_adapters_locked() {
+        for (DxgiAdapterEntry& e : adapters) {
+            if (e.adapter != nullptr) e.adapter->Release();
+        }
+        adapters.clear();
+        if (factory != nullptr) {
+            factory->Release();
+            factory = nullptr;
+        }
+    }
+
+    bool ensure_factory_locked(std::string& why) {
+        if (factory != nullptr && !factory->IsCurrent()) {
+            clear_adapters_locked();
+        }
+        if (factory != nullptr) return true;
+        if (dxgi == nullptr) {
+            dxgi = LoadLibraryA("dxgi.dll");
+            if (dxgi == nullptr) {
+                why = "dxgi.dll not found";
+                return false;
+            }
+        }
+        using CreateFactory = HRESULT(WINAPI*)(REFIID, void**);
+        const auto create = (CreateFactory) (void*) GetProcAddress(dxgi, "CreateDXGIFactory1");
+        if (create == nullptr || FAILED(create(__uuidof(IDXGIFactory1), (void**) &factory)) || factory == nullptr) {
+            factory = nullptr;
+            why = "CreateDXGIFactory1 failed";
+            return false;
+        }
+        return true;
+    }
+
+    IDXGIAdapter3* find_adapter_locked(const void* luid, bool force_refresh, std::string& why) {
+        if (luid == nullptr) {
+            why = "no CUDA device LUID";
+            return nullptr;
+        }
+        if (force_refresh) clear_adapters_locked();
+        if (!ensure_factory_locked(why)) return nullptr;
+
+        for (const DxgiAdapterEntry& e : adapters) {
+            if (std::memcmp(e.luid, luid, sizeof e.luid) == 0) return e.adapter;
+        }
+
+        why = "no DXGI adapter has the CUDA device's LUID";
+        for (UINT i = 0;; ++i) {
+            IDXGIAdapter1* a = nullptr;
+            if (factory->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND || a == nullptr) break;
+            DXGI_ADAPTER_DESC1 d{};
+            if (SUCCEEDED(a->GetDesc1(&d)) && std::memcmp(&d.AdapterLuid, luid, sizeof d.AdapterLuid) == 0) {
+                IDXGIAdapter3* a3 = nullptr;
+                if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**) &a3)) && a3 != nullptr) {
+                    DxgiAdapterEntry entry{};
+                    std::memcpy(entry.luid, &d.AdapterLuid, sizeof entry.luid);
+                    entry.adapter = a3;
+                    adapters.push_back(entry);
+                    a->Release();
+                    return a3;
+                }
+                why = "QueryInterface(IDXGIAdapter3) failed";
+                a->Release();
+                return nullptr;
+            }
+            a->Release();
+        }
+        return nullptr;
+    }
+};
+
+DxgiCache& dxgi_cache() {
+    // Process-lifetime singleton avoids COM Release() under loader lock during ExitProcess.
+    static auto* cache = new DxgiCache();
+    return *cache;
+}
+
+}  // namespace
+
 static bool gpu_memory_budget(const void* luid, DXGI_MEMORY_SEGMENT_GROUP segment, uint64_t& budget, uint64_t& usage,
                               std::string& why) {
     budget = usage = 0;
-    // dxgi.dll is loaded when asked, not linked: a start that never needs this keeps the imports it had
-    HMODULE dxgi = LoadLibraryA("dxgi.dll");
-    if (dxgi == nullptr) { why = "dxgi.dll not found"; return false; }
-    using CreateFactory = HRESULT(WINAPI*)(REFIID, void**);
-    const auto create = (CreateFactory) (void*) GetProcAddress(dxgi, "CreateDXGIFactory1");
-    IDXGIFactory1* factory = nullptr;
-    if (create == nullptr || FAILED(create(__uuidof(IDXGIFactory1), (void**) &factory)) || factory == nullptr) {
-        why = "CreateDXGIFactory1 failed";
-        FreeLibrary(dxgi);
-        return false;
-    }
-    bool ok = false;
-    why = "no DXGI adapter has the CUDA device's LUID";
-    for (UINT i = 0; !ok; ++i) {
-        IDXGIAdapter1* a = nullptr;
-        if (factory->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND || a == nullptr) break;
-        DXGI_ADAPTER_DESC1 d{};
-        if (SUCCEEDED(a->GetDesc1(&d)) && std::memcmp(&d.AdapterLuid, luid, sizeof d.AdapterLuid) == 0) {
-            IDXGIAdapter3* a3 = nullptr;
-            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-            if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**) &a3)) && a3 != nullptr &&
-                SUCCEEDED(a3->QueryVideoMemoryInfo(0, segment, &info))) {
-                budget = info.Budget;
-                usage = info.CurrentUsage;
-                ok = budget > 0;
-                why = ok ? "" : "the adapter reports no shared-memory budget";
-            } else {
-                why = "QueryVideoMemoryInfo failed";
-            }
-            if (a3 != nullptr) a3->Release();
-            a->Release();
-            break;
+    DxgiCache& cache = dxgi_cache();
+    std::lock_guard<std::mutex> lk(cache.mu);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        IDXGIAdapter3* a3 = cache.find_adapter_locked(luid, attempt > 0, why);
+        if (a3 == nullptr) return false;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        const HRESULT hr = a3->QueryVideoMemoryInfo(0, segment, &info);
+        if (SUCCEEDED(hr)) {
+            budget = info.Budget;
+            usage = info.CurrentUsage;
+            const bool ok = budget > 0;
+            why = ok ? ""
+                     : (segment == DXGI_MEMORY_SEGMENT_GROUP_LOCAL ? "the adapter reports no local-memory budget"
+                                                                  : "the adapter reports no shared-memory budget");
+            return ok;
         }
-        a->Release();
+        why = "QueryVideoMemoryInfo failed";
+        if (attempt == 0) continue;
     }
-    factory->Release();
-    FreeLibrary(dxgi);
-    return ok;
+    return false;
 }
 
 bool gpu_shared_memory_budget(const void* luid, uint64_t& budget, uint64_t& usage, std::string& why) {

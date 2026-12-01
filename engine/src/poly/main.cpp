@@ -394,10 +394,14 @@ struct Session {
     std::vector<Engine::CoRead> co_read;  // BCO: prompts for generate()'s first read() to take along
     bool co_done = false;                 // and that read took them
 
+    static uint64_t min_free_mib_to_bytes(int64_t mib) {
+        const uint64_t clamped = (uint64_t) std::max<int64_t>(mib, 0);
+        return clamped > (UINT64_MAX >> 20) ? UINT64_MAX : (clamped << 20);
+    }
+
     Session(Engine& e, std::vector<int32_t> eos_ids, const CacheFlags& f, int lookup)
         : engine(e), eos(std::move(eos_ids)), flags(f),
-          ram_policy(std::make_shared<strata::core::HostRamPressurePolicy>(
-              (uint64_t) std::max<long long>(f.min_free_mib, 0) << 20)),
+          ram_policy(std::make_shared<strata::core::HostRamPressurePolicy>(min_free_mib_to_bytes(f.min_free_mib))),
           kept(e, with_floor(f, ram_policy)),
           most(lookup > 0 || e.drafts() ? std::min<int>(e.max_window(), strata::spec::DraftPolicy::kMaxT) : 1),
           look(lookup > 0 && most > 1),
@@ -408,7 +412,7 @@ struct Session {
         CacheOptions o = f.o;
         o.log = stderr;
         o.available = []() { return strata::core::available_host_bytes(); };
-        o.admit = [floor = (uint64_t) f.min_free_mib << 20, policy](size_t bytes) {
+        o.admit = [floor = min_free_mib_to_bytes(f.min_free_mib), policy](size_t bytes) {
             const auto avail = strata::core::available_host_bytes();
             if (policy && floor > 0) {
                 const auto d = policy->evaluate(Clock::now(), avail, true);
@@ -425,7 +429,10 @@ struct Session {
         if (!ram_policy->should_poll(now, force)) return;
         const auto avail = strata::core::available_host_bytes();
         const auto decision = ram_policy->evaluate(now, avail, force);
-        if (!decision.under_pressure) return;
+        if (!decision.under_pressure) {
+            engine.note_host_ram_ok();
+            return;
+        }
         const size_t eng_freed = engine.shrink_host_ram();
         const size_t evicted = kept.evict_to_ram_budget(ram_policy->soft_floor_bytes());
         if (eng_freed > 0 && evicted == 0) {

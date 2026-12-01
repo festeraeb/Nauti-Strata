@@ -20,7 +20,9 @@
 #include "runtime.hpp"
 #include "split_plan.hpp"
 #include "strata/poly/cold_budget.hpp"
+#include "strata/poly/cpu_topology.hpp"
 #include "strata/poly/kernels.hpp"
+#include "strata/poly/vram_budget.hpp"
 #if defined(STRATA_GPU_METAL)
 #include "strata/core/conversation_memory.hpp"
 #include "strata/gpu/metal.hpp"
@@ -135,6 +137,10 @@ int usable_cpus(bool* quota_set = nullptr) {
         n = std::min(n, std::max(1LL, quota / period));
         if (quota_set) *quota_set = true;
     }
+#elif defined(_WIN32)
+    (void) quota_set;
+    const CpuTopologySummary topo = detect_win32_cpu_topology();
+    if (topo.total_logical > 0) n = topo.total_logical;
 #else
     (void) quota_set;
 #endif
@@ -149,6 +155,10 @@ int usable_cpus(bool* quota_set = nullptr) {
 // to leave CPU to, and GLM 5.3 Flash's CPU experts there take 15 ms a token with 18 threads where 12.8 with 24.
 int default_threads() {
     bool quota = false;
+#ifdef _WIN32
+    const CpuTopologySummary topo = detect_win32_cpu_topology();
+    if (topo.total_logical > 0) return recommend_poly_threads(topo, false, 0);
+#endif
     const int n = usable_cpus(&quota);
     return quota ? n : std::max(1, (n * 7 + 5) / 10);
 }
@@ -783,8 +793,13 @@ std::vector<int> layer_starts(const std::string& split, const Shards& file, int 
 // in turns with the build that kept 512 (1,496 and 1,311); the smaller files read as fast either way.  Under
 // Windows what the card is short of moves to the system's RAM, which the file then has less of.
 int default_reserve_mib(size_t total_b, bool ram_tight) {
+#ifdef _WIN32
+    (void) ram_tight;
+    return (int) std::max<size_t>(1024, std::clamp<size_t>(total_b >> 24, 512, 1024));
+#else
     if (ram_tight) return (int) std::clamp<size_t>(total_b >> 24, 512, 1024);
     return (int) std::clamp<size_t>(total_b >> 25, 256, 768);
+#endif
 }
 
 #ifdef __linux__
@@ -1172,20 +1187,36 @@ void Engine::vpool_claim(size_t bytes) {
 // sizes the pool from the card's free VRAM.
 bool Engine::vpool_claim_to_budget(size_t margin, size_t limit, size_t& claimed) {
     claimed = 0;
-    cudaDeviceProp p{};
+    uint8_t local_luid[8] = {};
+    const void* luid_ptr = nullptr;
+    if (luid_valid_) {
+        luid_ptr = luid_;
+    } else {
+        cudaDeviceProp p{};
+        if (cudaGetDeviceProperties(&p, device_) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        std::memcpy(local_luid, p.luid, sizeof(local_luid));
+        luid_ptr = local_luid;
+    }
     uint64_t budget = 0, usage = 0;
     std::string why;
-    if (cudaGetDeviceProperties(&p, device_) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    if (!strata::platform::gpu_local_memory_budget(p.luid, budget, usage, why)) return false;
+    if (!strata::platform::gpu_local_memory_budget(luid_ptr, budget, usage, why)) return false;
     const size_t step = size_t(256) << 20;
     for (;;) {
-        if (!strata::platform::gpu_local_memory_budget(p.luid, budget, usage, why)) break;
+        if (!strata::platform::gpu_local_memory_budget(luid_ptr, budget, usage, why)) break;
+        size_t cuda_free_b = 0, cuda_total_b = 0;
+        if (cudaMemGetInfo(&cuda_free_b, &cuda_total_b) != cudaSuccess) {
+            (void) cudaGetLastError();
+            break;
+        }
         const uint64_t keep = (uint64_t) margin + pg_;
-        if (budget <= usage + keep || vpool_bytes() + pg_ > limit) break;   // at the budget, or all the model can use
-        const size_t room = std::min<uint64_t>({budget - usage - margin, step, limit - vpool_bytes()});
+        if (budget <= usage + keep || cuda_free_b <= keep || vpool_bytes() + pg_ > limit) break;
+        const size_t dxgi_room = (size_t) (budget - usage - margin);
+        const size_t cuda_room = cuda_free_b - margin;
+        const size_t room = std::min({dxgi_room, cuda_room, step, limit - vpool_bytes()});
+        if (room < pg_) break;
         const size_t before = vpool_.size();
         vpool_claim(room);
         claimed += (vpool_.size() - before) * pg_;
@@ -1194,12 +1225,272 @@ bool Engine::vpool_claim_to_budget(size_t margin, size_t limit, size_t& claimed)
     return true;
 }
 
-// What the attention caches take for one step of their growth (cover() maps kv_grow() rows at a time, in handles of the
-// pool's size): the room the pool keeps for the next one.
+bool Engine::vpool_release(size_t target_bytes, size_t* released_out) {
+    size_t released = 0;
+#if !defined(STRATA_GPU_METAL)
+    while (!vpool_.empty() && released < target_bytes) {
+        const CUmemGenericAllocationHandle h = (CUmemGenericAllocationHandle) vpool_.back();
+        vpool_.pop_back();
+        cu_ck(cuMemRelease(h), "releasing VRAM");
+        released += pg_;
+    }
+#else
+    (void) target_bytes;
+#endif
+    if (released_out) *released_out = released;
+    return released > 0;
+}
+
+// What the attention caches take for one step of their growth (cover() maps kv_grow() rows at a time across active
+// and parked sequences): the room the pool keeps for the next one.
 size_t Engine::kv_step_bytes() const {
+    if (!vmm_ || !opt_.kv_grow) return 0;
+    const size_t unit = pg_ ? pg_ : (grain_ ? grain_ : 1);
+    const int64_t grow = kv_grow();
     size_t b = 0;
-    for (const Kv& k : kv_) b += up_to((size_t) ((kv_grow() + k.per - 1) / k.per) * k.bytes, pg_);
+    auto add_kv = [&](const std::vector<Kv>& kvs) {
+        for (const Kv& k : kvs) {
+            b += up_to((size_t) ((grow + k.per - 1) / k.per) * k.bytes, unit);
+        }
+    };
+    add_kv(kv_);
+    for (const Seq& q : seqs_) {
+        if (!q.kv.empty()) add_kv(q.kv);
+    }
     return b;
+}
+
+size_t Engine::total_kv_mapped_bytes() const {
+    size_t b = 0;
+    for (const Kv& k : kv_) b += k.mapped;
+    for (const Seq& q : seqs_) {
+        for (const Kv& k : q.kv) b += k.mapped;
+    }
+    return b;
+}
+
+size_t Engine::pool_bytes_total() const {
+    return arena_.mapped + vpool_bytes() + total_kv_mapped_bytes() + stage_map_.mapped + carry_map_.mapped +
+           prompt_map_.mapped + work_map_.mapped;
+}
+
+size_t Engine::projected_step_kv_bytes(const int* seqs, int n, const int32_t* guesses) const {
+    if (!vmm_ || !opt_.kv_grow) return 0;
+    size_t total_more = 0;
+    for (int i = 0; i < n; ++i) {
+        const int s = seqs[i];
+        const int64_t s_pos = (s == bound_) ? pos_ : seqs_[(size_t) s].pos;
+        const int64_t s_kv_rows = (s == bound_) ? kv_rows_ : seqs_[(size_t) s].kv_rows;
+        const std::vector<Kv>& s_kv = (s == bound_) ? kv_ : seqs_[(size_t) s].kv;
+        const int m = guesses && guesses[i] >= 0 ? 2 : 1;
+        const int64_t end = s_pos + m;
+        if (s_kv.empty() || end <= s_kv_rows) continue;
+        if (opt_.kv_resident > 0 && s_kv_rows >= opt_.kv_resident) continue;
+        const int64_t rows = kv_rows_for(end);
+        for (const Kv& k : s_kv) {
+            const size_t sz = (size_t) ((rows + k.per - 1) / k.per) * k.bytes;
+#ifdef STRATA_VMM_EQUAL_PIECES
+            const size_t piece = pool_on_ ? pg_
+                                 : !vmm_equal_pieces()
+                                     ? grain_
+                                     : vmm_piece(k.reserved, k.pieces.empty() ? 0 : k.pieces.front().second, sz,
+                                                 (size_t) ((kv_grow() + k.per - 1) / k.per) * k.bytes, vmm_unit(grain_));
+            const size_t want = std::min(up_to(sz, piece), k.reserved);
+#else
+            const size_t want = std::min(up_to(sz, pool_on_ ? pg_ : grain_), k.reserved);
+#endif
+            if (want > k.mapped) total_more += want - k.mapped;
+        }
+    }
+    return total_more;
+}
+
+VramBudgetConfig Engine::vram_budget_config() const {
+    VramBudgetConfig cfg{};
+    int runtime_reserve_mib = std::max(reserve_mib_, 0);
+    if (pool_on_ && pool_claimed_ && asked_reserve_mib_ >= 0) {
+        // Explicit --vram-reserve-mib with --vram-pool sets the load-time margin outside the pool
+        // (CUDA context, cuBLAS workspace, graph captures, desktop). At runtime only enforce the
+        // safety floor so normal graph/cuBLAS allocations inside that margin do not drain vpool_.
+#ifdef _WIN32
+        constexpr int kPoolRuntimeCapMib = 1024;
+#else
+        constexpr int kPoolRuntimeCapMib = 512;
+#endif
+        runtime_reserve_mib = std::min(runtime_reserve_mib, kPoolRuntimeCapMib);
+    }
+    cfg.reserve_bytes = (uint64_t) std::max(runtime_reserve_mib + rec_room_mib_, 0) << 20;
+    cfg.wddm_floor_bytes = kDefaultWddmVramFloorBytes;
+    cfg.arena_hysteresis_bytes = kArenaPiece;
+    cfg.poll_interval_ms = kDefaultVramPollIntervalMs;
+#ifdef _WIN32
+    cfg.wddm_active = true;
+#else
+    cfg.wddm_active = false;
+#endif
+    return cfg;
+}
+
+VramBudgetSnapshot Engine::query_vram_snapshot(size_t extra_need_bytes, bool force) {
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const size_t cur_kv_step = kv_step_bytes();
+    if (!vram_limiter_.should_poll(now_ms, cur_kv_step, force)) {
+        VramBudgetSnapshot cached = vram_limiter_.last_snapshot();
+        cached.vpool_bytes = vpool_bytes();
+        cached.kv_step_bytes = cur_kv_step;
+        cached.extra_need_bytes = extra_need_bytes;
+        return cached;
+    }
+    VramBudgetSnapshot snap{};
+    size_t free_b = 0, total_b = 0;
+    ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+    snap.cuda_free_bytes = free_b;
+    snap.vpool_bytes = vpool_bytes();
+    snap.kv_step_bytes = cur_kv_step;
+    snap.extra_need_bytes = extra_need_bytes;
+#ifdef _WIN32
+    if (luid_valid_) {
+        std::string why;
+        snap.dxgi_valid = strata::platform::gpu_local_memory_budget(
+            luid_, snap.dxgi_budget_bytes, snap.dxgi_usage_bytes, why);
+    }
+#endif
+    vram_limiter_.record_poll(now_ms, cur_kv_step, snap);
+    return snap;
+}
+
+bool Engine::ensure_vram_for_kv(size_t more, bool allow_reclaim) {
+    if (more == 0) return true;
+    const VramBudgetConfig cfg = vram_budget_config();
+    VramBudgetSnapshot snap = query_vram_snapshot(more, /*force=*/true);
+    VramPressureDecision dec = evaluate_vram_budget(cfg, snap);
+
+    if (pool_on_) {
+        if (allow_reclaim) {
+            if (dec.action == VramPressureAction::ShrinkAndFree && vpool_bytes() > more) {
+                const size_t rel_target = std::min(vpool_bytes() - more, (size_t) dec.shrink_target_bytes);
+                if (rel_target > 0) {
+                    vpool_release(rel_target);
+                    snap = query_vram_snapshot(more, /*force=*/true);
+                    dec = evaluate_vram_budget(cfg, snap);
+                }
+            }
+            if ((more > vpool_bytes() || dec.action == VramPressureAction::ShrinkAndFree) && carry_lent_) {
+                if (up_) ck(cudaStreamSynchronize(cs(up_)), "a read's rows");
+                ck(cudaStreamSynchronize(cs(st_)), "a read's rows");
+                const size_t before = vpool_bytes();
+                vmm_unmap(carry_map_, 0);
+                carry_lent_ = false;
+                const size_t freed = vpool_bytes() > before ? vpool_bytes() - before : 0;
+                const size_t used = more > before ? std::min(more - before, freed) : 0;
+                carry_cut_ -= std::min(carry_cut_, used);
+                snap = query_vram_snapshot(more, /*force=*/true);
+                dec = evaluate_vram_budget(cfg, snap);
+            }
+            const size_t need_pool = more > vpool_bytes() ? more - vpool_bytes() : 0;
+            const size_t need_shrink = std::max(need_pool, (size_t) dec.shrink_target_bytes);
+            if (exp_ && need_shrink > 0 && arena_.mapped > 0) {
+                shrink_cache(need_shrink);
+                snap = query_vram_snapshot(more, /*force=*/true);
+                dec = evaluate_vram_budget(cfg, snap);
+            }
+            if (more > vpool_bytes() && stage_lent_) {
+                if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert staging buffer");
+                ck(cudaStreamSynchronize(cs(st_)), "the expert staging buffer");
+                const size_t before = vpool_bytes();
+                vmm_unmap(stage_map_, stage_narrow_ + 256 + kTail);
+                stage_bytes_ = stage_narrow_;
+                staged_il_ = -1;
+                ring_il_ = -1;
+                stage_lent_ = false;
+                const size_t freed = vpool_bytes() > before ? vpool_bytes() - before : 0;
+                const size_t used = more > before ? std::min(more - before, freed) : 0;
+                stage_cut_ -= std::min(stage_cut_, used);
+                snap = query_vram_snapshot(more, /*force=*/true);
+                dec = evaluate_vram_budget(cfg, snap);
+            }
+            if (dec.action == VramPressureAction::ShrinkAndFree && vpool_bytes() > more) {
+                const size_t rel_target = std::min(vpool_bytes() - more, (size_t) dec.shrink_target_bytes);
+                if (rel_target > 0) {
+                    vpool_release(rel_target);
+                    snap = query_vram_snapshot(more, /*force=*/true);
+                    dec = evaluate_vram_budget(cfg, snap);
+                }
+            }
+            if (more > vpool_bytes() && pool_claimed_ && dec.can_cover_need) {
+                size_t claimed = 0;
+                const size_t target_pool = std::max(pool_cap_bytes_, vpool_bytes() + (more - vpool_bytes()));
+                vpool_claim_to_budget(dec.effective_margin_bytes, target_pool, claimed);
+                snap = query_vram_snapshot(more, /*force=*/true);
+                dec = evaluate_vram_budget(cfg, snap);
+            }
+        }
+        if (pool_claimed_ && vpool_bytes() < more) return false;
+        if (!dec.can_cover_need) {
+            const uint64_t hard_floor = std::min<uint64_t>(dec.effective_margin_bytes, uint64_t(256) << 20);
+            if (snap.dxgi_valid &&
+                vram_saturating_add(snap.dxgi_usage_bytes, vram_saturating_add(hard_floor, more)) >
+                    snap.dxgi_budget_bytes) {
+                return false;
+            }
+            const size_t from_vpool = std::min(vpool_bytes(), more);
+            if (snap.cuda_free_bytes < (more - from_vpool) + std::min<uint64_t>(hard_floor, uint64_t(64) << 20)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if (allow_reclaim && (exp_ || carry_lent_ || stage_lent_)) {
+        size_t held = arena_.mapped + other_rows();
+        for (const Kv& k : kv_) held += k.mapped;
+        const bool over_budget = held + more > budget_;
+        if (carry_lent_ && (over_budget || dec.action == VramPressureAction::ShrinkAndFree)) {
+            if (up_) ck(cudaStreamSynchronize(cs(up_)), "a read's rows");
+            ck(cudaStreamSynchronize(cs(st_)), "a read's rows");
+            vmm_unmap(carry_map_, 0);
+            carry_lent_ = false;
+            budget_ += carry_cut_;
+            carry_cut_ -= std::min(carry_cut_, more);
+            snap = query_vram_snapshot(more, /*force=*/true);
+            dec = evaluate_vram_budget(cfg, snap);
+        }
+        size_t cut = held + more > budget_ ? held + more - budget_ : 0;
+        if (dec.action == VramPressureAction::ShrinkAndFree) {
+            cut = std::max(cut, (size_t) dec.shrink_target_bytes);
+        }
+        if (exp_ && cut > 0 && arena_.mapped > 0) {
+            shrink_cache(cut);
+            snap = query_vram_snapshot(more, /*force=*/true);
+            dec = evaluate_vram_budget(cfg, snap);
+        }
+        if (stage_lent_ && dec.action == VramPressureAction::ShrinkAndFree) {
+            if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert staging buffer");
+            ck(cudaStreamSynchronize(cs(st_)), "the expert staging buffer");
+            vmm_unmap(stage_map_, stage_narrow_ + 256 + kTail);
+            stage_bytes_ = stage_narrow_;
+            staged_il_ = -1;
+            ring_il_ = -1;
+            stage_lent_ = false;
+            budget_ += stage_cut_;
+            stage_cut_ -= std::min(stage_cut_, more);
+            snap = query_vram_snapshot(more, /*force=*/true);
+            dec = evaluate_vram_budget(cfg, snap);
+        }
+    }
+    if (!dec.can_cover_need) {
+        const uint64_t hard_floor = std::min<uint64_t>(dec.effective_margin_bytes, uint64_t(256) << 20);
+        if (snap.dxgi_valid &&
+            vram_saturating_add(snap.dxgi_usage_bytes, vram_saturating_add(hard_floor, more)) >
+                snap.dxgi_budget_bytes) {
+            return false;
+        }
+        if (snap.cuda_free_bytes < more + std::min<uint64_t>(hard_floor, uint64_t(64) << 20)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // ROCm on Linux maps a piece through amdgpu's GEM_VA call (the handle's dmabuf, imported into the render node and
@@ -1771,7 +2062,7 @@ void Engine::cover(int64_t end) {
     if (opt_.kv_resident > 0 && kv_rows_ >= opt_.kv_resident) return;
     const int64_t rows = kv_rows_for(end);
     const auto size = [rows](const Kv& k) { return (size_t) ((rows + k.per - 1) / k.per) * k.bytes; };
-    size_t more = 0, held = arena_.mapped + other_rows();
+    size_t more = 0;
     for (const Kv& k : kv_) {
 #ifdef STRATA_VMM_EQUAL_PIECES
         // what vmm_map() below maps: with equal pieces, whole pieces
@@ -1785,71 +2076,23 @@ void Engine::cover(int64_t end) {
         const size_t want = std::min(up_to(size(k), pool_on_ ? pg_ : grain_), k.reserved);
 #endif
         if (want > k.mapped) more += want - k.mapped;   // trim_card_kv() leaves a piece it cuts through
-        held += k.mapped;
     }
-    if (pool_on_) {
-        // Between a multi-call prompt's pieces (around pictures, past max_read(), or after a batch yield), carry_map_
-        // and a widened stage_map_ still hold VRAM lent by the pool until end_read(). Reclaim dead carry_map_ before
-        // evicting live experts from arena_, then shrink arena_, then narrow stage_map_ if the pool is still short.
-        // Keep the remaining *_cut_ so end_read() refills the expert cache once the prompt finishes.
-        if (more > vpool_bytes() && carry_lent_) {
-            if (up_) ck(cudaStreamSynchronize(cs(up_)), "a read's rows");
-            ck(cudaStreamSynchronize(cs(st_)), "a read's rows");
-            const size_t before = vpool_bytes();
-            vmm_unmap(carry_map_, 0);
-            carry_lent_ = false;
-            const size_t freed = vpool_bytes() > before ? vpool_bytes() - before : 0;
-            const size_t used = more > before ? std::min(more - before, freed) : 0;
-            carry_cut_ -= std::min(carry_cut_, used);
-        }
-        if (exp_ && more > vpool_bytes()) shrink_cache(more - vpool_bytes());
-        if (more > vpool_bytes() && stage_lent_) {
-            if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert staging buffer");
-            ck(cudaStreamSynchronize(cs(st_)), "the expert staging buffer");
-            const size_t before = vpool_bytes();
-            vmm_unmap(stage_map_, stage_narrow_ + 256 + kTail);
-            stage_bytes_ = stage_narrow_;
-            staged_il_ = -1;
-            ring_il_ = -1;
-            stage_lent_ = false;
-            const size_t freed = vpool_bytes() > before ? vpool_bytes() - before : 0;
-            const size_t used = more > before ? std::min(more - before, freed) : 0;
-            stage_cut_ -= std::min(stage_cut_, used);
-        }
-    } else if (exp_ || carry_lent_ || stage_lent_) {
-        size_t free_b = 0, total_b = 0;
-        ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-        const size_t quarter = (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
-        if (carry_lent_ && (held + more > budget_ || free_b < more + quarter)) {
-            if (up_) ck(cudaStreamSynchronize(cs(up_)), "a read's rows");
-            ck(cudaStreamSynchronize(cs(st_)), "a read's rows");
-            vmm_unmap(carry_map_, 0);
-            carry_lent_ = false;
-            budget_ += carry_cut_;
-            carry_cut_ -= std::min(carry_cut_, more);
-            ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-        }
-        size_t cut = held + more > budget_ ? held + more - budget_ : 0;
-        if (free_b < more + quarter) cut = std::max(cut, more + quarter - free_b);
-        if (exp_ && cut) shrink_cache(cut);
-        if (stage_lent_) {
-            ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-            if (free_b < more + quarter) {
-                if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert staging buffer");
-                ck(cudaStreamSynchronize(cs(st_)), "the expert staging buffer");
-                vmm_unmap(stage_map_, stage_narrow_ + 256 + kTail);
-                stage_bytes_ = stage_narrow_;
-                staged_il_ = -1;
-                ring_il_ = -1;
-                stage_lent_ = false;
-                budget_ += stage_cut_;
-                stage_cut_ -= std::min(stage_cut_, more);
-            }
-        }
+    if (more > 0 && !ensure_vram_for_kv(more, /*allow_reclaim=*/true)) {
+        throw KvFull("not enough VRAM to grow the attention cache; existing rows are preserved");
     }
-    // in pieces of kv_grow() rows, so that trim_card_kv() can give back what a long read mapped in one go
-    for (Kv& k : kv_)
-        vmm_map(k, size(k), (size_t) ((kv_grow() + k.per - 1) / k.per) * k.bytes, "the attention cache");
+    // Map atomically across all KV tensors in pieces of kv_grow() rows; roll back on failure and throw KvFull.
+    std::vector<size_t> prev_mapped;
+    prev_mapped.reserve(kv_.size());
+    for (const Kv& k : kv_) prev_mapped.push_back(k.mapped);
+    try {
+        for (Kv& k : kv_)
+            vmm_map(k, size(k), (size_t) ((kv_grow() + k.per - 1) / k.per) * k.bytes, "the attention cache");
+    } catch (const std::exception& e) {
+        for (size_t i = 0; i < kv_.size(); ++i) {
+            if (kv_[i].mapped > prev_mapped[i]) vmm_unmap(kv_[i], prev_mapped[i]);
+        }
+        throw KvFull(e.what());
+    }
     kv_rows_ = rows;
 }
 
@@ -2556,6 +2799,7 @@ void Engine::fill_expert_cache() {
         for (const Seq& q : seqs_)
             for (const Kv& k : q.kv) kv_total += k.reserved;
         const size_t limit = all + 256 + kv_total + (size_t(512) << 20);
+        pool_cap_bytes_ = std::max(pool_cap_bytes_, limit);
         // The card's free VRAM bounds the budget's claim too.  Under Windows on an RTX 4070 Laptop (8,188 MiB) the
         // budget's usage did not grow while the handles were created, and the pool took 13,204 MiB with 4,760 free:
         // the expert cache filled all of it, and every prompt past a few dozen words then failed with "no VRAM for
@@ -2892,33 +3136,85 @@ bool Engine::mind_card_vram() {
     // As shrink_cache(): a frozen answer's cache is the one its first token saw.
     if (freeze_experts_) return false;
     OnCard here(device_, split_);
-    if (pool_on_) {
-        // The pool is the cache's and the rows': what the rows gave back (trim_kv()) goes to the experts the cache
-        // lacks that are used most.  Nothing outside the pool is looked at: the margin stays where it was left.
-        if (minds_++ == 0) return false;   // nothing is recorded before the first request
-        // Two steps of the rows' growth stay in it (kv_step_bytes()), so that an answer that goes on does not take
-        // experts out again
-        const size_t have = vpool_bytes(), slack = 2 * kv_step_bytes();
-        return have >= slack + (16u << 20) && grow_cache(have - slack) > 0;
-    }
-    size_t free_b = 0, total_b = 0;
-    ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-    const int64_t free = (int64_t) (free_b >> 20);   // this card's
     if (!vmm_) {   // a cache in one allocation is filled again
-        if (free >= reserve_mib_ / 4) return false;
+        size_t free_b = 0, total_b = 0;
+        ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+        const int64_t free = (int64_t) (free_b >> 20);   // this card's
+        bool pressure = free < reserve_mib_ / 4;
+#ifdef _WIN32
+        if (!pressure && luid_valid_) {
+            uint64_t budget = 0, usage = 0;
+            std::string why;
+            if (strata::platform::gpu_local_memory_budget(luid_, budget, usage, why)) {
+                const uint64_t margin = std::max<uint64_t>((uint64_t) reserve_mib_ << 20, kDefaultWddmVramFloorBytes);
+                if (vram_saturating_add(usage, margin) > budget) pressure = true;
+            }
+        }
+#endif
+        if (!pressure) return false;
         resize_card_cache(opt_.vram_reserve_mib);
         return true;
     }
-    if (minds_++ == 0) return false;   // nothing is recorded before the first request
-    // (and what graph_room() took for recordings the card had no VRAM for)
-    const int64_t keep = (opt_.vram_reserve_mib >= 0 || ram_tight_ ? reserve_mib_ : std::max(reserve_mib_ / 2, 128)) +
-                         rec_room_mib_;
-    if (free < keep / 2) {
-        shrink_cache(size_t(keep - free) << 20);
+    const bool first_call = (minds_++ == 0);
+    const VramBudgetConfig cfg = vram_budget_config();
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const size_t cur_kv_step = kv_step_bytes();
+    if (!vram_limiter_.should_poll(now_ms, cur_kv_step, first_call)) return false;
+
+    const VramBudgetSnapshot snap = query_vram_snapshot(0, /*force=*/true);
+    const VramPressureDecision dec = evaluate_vram_budget(cfg, snap);
+    if (dec.action == VramPressureAction::ShrinkAndFree) {
+        const size_t target = (size_t) dec.shrink_target_bytes;
+        size_t released = 0;
+        if (pool_on_ && target > 0 && !vpool_.empty()) {
+            size_t rel = 0;
+            vpool_release(target, &rel);
+            released += rel;
+        }
+        const size_t need_arena = target > released ? target - released : 0;
+        if (need_arena > 0 && arena_.mapped > 0) {
+            const size_t had = arena_.mapped;
+            shrink_cache(need_arena);
+            if (pool_on_ && arena_.mapped < had && !vpool_.empty()) {
+                size_t rel = 0;
+                vpool_release(std::min(need_arena, had - arena_.mapped), &rel);
+                released += rel;
+            }
+        }
         held_is_budget();
+        if (released > 0 || need_arena > 0) {
+            std::fprintf(stderr,
+                         "strata-poly: VRAM pressure guard: dxgi=%llu/%llu MiB cuda_free=%llu MiB -> "
+                         "arena=%zu MiB vpool=%zu MiB released=%zu MiB\n",
+                         (unsigned long long) (snap.dxgi_usage_bytes >> 20),
+                         (unsigned long long) (snap.dxgi_budget_bytes >> 20),
+                         (unsigned long long) (snap.cuda_free_bytes >> 20),
+                         arena_.mapped >> 20, vpool_bytes() >> 20, released >> 20);
+        }
         return true;
     }
-    return free >= keep + (int64_t) (kArenaPiece >> 20) && grow_cache(size_t(free - keep) << 20) > 0;
+    if (first_call) return false;   // nothing is recorded before the first request
+    if (dec.action == VramPressureAction::GrowCache) {
+        if (pool_on_) {
+            if (vpool_bytes() < (size_t) dec.grow_budget_bytes && pool_bytes_total() < pool_cap_bytes_) {
+                size_t claimed = 0;
+                const size_t room_cap = pool_cap_bytes_ - pool_bytes_total();
+                const size_t add = std::min(room_cap, (size_t) dec.grow_budget_bytes - vpool_bytes());
+                if (add >= pg_) {
+                    vpool_claim_to_budget((size_t) dec.effective_margin_bytes, vpool_bytes() + add, claimed);
+                }
+            }
+            const size_t have = vpool_bytes(), slack = 2 * cur_kv_step;
+            if (have >= slack + (16u << 20)) {
+                const size_t want = std::min(have - slack, (size_t) dec.grow_budget_bytes);
+                if (want >= (16u << 20)) return grow_cache(want) > 0;
+            }
+            return false;
+        }
+        return grow_cache((size_t) dec.grow_budget_bytes) > 0;
+    }
+    return false;
 }
 
 // A read of several calls copies each layer's experts that are not cached through the staging buffer, a round
@@ -2959,6 +3255,14 @@ void Engine::take_prompt() {
         if (over > over_alone) work_over_ = over - over_alone;
     }
     if (!pool_on_) budget_ -= std::min(budget_, want);
+    if (pool_on_ && pool_claimed_ && vpool_bytes() < want) {
+        size_t claimed = 0;
+        const VramBudgetConfig cfg = vram_budget_config();
+        const VramBudgetSnapshot snap = query_vram_snapshot(want - vpool_bytes(), /*force=*/true);
+        const VramPressureDecision dec = evaluate_vram_budget(cfg, snap);
+        const size_t target_pool = std::max(pool_cap_bytes_, vpool_bytes() + (want - vpool_bytes()));
+        vpool_claim_to_budget((size_t) dec.effective_margin_bytes, target_pool, claimed);
+    }
     if (prompt_lent_) vmm_map(prompt_map_, prompt_bytes_, SIZE_MAX, "a prompt's buffers");
     if (work_lent_) vmm_map(work_map_, work_bytes_, SIZE_MAX, "the prompt products' work memory");
     prompt_lent_ = work_lent_ = false;
@@ -2998,6 +3302,14 @@ void Engine::widen_stage() {
         shrink_cache(want + quarter - free_b);
         held_is_budget();
         stage_cut_ += had - arena_.mapped;
+    }
+    if (pool_on_ && pool_claimed_ && vpool_bytes() < want) {
+        size_t claimed = 0;
+        const VramBudgetConfig cfg = vram_budget_config();
+        const VramBudgetSnapshot snap = query_vram_snapshot(want - vpool_bytes(), /*force=*/true);
+        const VramPressureDecision dec = evaluate_vram_budget(cfg, snap);
+        const size_t target_pool = std::max(pool_cap_bytes_, vpool_bytes() + (want - vpool_bytes()));
+        vpool_claim_to_budget((size_t) dec.effective_margin_bytes, target_pool, claimed);
     }
     stage_lent_ = true;   // narrow_stage() gives back what was cut even if the map below fails
     try {
@@ -3266,6 +3578,7 @@ bool Engine::ring_plan(int* half) {
 // expert is copied into one while the other uploads, and the upload is the quicker of the two.  (A buffer for
 // each of the 64 uploads that may be asked at once held 515 MiB of LFM2.5's RAM.)
 void Engine::follow_loop() {
+    lower_background_thread_priority();
     cudaSetDevice(device_);   // a thread starts on card 0
     std::unique_lock<std::mutex> lk(swap_m_);
     for (int b = 0;; b = (b + 1) % kSwapPins) {
@@ -3713,6 +4026,17 @@ void Engine::load(const Options& o) {
     // allocation each (kv_alloc()) and the expert cache still gives VRAM to other programs and takes it back
     // (mind_vram()): refilled in one allocation instead, it only ever got smaller.
     ck(cudaGetDevice(&device_), "cudaGetDevice");
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL)
+    {
+        cudaDeviceProp prop{};
+        if (cudaGetDeviceProperties(&prop, device_) == cudaSuccess && prop.luidDeviceNodeMask != 0) {
+            std::memcpy(luid_, prop.luid, sizeof(luid_));
+            luid_valid_ = true;
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+#endif
 #if defined(STRATA_USE_HIP) && defined(__linux__)
     // ROCm keeps a file descriptor open for each VMM handle (its dmabuf; librocdxg under WSL2): with --vram-pool's
     // 2 MiB handles the usual soft limit of 1,024 descriptors held an RX 9070 XT's pool to 2 GiB ("fail to import fd",
@@ -4155,6 +4479,7 @@ void Engine::load(const Options& o) {
                 std::stable_sort(cold.begin(), cold.end(), [](const Warm& a, const Warm& b) { return a.used > b.used; });
                 const size_t warm_cap = metal_warm_bytes_;
                 mapper_ = std::thread([this, cold = std::move(cold), warm_cap] {
+                    lower_background_thread_priority();
                     constexpr size_t page = 16384, check_every = size_t(16) << 20;
                     size_t touched = check_every, total_warmed = 0;
                     bool warned = false;
@@ -4182,6 +4507,7 @@ void Engine::load(const Options& o) {
         } else
 #endif
         mapper_ = std::thread([this, cpu = std::move(cpu), outside = std::move(outside)] {
+            lower_background_thread_priority();
             map_pages(cpu, *gg_, map_quit_);
             if (!outside.empty()) lock_outside(outside);
         });
@@ -4920,7 +5246,8 @@ void Engine::trim() {
         return a.recent != b.recent ? a.recent > b.recent : a.used > b.used;
     });
     for (size_t i = 0; i < n; ++i) expert_bytes(layers_[(size_t) held[i].il], held[i].e, held[i].e + 1, drop_pages);
-    if (pool_ && !kept_.empty())   // and the CPU's outside kept_, which come from pool_; kept_'s stay for the next answer
+    if (pool_ && !kept_.empty()) {   // and the CPU's outside kept_, which come from pool_; kept_'s stay for the next answer
+        const bool locks_ready = locks_ready_.load(std::memory_order_acquire);
         for (size_t il = 0; il < layers_.size(); ++il) {
             const Layer& L = layers_[il];
             const uint8_t* k = kept_.data() + il * (size_t) n_expert_;
@@ -4929,10 +5256,11 @@ void Engine::trim() {
                     L, n_expert_,
                     [&](int e) {
                         const size_t x = il * (size_t) n_expert_ + (size_t) e;
-                        return !L.slot[(size_t) e] && !k[e] && (locked_.empty() || !locked_[x]);
+                        return !L.slot[(size_t) e] && !k[e] && (!locks_ready || locked_.empty() || !locked_[x]);
                     },
                     drop_pages);
         }
+    }
     hfree(h_res_);
     h_res_ = nullptr;
     h_res_rows_ = 0;
@@ -4968,6 +5296,11 @@ void Engine::set_host_min_free_bytes(uint64_t bytes) {
     if (next_) next_->set_host_min_free_bytes(bytes);
 }
 
+void Engine::note_host_ram_ok() {
+    host_pages_dropped_ = false;
+    if (next_) next_->note_host_ram_ok();
+}
+
 size_t Engine::shrink_host_ram() {
     size_t freed = 0;
     if (!in_read_) {
@@ -4986,6 +5319,7 @@ size_t Engine::shrink_host_ram() {
         }
     }
     const size_t ne = (size_t) n_expert_;
+    const bool locks_ready = locks_ready_.load(std::memory_order_acquire);
     if (!kept_.empty()) {
         std::lock_guard<std::mutex> l(swap_m_);
         for (size_t il = 0; il < layers_.size(); ++il) {
@@ -4994,7 +5328,7 @@ size_t Engine::shrink_host_ram() {
             for (int e = 0; e < n_expert_; ++e) {
                 const size_t x = il * ne + (size_t) e;
                 if (L.slot[(size_t) e] || !kept_[x]) continue;
-                if (!locked_.empty() && locked_[x]) continue;
+                if (locks_ready && !locked_.empty() && locked_[x]) continue;
                 if (has_cold_lut((int) il, e)) continue;
                 expert_bytes(L, e, e + 1, [&](const uint8_t* p, size_t n) {
                     drop_pages(p, n);
@@ -5003,20 +5337,25 @@ size_t Engine::shrink_host_ram() {
                 if (pool_) kept_[x] = 0;
             }
         }
-    } else if (!bounded_pinned_) {
+    } else if (!bounded_pinned_ && !host_pages_dropped_) {
+        size_t dropped = 0;
         for (size_t il = 0; il < layers_.size(); ++il) {
             const Layer& L = layers_[il];
             if (!L.moe) continue;
             for (int e = 0; e < n_expert_; ++e) {
                 const size_t x = il * ne + (size_t) e;
                 if (L.slot[(size_t) e]) continue;
-                if (!locked_.empty() && locked_[x]) continue;
+                if (locks_ready && !locked_.empty() && locked_[x]) continue;
                 if (has_cold_lut((int) il, e)) continue;
                 expert_bytes(L, e, e + 1, [&](const uint8_t* p, size_t n) {
                     drop_pages(p, n);
-                    freed += n;
+                    dropped += n;
                 });
             }
+        }
+        if (dropped > 0) {
+            host_pages_dropped_ = true;
+            freed += dropped;
         }
     }
     if (next_) {
@@ -5690,13 +6029,17 @@ void Engine::pool_run(const PoolJob& job) {
         pool_state_[v].store(pool_failed_[v].load(std::memory_order_relaxed) ? 2 : 0, std::memory_order_release);
 }
 
-// A read thread without a job spins 2 ms before it sleeps: an answer queues reads every layer, a fraction of a
-// millisecond apart.
+// A read thread without a job spins briefly (~250 us) before it sleeps so it wakes quickly between layers
+// without starving host/control threads.
 void Engine::pool_loop() {
+    lower_background_thread_priority();
     for (;;) {
         const Clock::time_point t0 = Clock::now();
-        while (pool_n_.load(std::memory_order_acquire) == 0 && Clock::now() - t0 < std::chrono::milliseconds(2))
+        int spins = 0;
+        while (pool_n_.load(std::memory_order_acquire) == 0) {
+            if ((++spins & 63) == 0 && Clock::now() - t0 >= std::chrono::microseconds(250)) break;
             strata_cpu_pause();
+        }
         PoolJob job;
         {
             std::unique_lock<std::mutex> l(pool_m_);
@@ -7711,6 +8054,7 @@ void Engine::lock_queue(int il, int e) {
 // request up no longer than that.  Only this thread touches lock_blocks_ until the engine joins it; it reads none
 // of what the main thread changes (the slots, mirror_of_).
 void Engine::lock_loop() {
+    lower_background_thread_priority();
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     cudaSetDevice(device_);
     const size_t ne = (size_t) n_expert_;
@@ -8712,6 +9056,7 @@ void Engine::trim_step_graphs(size_t keep, bool all) {
 void Engine::run(const int32_t* tokens, int n) {
     if (n < 1 || n > rows_) throw std::logic_error("eval takes 1 to max_rows() tokens");
     lock_idle_.store(false, std::memory_order_relaxed);
+    if (!block_pass_) mind_card_vram();
     if (n >= kStageRows) take_prompt();
     if (pos_ + n > opt_.max_context)
         throw std::runtime_error("the context is full (" + std::to_string(opt_.max_context) + " tokens)");
@@ -9107,6 +9452,20 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     if (!step_seqs_.empty()) throw std::logic_error("step: the rows of the step before are not kept yet (keep_step())");
     OnCard here(device_, split_);
     end_read();
+    mind_card_vram();
+    // Validate sequence IDs, context bounds, and aggregate multi-seq KV headroom before mutating any state.
+    for (int i = 0; i < n; ++i) {
+        if (seqs[i] < 0 || seqs[i] >= sequences() || std::count(seqs, seqs + i, seqs[i]))
+            throw std::logic_error("step: no such sequence, or one twice");
+        const int64_t s_pos = (seqs[i] == bound_) ? pos_ : seqs_[(size_t) seqs[i]].pos;
+        const int m = guesses && guesses[i] >= 0 ? 2 : 1;
+        if (s_pos + m > opt_.max_context)
+            throw std::runtime_error("the context is full (" + std::to_string(opt_.max_context) + " tokens)");
+    }
+    const size_t total_kv_more = projected_step_kv_bytes(seqs, n, guesses);
+    if (total_kv_more > 0 && !ensure_vram_for_kv(total_kv_more, /*allow_reclaim=*/true)) {
+        throw KvFull("not enough VRAM for concurrent batch attention caches; existing rows are preserved");
+    }
     const int home = bound_;
     const auto use = [&](int s) { hold(s); };
     // the rows: each sequence's token, then its guess when it has one
@@ -9115,8 +9474,6 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     std::vector<int64_t> at;
     std::vector<float*> rsnap;
     for (int i = 0; i < n; ++i) {
-        if (seqs[i] < 0 || seqs[i] >= sequences() || std::count(seqs, seqs + i, seqs[i]))
-            throw std::logic_error("step: no such sequence, or one twice");
         use(seqs[i]);
         const int m = guesses && guesses[i] >= 0 ? 2 : 1;
         if (pos_ + m > opt_.max_context)

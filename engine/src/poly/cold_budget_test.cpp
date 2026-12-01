@@ -1,6 +1,7 @@
 #include "strata/poly/cold_budget.hpp"
 
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 using namespace strata::poly;
@@ -142,6 +143,20 @@ void test_cold_lut_partial_fit_hottest_first_and_budget_invariant() {
     CHECK(small.pool_alloc_bytes + small.cold_lut_alloc_bytes <= 768 * MiB);
 }
 
+void test_saturating_arithmetic_near_size_max() {
+    const std::vector<PoolClassSpec> classes = {{2 * MiB, 2}};
+    std::vector<ColdExpertCand> cands = {
+        {0, 0, std::numeric_limits<size_t>::max() - 1024, std::numeric_limits<size_t>::max() - 128, 0.5f, 5},
+        {0, 1, 2 * MiB, 2 * MiB, 1.0f, 10},
+    };
+    const BoundedPinnedPlan plan =
+        compute_bounded_pinned_plan(std::numeric_limits<size_t>::max() - 32, true, classes, cands, 32);
+    CHECK(!plan.full_cold_lut);
+    CHECK(plan.cold_lut_alloc_bytes >= plan.cold_lut_data_bytes);
+    CHECK(plan.selected_lut_indices.size() == 1);
+    CHECK(cands[plan.selected_lut_indices[0]].expert == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -149,6 +164,7 @@ int main() {
     test_clamping_against_tighter_safe_avail_phys();
     test_cold_lut_full_fit_skips_pool();
     test_cold_lut_partial_fit_hottest_first_and_budget_invariant();
+    test_saturating_arithmetic_near_size_max();
     if (failed) {
         std::fprintf(stderr, "poly_cold_budget_test: %d failed\n", failed);
         return 1;

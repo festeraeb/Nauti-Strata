@@ -20,6 +20,12 @@ if(STRATA_BUILD_TESTS)
   add_executable(poly_cold_budget_test src/poly/cold_budget_test.cpp)
   target_include_directories(poly_cold_budget_test PRIVATE include)
   add_test(NAME poly_cold_budget_test COMMAND poly_cold_budget_test)
+  add_executable(poly_vram_budget_test src/poly/vram_budget_test.cpp)
+  target_include_directories(poly_vram_budget_test PRIVATE include)
+  add_test(NAME poly_vram_budget_test COMMAND poly_vram_budget_test)
+  add_executable(poly_cpu_topology_test src/poly/cpu_topology_test.cpp)
+  target_include_directories(poly_cpu_topology_test PRIVATE include)
+  add_test(NAME poly_cpu_topology_test COMMAND poly_cpu_topology_test)
 
 endif()
 

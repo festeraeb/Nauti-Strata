@@ -3,9 +3,19 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace strata::poly {
+
+inline size_t saturating_add_sz(size_t a, size_t b) {
+    return std::numeric_limits<size_t>::max() - a < b ? std::numeric_limits<size_t>::max() : a + b;
+}
+
+inline size_t saturating_mul_sz(size_t a, size_t b) {
+    if (a == 0 || b == 0) return 0;
+    return a > std::numeric_limits<size_t>::max() / b ? std::numeric_limits<size_t>::max() : a * b;
+}
 
 // Minimum physical OS headroom preserved when pinning cold experts in RAM.
 inline constexpr size_t kPinnedRamHeadroomBytes = size_t(3) << 30;
@@ -113,7 +123,7 @@ inline void plan_pool_classes(size_t budget_bytes, const std::vector<PoolClassSp
     size_t total_outside = 0;
     for (size_t c = 0; c < classes.size(); ++c) {
         out[c].slot_bytes = classes[c].slot_bytes;
-        total_outside += classes[c].slot_bytes * classes[c].outside_count;
+        total_outside = saturating_add_sz(total_outside, saturating_mul_sz(classes[c].slot_bytes, classes[c].outside_count));
     }
     if (total_outside == 0) return;
 
@@ -178,15 +188,15 @@ inline BoundedPinnedPlan compute_bounded_pinned_plan(size_t pinned_budget_bytes,
 
     size_t outside_raw_bytes = 0;
     for (const PoolClassSpec& cs : classes) {
-        outside_raw_bytes += cs.slot_bytes * cs.outside_count;
+        outside_raw_bytes = saturating_add_sz(outside_raw_bytes, saturating_mul_sz(cs.slot_bytes, cs.outside_count));
     }
     if (outside_raw_bytes == 0) {
-        for (const ColdExpertCand& c : cands) outside_raw_bytes += c.raw_bytes;
+        for (const ColdExpertCand& c : cands) outside_raw_bytes = saturating_add_sz(outside_raw_bytes, c.raw_bytes);
     }
 
     size_t cold_lut_all_bytes = 0;
     if (cold_lut_enabled) {
-        for (const ColdExpertCand& c : cands) cold_lut_all_bytes += c.lut_bytes;
+        for (const ColdExpertCand& c : cands) cold_lut_all_bytes = saturating_add_sz(cold_lut_all_bytes, c.lut_bytes);
     }
 
     if (!cold_lut_enabled || cold_lut_all_bytes == 0) {
@@ -204,7 +214,7 @@ inline BoundedPinnedPlan compute_bounded_pinned_plan(size_t pinned_budget_bytes,
         plan.pool_alloc_bytes = 0;
         plan.pool_total_slots = 0;
         plan.cold_lut_data_bytes = cold_lut_all_bytes;
-        plan.cold_lut_alloc_bytes = cold_lut_all_bytes + kColdLutAlignBytes;
+        plan.cold_lut_alloc_bytes = saturating_add_sz(cold_lut_all_bytes, kColdLutAlignBytes);
         plan.cold_lut_budget_bytes = plan.cold_lut_alloc_bytes;
         plan.selected_lut_indices.reserve(cands.size());
         for (size_t i = 0; i < cands.size(); ++i) {
@@ -229,12 +239,12 @@ inline BoundedPinnedPlan compute_bounded_pinned_plan(size_t pinned_budget_bytes,
         for (size_t i = 0; i < cands.size(); ++i) {
             const size_t lb = cands[i].lut_bytes;
             if (lb == 0) continue;
-            if (plan.cold_lut_data_bytes + lb > data_budget) break;
+            if (lb > data_budget || plan.cold_lut_data_bytes > data_budget - lb) break;
             plan.selected_lut_indices.push_back(i);
             plan.cold_lut_data_bytes += lb;
         }
         if (plan.cold_lut_data_bytes > 0) {
-            plan.cold_lut_alloc_bytes = plan.cold_lut_data_bytes + kColdLutAlignBytes;
+            plan.cold_lut_alloc_bytes = saturating_add_sz(plan.cold_lut_data_bytes, kColdLutAlignBytes);
         }
     }
     return plan;

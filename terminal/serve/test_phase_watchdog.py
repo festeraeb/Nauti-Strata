@@ -1,0 +1,281 @@
+import io
+import os
+import queue
+import sys
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from serve import server
+from serve.server import EngineSilent, GpuBusy, StrataEngine
+from serve.server_parts.base import engine_frozen
+
+
+class FakeProc:
+    def __init__(self):
+        self.pid = 99999
+        self.stdin = io.StringIO()
+        self.killed = False
+        self.kill = mock.Mock(side_effect=self._mark_killed)
+        self.wait = mock.Mock(return_value=0)
+        self.returncode = None
+
+    def _mark_killed(self):
+        self.killed = True
+        self.returncode = -9
+
+    def poll(self):
+        return self.returncode
+
+
+class PhaseWatchdogTests(unittest.TestCase):
+    def _bare_solo(self, silence_s=300.0):
+        eng = StrataEngine.__new__(StrataEngine)
+        eng.proc = FakeProc()
+        eng.lines = queue.Queue()
+        eng.slot_q = []
+        eng.slot_busy = []
+        eng.slot_claims = set()
+        eng.slot_releasing = set()
+        eng.slot_parked = set()
+        eng.wlock = threading.Lock()
+        eng.silence_s = silence_s
+        eng.can_stop = False
+        eng.ended = False
+        eng.closing = False
+        eng.last_err = None
+        eng.silent_note = None
+        eng.gpu_busy = None
+        eng.gen = 1
+        eng._last_output_at = time.monotonic()
+        eng.sampling_keys = lambda s, hy4=False: ""
+        eng.turn_key = lambda ids: ""
+        eng.pen_from_key = lambda a, b: ""
+        eng.eos_ids = []
+        eng._parse_done = lambda line: setattr(eng, "last", {"finish": "length"})
+        return eng
+
+    def _bare_batched(self, batch=2, silence_s=300.0):
+        eng = self._bare_solo(silence_s=silence_s)
+        eng.batch = batch
+        eng.slot_q = [queue.Queue() for _ in range(batch)]
+        eng.slot_busy = [False] * batch
+        eng.slot_held = [[] for _ in range(batch)]
+        eng.slot_used = [0.0] * batch
+        eng.slot_live = [None] * batch
+        eng._orphan_seen = {}
+        eng.slot_cv = threading.Condition()
+        eng.waiting = 0
+        eng.admitting = 0
+        eng.wait_lens = []
+        eng.arrivals = []
+        eng.ctl_epoch = 0
+        eng.ctl = threading.Lock()
+        eng.info = {"batch_slots": batch}
+        eng.SLOT_PARK_S = 0.05
+        eng.ORPHAN_SLOT_S = 0.02
+        eng.slot_gs = 0
+        eng.slot_order = list(range(batch))
+        eng.slot_group = [0] * batch
+        eng.slot_groups = 1
+        eng.par_counters = {"queued": 0, "queue_wait_s": 0.0}
+        eng._ctl_erred = False
+        eng._yielded = None
+        eng.progress = None
+        eng.progress_ms = 0
+        eng.reused = 0
+        eng.last = {"finish": "length"}
+        eng._apply_bdone = lambda f: None
+        return eng
+
+    def test_engine_frozen_backward_compat_and_page_faults(self):
+        self.assertTrue(engine_frozen((10.0, 100), (10.2, 100)))
+        self.assertFalse(engine_frozen((10.0, 100), (13.0, 100)))
+        self.assertFalse(engine_frozen((10.0, 100), (10.0, 100 + (8 << 20))))
+        # 3-tuple with page faults progressing -> not frozen even if CPU/IO flat
+        self.assertFalse(engine_frozen((10.0, 100, 1000), (10.1, 100, 2000)))
+        # 3-tuple with flat page faults -> frozen
+        self.assertTrue(engine_frozen((10.0, 100, 1000), (10.1, 100, 1050)))
+
+    def test_page_fault_progress_prevents_false_503(self):
+        eng = self._bare_solo(silence_s=300.0)
+        faults = [1000]
+
+        def act():
+            faults[0] += 500
+            return (12.0, 4096, faults[0])
+
+        eng._activity = act
+        cancel = threading.Event()
+        cancel._fast_poll = True
+
+        def push_later():
+            time.sleep(0.6)
+            eng.lines.put("T 42")
+            eng.lines.put("DONE 1 1 1 1 length")
+
+        threading.Thread(target=push_later, daemon=True).start()
+        with mock.patch.object(server, "ENGINE_STALL_S", 0.25):
+            toks = [x for x in eng.generate([1], 4, {}, cancel) if x is not None]
+        self.assertEqual(toks, [42])
+        eng.proc.kill.assert_not_called()
+
+    def test_truly_frozen_engine_still_caught(self):
+        eng = self._bare_solo(silence_s=300.0)
+        eng._activity = lambda: (12.0, 4096, 5000)
+        eng.lines.put("T 5")
+        cancel = threading.Event()
+        cancel._fast_poll = True
+        with mock.patch.object(server, "ENGINE_STALL_S", 0.3):
+            gen = eng.generate([1], 4, {}, cancel)
+            self.assertEqual(next(gen), 5)
+            with self.assertRaises(EngineSilent):
+                for _ in gen:
+                    pass
+        eng.proc.kill.assert_called_once()
+
+    def test_prefill_phase_gets_extended_stall_window(self):
+        # During prefill, effective stall window is 2x ENGINE_STALL_S (2 * 0.4 = 0.8 s).
+        # Output arriving at 0.55 s should NOT be killed; flat decode at 0.55 s WOULD be killed.
+        eng_pre = self._bare_solo(silence_s=300.0)
+        eng_pre._activity = lambda: (10.0, 0, 0)
+        cancel = threading.Event()
+        cancel._fast_poll = True
+
+        def push_pre():
+            time.sleep(0.55)
+            eng_pre.lines.put("T 9")
+            eng_pre.lines.put("DONE 1 1 1 1 length")
+
+        threading.Thread(target=push_pre, daemon=True).start()
+        with mock.patch.object(server, "ENGINE_STALL_S", 0.4):
+            toks = [x for x in eng_pre.generate([1], 4, {}, cancel) if x is not None]
+        self.assertEqual(toks, [9])
+        eng_pre.proc.kill.assert_not_called()
+
+        # Now test decode phase at the same 0.4 s stall_s -> killed before 0.7 s
+        eng_dec = self._bare_solo(silence_s=300.0)
+        eng_dec._activity = lambda: (10.0, 0, 0)
+        eng_dec.lines.put("T 9")
+        cancel2 = threading.Event()
+        cancel2._fast_poll = True
+        with mock.patch.object(server, "ENGINE_STALL_S", 0.4):
+            gen = eng_dec.generate([1], 4, {}, cancel2)
+            self.assertEqual(next(gen), 9)
+            t0 = time.monotonic()
+            with self.assertRaises(EngineSilent):
+                for _ in gen:
+                    pass
+            self.assertLess(time.monotonic() - t0, 0.75)
+
+    def test_silence_grace_extension_when_active(self):
+        eng = self._bare_solo(silence_s=0.35)
+        faults = [0]
+
+        def act():
+            faults[0] += 500
+            return (12.0, 4096, faults[0])
+
+        eng._activity = act
+        cancel = threading.Event()
+        cancel._fast_poll = True
+
+        # Initial allow ~ 0.35 + 1/50 = 0.37 s. With active paging, grace extends up to +0.37 s (~0.74 s).
+        # Token arriving at 0.48 s succeeds without EngineSilent!
+        def push():
+            time.sleep(0.48)
+            eng.lines.put("T 11")
+            eng.lines.put("DONE 1 1 1 1 length")
+
+        threading.Thread(target=push, daemon=True).start()
+        with mock.patch.object(server, "ENGINE_STALL_S", 0.0):
+            toks = [x for x in eng.generate([1], 4, {}, cancel) if x is not None]
+        self.assertEqual(toks, [11])
+        eng.proc.kill.assert_not_called()
+
+    def test_bgen_refusal_backoff_and_parked_not_reaped(self):
+        eng = self._bare_batched(batch=2)
+        eng.slot_busy[0] = True
+        eng.slot_claims.add(0)
+        eng._send = mock.Mock()
+        eng._send_for = mock.Mock()
+
+        # Park slot 1 with 0.12 s backoff; ORPHAN_SLOT_S is 0.02 s.
+        eng._park_slot(1, delay_s=0.12)
+        time.sleep(0.04)
+        with eng.slot_cv:
+            freed = eng._reap_orphan_slots()
+        self.assertEqual(freed, [])
+        self.assertTrue(eng.slot_busy[1])
+
+        time.sleep(0.14)
+        with eng.slot_cv:
+            self.assertFalse(eng.slot_busy[1])
+
+        # Simulate > 6 (e.g. 8) transient BGEN refusals -> succeeds because BGEN_REFUSALS_MAX == 16
+        self.assertGreaterEqual(eng.BGEN_REFUSALS_MAX, 16)
+        attempts = [0]
+
+        def fake_send(msg):
+            if msg.startswith("BGEN "):
+                attempts[0] += 1
+                if attempts[0] <= 8:
+                    eng.lines.put("ERR BGEN: no such free slot 1")
+                else:
+                    slot = int(msg.split()[1])
+                    eng.lines.put("T 21")
+                    eng.lines.put("DONE 1 1 1 1 length")
+                    eng.lines.put(f"BADM {slot} 1")
+                    eng.slot_q[slot].put(f"BDONE {slot} 1 stop 1.0")
+
+        eng._send = fake_send
+        with mock.patch.object(eng, "_park_slot", wraps=lambda s, delay_s=None: StrataEngine._park_slot(eng, s, delay_s=0.01)):
+            toks = [x for x in eng.generate_batched([1, 2], 4, {}, threading.Event()) if x is not None]
+        self.assertEqual(toks, [21])
+        self.assertEqual(attempts[0], 9)
+
+        # Exceeding BGEN_REFUSALS_MAX still raises GpuBusy (503)
+        eng2 = self._bare_batched(batch=2)
+        eng2.slot_busy[0] = True
+        eng2.slot_claims.add(0)
+        eng2._send = lambda msg: eng2.lines.put("ERR BGEN: no such free slot 1") if msg.startswith("BGEN ") else None
+        with mock.patch.object(eng2, "_park_slot", wraps=lambda s, delay_s=None: StrataEngine._park_slot(eng2, s, delay_s=0.005)):
+            with self.assertRaises(GpuBusy):
+                list(eng2.generate_batched([1, 2], 4, {}, threading.Event()))
+
+    def test_batched_slot_wait_uses_last_output_at_heartbeat(self):
+        eng = self._bare_batched(batch=2)
+        eng.slot_busy[0] = True
+        eng.slot_claims.add(0)
+        eng._activity = lambda: (10.0, 0, 0)   # flat activity, but _last_output_at advances from another slot
+        cancel = threading.Event()
+        cancel._fast_poll = True
+
+        def fake_send(msg):
+            if msg.startswith("BGEN "):
+                slot = int(msg.split()[1])
+                eng.lines.put("T 30")
+                eng.lines.put("DONE 1 1 1 1 length")
+                eng.lines.put(f"BADM {slot} 1")
+
+                def finish_slot():
+                    for _ in range(4):
+                        time.sleep(0.15)
+                        eng._last_output_at = time.monotonic()
+                    eng.slot_q[slot].put(f"BT {slot} 31")
+                    eng.slot_q[slot].put(f"BDONE {slot} 2 stop 1.0")
+
+                threading.Thread(target=finish_slot, daemon=True).start()
+
+        eng._send = fake_send
+        with mock.patch.object(server, "ENGINE_STALL_S", 0.3):
+            toks = [x for x in eng.generate_batched([1, 2], 4, {}, cancel) if x is not None]
+        self.assertEqual(toks, [30, 31])
+        eng.proc.kill.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

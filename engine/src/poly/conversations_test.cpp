@@ -574,6 +574,45 @@ void evict_to_ram_budget_cases() {
     reader.join();
     check(dyn->kept.parked() == 0 && dyn->kept.pinned_tokens() == 1500,
           "concurrent evict_to_ram_budget drains parked slots safely without touching pinned");
+
+    // Verify eviction log deduplicates shared pinned_ blobs (reports 0 MiB freed instead of counting shared pin).
+    std::FILE* log_f = std::tmpfile();
+    if (log_f) {
+        CacheOptions maker_shared_opts = options(0);
+        maker_shared_opts.every = 100;
+        maker_shared_opts.checkpoints = 32;
+        CacheOptions lo = options(256, 4);
+        lo.every = 100;
+        lo.checkpoints = 32;
+        lo.log = log_f;
+        uint64_t fake_avail = 2000 * MiB;
+        lo.available = [&]() -> std::optional<uint64_t> { return fake_avail; };
+        auto maker_shared = std::make_unique<Chat>(maker_shared_opts);
+        maker_shared->e.state = 64 * 1024;   // 64 KiB * 24 marks = 1.5 MiB shared by pinned_
+        std::vector<int32_t> pin_seq = text(77, 2500);
+        maker_shared->ask(pin_seq, 0);
+        const std::vector<uint8_t> pin_bytes = saved(*maker_shared);
+
+        Chat shared_chat(lo);
+        shared_chat.e.state = 64 * 1024;
+        check(pinned(shared_chat, pin_bytes) == Restored::ok, "shared pinned loaded");
+        std::vector<int32_t> s1 = pin_seq + text(78, 10);
+        std::vector<int32_t> s2 = pin_seq + text(79, 10);
+        shared_chat.ask(s1, 2);
+        shared_chat.ask(s2, 2);
+        check(shared_chat.kept.parked() == 1 && shared_chat.kept.parked_bytes() < 1 * MiB,
+              "parked slot sharing pinned blob excludes pinned bytes from held");
+        fake_avail = 1000 * MiB;
+        check(shared_chat.kept.evict_to_ram_budget(3072 * MiB) == 1, "shared parked slot evicted");
+        std::fflush(log_f);
+        std::rewind(log_f);
+        char buf[1024] = {};
+        const size_t nread = std::fread(buf, 1, sizeof(buf) - 1, log_f);
+        buf[nread] = '\0';
+        std::fclose(log_f);
+        check(std::strstr(buf, "(0 MiB)") != nullptr,
+              "evict_to_ram_budget log reports 0 MiB freed rather than counting shared pinned blob");
+    }
 }
 
 // Any order of prompts over conversations that share starts, under any options: the engine always ends up

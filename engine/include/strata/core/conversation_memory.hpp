@@ -199,9 +199,13 @@ EvictForRam evict_for_ram(Admit admit, Available available, Evict evict, size_t 
 
 /// Soft RAM floor for proactive host-memory shrinkage: triggers above the hard parking floor so
 /// parked conversation slots and engine buffers are released before Windows pushes into pagefile.sys.
+inline uint64_t saturating_add_u64(uint64_t a, uint64_t b) {
+    return UINT64_MAX - a < b ? UINT64_MAX : a + b;
+}
+
 inline uint64_t host_ram_soft_floor(uint64_t min_free_bytes) {
     if (min_free_bytes == 0) return 0;
-    return min_free_bytes + std::min<uint64_t>(uint64_t(512) << 20, min_free_bytes / 4);
+    return saturating_add_u64(min_free_bytes, std::min<uint64_t>(uint64_t(512) << 20, min_free_bytes / 4));
 }
 
 struct HostRamPressureDecision {
@@ -223,7 +227,8 @@ public:
           soft_floor_bytes_(host_ram_soft_floor(floor_bytes)),
           recover_bytes_(soft_floor_bytes_ == 0
                              ? 0
-                             : soft_floor_bytes_ + std::min<uint64_t>(uint64_t(256) << 20, floor_bytes / 8)),
+                             : saturating_add_u64(soft_floor_bytes_,
+                                                  std::min<uint64_t>(uint64_t(256) << 20, floor_bytes / 8))),
           poll_interval_(poll_interval) {}
 
     uint64_t floor_bytes() const { return floor_bytes_; }

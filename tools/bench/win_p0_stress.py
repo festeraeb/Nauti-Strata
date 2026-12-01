@@ -1807,6 +1807,193 @@ def run_scenario_d(
     }
 
 
+def run_scenario_d_dyn(
+    job: wt.HANDLE | None, exe: Path, preset: dict[str, Any], pf: PromptFactory, out_dir: Path
+) -> dict[str, Any]:
+    """Dynamic WDDM DXGI guard without static --vram-reserve-mib: tests post-load vram_hog (--vram-pool)
+    and pre-load vram_hog (non-pool) under concurrent --batch 2 traffic."""
+    _pre_run_guard()
+    t_wall0 = time.monotonic()
+    all_reqs: list[dict[str, Any]] = []
+    sub_highlights: list[str] = []
+    hog_stats_summary: dict[str, Any] = {}
+
+    # Sub-run 1: --vram-pool WITHOUT --vram-reserve-mib; spawn vram_hog POST-LOAD to trigger live shrink + cuMemRelease.
+    sampler_pool = WinTelemetrySampler(out_dir / "timeseries_d_dyn_pool.csv", interval_s=0.5)
+    srv_pool = ManagedServer(
+        job,
+        exe,
+        preset,
+        ["--vram-pool", "--conversation-cache-mib", "auto"],
+        parallel=2,
+        out_dir=out_dir,
+        label="d_dyn_pool",
+    )
+    hog_pool: PressureChild | None = None
+    t_load0 = t_wall0
+    t_press0 = t_wall0
+    hog_ready_pool = ""
+    try:
+        sampler_pool.start()
+        sampler_pool.set_phase("d_dyn_pool_load")
+        t_load0 = time.monotonic()
+        load_pool_s = srv_pool.start(sampler=sampler_pool)
+
+        sampler_pool.set_phase("d_dyn_pool_warmup")
+        all_reqs.append(send_chat_request(srv_pool.base_url(), pf.make_prompt("ddyn-warmup", 1024, 0), max_tokens=32, stream=True))
+
+        sampler_pool.set_phase("d_dyn_pool_hog_ramp")
+        hog_pool = PressureChild(
+            job,
+            "vram_hog",
+            ["--target-mib", "1536", "--floor-mib", "1024", "--chunk-mib", "128"],
+            track_status=True,
+        )
+        sampler_pool.set_hog_pid(hog_pool.proc.pid)
+        hog_ready_pool = hog_pool.wait_ready(timeout_s=30.0)
+
+        t_press0 = time.monotonic()
+        sampler_pool.set_phase("d_dyn_pool_press")
+        res_box: dict[int, dict[str, Any]] = {}
+
+        def _worker_pool(idx: int) -> None:
+            res_box[idx] = send_chat_request(
+                srv_pool.base_url(),
+                pf.make_prompt(f"ddyn-pool-press-{idx}", 3072, offset_tokens=idx * 2048),
+                max_tokens=192,
+                stream=True,
+            )
+
+        threads = [threading.Thread(target=_worker_pool, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        all_reqs.extend([res_box[0], res_box[1]])
+
+        sampler_pool.set_phase("d_dyn_pool_recover")
+        hog_pool.stop()
+        hog_pool = None
+        sampler_pool.set_hog_pid(None)
+        time.sleep(0.5)
+        all_reqs.append(send_chat_request(srv_pool.base_url(), pf.make_prompt("ddyn-recover", 1024, 4096), max_tokens=64, stream=True))
+    finally:
+        sampler_pool.set_phase("d_dyn_pool_teardown")
+        sampler_pool.set_hog_pid(None)
+        if hog_pool is not None:
+            hog_pool_stats = hog_pool.status_summary(since_mono=t_press0)
+            hog_pool.stop()
+        else:
+            hog_pool_stats = {}
+        srv_pool.stop()
+        sampler_pool.stop()
+
+    preload_shr_pool = sampler_pool.preload_shared_mib()
+    pool_press_tel = WinTelemetrySampler.summarize(sampler_pool.rows("d_dyn_pool_press"), preload_shr_mib=preload_shr_pool)
+    pool_all_tel = WinTelemetrySampler.summarize(sampler_pool.rows(exclude_teardown=True), preload_shr_mib=preload_shr_pool)
+    sub_highlights.extend(_extract_log_highlights(srv_pool.engine_log_path))
+    hog_stats_summary["pool_postload"] = {"ready": hog_ready_pool, "press": hog_pool_stats}
+
+    # Sub-run 2: non-pool WITHOUT --vram-reserve-mib; pre-load vram_hog + concurrent --batch 2.
+    _pre_run_guard()
+    sampler_np = WinTelemetrySampler(out_dir / "timeseries_d_dyn_nonpool.csv", interval_s=0.5)
+    srv_np = ManagedServer(
+        job,
+        exe,
+        preset,
+        ["--conversation-cache-mib", "auto"],
+        parallel=2,
+        out_dir=out_dir,
+        label="d_dyn_nonpool",
+    )
+    hog_np: PressureChild | None = None
+    hog_ready_np = ""
+    t_np_press0 = time.monotonic()
+    try:
+        sampler_np.start()
+        sampler_np.set_phase("d_dyn_nonpool_hog_ramp")
+        hog_np = PressureChild(
+            job,
+            "vram_hog",
+            ["--target-mib", "1536", "--floor-mib", "1024", "--chunk-mib", "128"],
+            track_status=True,
+        )
+        sampler_np.set_hog_pid(hog_np.proc.pid)
+        hog_ready_np = hog_np.wait_ready(timeout_s=30.0)
+
+        sampler_np.set_phase("d_dyn_nonpool_load")
+        srv_np.start(sampler=sampler_np)
+
+        t_np_press0 = time.monotonic()
+        sampler_np.set_phase("d_dyn_nonpool_press")
+        res_np: dict[int, dict[str, Any]] = {}
+
+        def _worker_np(idx: int) -> None:
+            res_np[idx] = send_chat_request(
+                srv_np.base_url(),
+                pf.make_prompt(f"ddyn-np-press-{idx}", 2048, offset_tokens=idx * 2048),
+                max_tokens=128,
+                stream=True,
+            )
+
+        threads = [threading.Thread(target=_worker_np, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        all_reqs.extend([res_np[0], res_np[1]])
+    finally:
+        sampler_np.set_phase("d_dyn_nonpool_teardown")
+        sampler_np.set_hog_pid(None)
+        if hog_np is not None:
+            hog_np_stats = hog_np.status_summary(since_mono=t_np_press0)
+            hog_np.stop()
+        else:
+            hog_np_stats = {}
+        srv_np.stop()
+        sampler_np.stop()
+
+    preload_shr_np = sampler_np.preload_shared_mib()
+    np_all_tel = WinTelemetrySampler.summarize(sampler_np.rows(exclude_teardown=True), preload_shr_mib=preload_shr_np)
+    sub_highlights.extend(_extract_log_highlights(srv_np.engine_log_path))
+    hog_stats_summary["nonpool_preload"] = {"ready": hog_ready_np, "press": hog_np_stats}
+
+    combined_tel_all = dict(pool_all_tel)
+    combined_tel_all["wddm_sys_shared_mib"] = {
+        **pool_all_tel["wddm_sys_shared_mib"],
+        "delta": round(
+            max(
+                float(pool_all_tel["wddm_sys_shared_mib"]["delta"] or 0.0),
+                float(np_all_tel["wddm_sys_shared_mib"]["delta"] or 0.0),
+            ),
+            2,
+        ),
+    }
+    combined_tel_all["wddm_proc_shared_mib"] = {
+        **pool_all_tel["wddm_proc_shared_mib"],
+        "max": round(
+            max(
+                float(pool_all_tel["wddm_proc_shared_mib"]["max"] or 0.0),
+                float(np_all_tel["wddm_proc_shared_mib"]["max"] or 0.0),
+            ),
+            2,
+        ),
+    }
+    return {
+        "scenario": "d_dyn_vram_pressure",
+        "load_s": round(load_pool_s, 2) if "load_pool_s" in locals() else None,
+        "wall_s": round(time.monotonic() - t_wall0, 2),
+        "vram_hog_ready": hog_ready_pool,
+        "vram_hog_stats": hog_stats_summary,
+        "metrics": _agg_requests(all_reqs),
+        "requests": all_reqs,
+        "telemetry": pool_press_tel,
+        "telemetry_all": combined_tel_all,
+        "telemetry_nonpool": np_all_tel,
+        "log_highlights": sub_highlights,
+    }
+
+
 def run_scenario_e(
     job: wt.HANDLE | None, exe: Path, preset: dict[str, Any], pf: PromptFactory, out_dir: Path, profile_mode: str
 ) -> dict[str, Any]:
@@ -2075,7 +2262,7 @@ def main() -> int:
     ap.add_argument(
         "--scenarios",
         default="a,b2,b4,c,d,e",
-        help="Comma-separated scenario keys from a,b2,b4,c,d,e",
+        help="Comma-separated scenario keys from a,b2,b4,c,d,d_dyn,e",
     )
 
     argv = sys.argv[1:]
@@ -2136,6 +2323,8 @@ def main() -> int:
                     res = run_scenario_c(job, exe, preset, pf, out_dir, args.profile_mode)
                 elif key == "d":
                     res = run_scenario_d(job, exe, preset, pf, out_dir)
+                elif key == "d_dyn":
+                    res = run_scenario_d_dyn(job, exe, preset, pf, out_dir)
                 elif key == "e":
                     res = run_scenario_e(job, exe, preset, pf, out_dir, args.profile_mode)
                 else:

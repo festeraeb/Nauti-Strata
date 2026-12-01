@@ -141,6 +141,23 @@ int lock_resident_ranges_cases() {
     std::printf("lock_resident_ranges: ok=%d locked=%llu (%s)\n", (int) r.ok,
                 (unsigned long long) r.locked_bytes, r.note.c_str());
     int fail = 0;
+    // Empty / nullptr ranges must fail closed (ok == false, locked_bytes == 0).
+    const strata::platform::LockResult empty_res = strata::platform::lock_resident_ranges({
+        {nullptr, 4096},
+        {p1, 0},
+    });
+    fail |= empty_res.ok || empty_res.locked_bytes != 0;
+
+    // Mixed nullptr + valid range locks only valid range and succeeds.
+    const strata::platform::LockResult mixed_res = strata::platform::lock_resident_ranges({
+        {nullptr, 4096},
+        {p2, b2},
+    });
+    if (mixed_res.ok || mixed_res.locked_bytes > 0) {
+        fail |= !(mixed_res.ok && mixed_res.locked_bytes == b2);
+        strata::platform::unlock_resident(p2, b2);
+    }
+
     if (r.ok || r.locked_bytes > 0) {
         fail |= !(r.ok && r.locked_bytes == expected);
         strata::platform::unlock_resident(ranges[0].first, ranges[0].second);
