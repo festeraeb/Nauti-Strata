@@ -29,12 +29,18 @@ void hc_head(const float* r,const float* fn,const float* scale,const float* base
 }
 void kda_conv(const float* x,float* state,const float* wq,const float* wk,const float* wv,float* out,int n,int rows,void* s,float* snap,size_t stride,int snaps){
     Args a;a.p[0]=x;a.p[1]=state;a.p[2]=wq;a.p[3]=wk;a.p[4]=wv;a.p[5]=out;a.p[6]=snap;a.stride=stride;a.n[0]=n;a.n[1]=rows;a.n[2]=snap?snaps:0;
+    if(__builtin_expect(gpu::metal::prof_level()>0,0))
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GdnOther,16ULL*uint64_t(rows)*n,6ULL*uint64_t(rows)*n});
     run("poly_kda_conv",a,s,grid(3*n));
 }
 void kda_step(float* qkv,float* g1,const float* decay,const float* beta,float* state,const float* g2,const float* norm,float* out,int dim,int heads,int rows,float lower,float eps,void* s,float* snap,size_t stride,int snaps){
     if(dim<32 || dim>256 || dim%32) throw std::invalid_argument("Metal KDA head dimension must be 32..256 in 32s");
     Args a;a.p[0]=qkv;a.p[1]=g1;a.p[2]=decay;a.p[3]=beta;a.p[4]=state;a.p[5]=g2;a.p[6]=norm;a.p[7]=out;a.p[8]=snap;
     a.stride=stride;a.n[0]=dim;a.n[1]=heads;a.n[2]=rows;a.n[3]=snap?snaps:0;a.f[0]=lower;a.f[1]=eps;
+    if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
+        const uint64_t b=4ULL*(uint64_t(heads)*dim*dim*2ULL+uint64_t(rows)*heads*dim*4ULL);
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GdnScan,b,6ULL*uint64_t(rows)*heads*dim*dim});
+    }
     run("poly_kda_step",a,s,heads,1,dim);
 }
 void idx_store(const float* key,const float* gate,float* ring,int ring_rows,int dim,int64_t pos,int rows,void* s){

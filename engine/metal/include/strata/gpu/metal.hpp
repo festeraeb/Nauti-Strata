@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 #include "strata/gpu/runtime.hpp"
@@ -79,5 +80,32 @@ struct Stats {
     uint64_t dispatches = 0, command_buffers = 0, blits = 0, host_syncs = 0;
 };
 Stats stats();
+
+/// Opt-in fine-grained profiling (gated by STRATA_METAL_PROF=1|2 and STRATA_METAL_PROF_JSON).
+enum class ProfCat : uint8_t {
+    GemmPrefill = 0,
+    GemvDecode,
+    Quantize,
+    KvCopy,
+    Attention,
+    GdnScan,
+    GdnOther,
+    ConvMix,
+    NormElem,
+    DraftDs,
+    Other,
+    Count
+};
+
+struct ProfHint {
+    ProfCat cat = ProfCat::Other;
+    uint64_t bytes = 0;
+    uint64_t flops = 0;
+};
+
+int prof_level();
+void prof_push_hint(ProfHint h);
+void prof_reset();
+void prof_report(FILE* out = nullptr);
 
 }  // namespace strata::gpu::metal

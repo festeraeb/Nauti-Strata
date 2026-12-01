@@ -42,6 +42,10 @@ void launch(const char* name, const Args& input, void* stream, gpu::metal::Grid 
 }
 void element(const BasicArgs& a, void* stream) {
     if (!a.count) return;
+    if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        const uint64_t mult = (a.kind == 2 || a.kind == 5 || a.kind == 6) ? 12ULL : 8ULL;
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, mult * a.count, a.count});
+    }
     launch("poly_elementwise", a, stream, {uint32_t((a.count + 255) / 256), 1, 1}, 256);
 }
 }
@@ -55,18 +59,28 @@ void rms_norm(const float* x, const float* w, float* y, int n, int rows, float e
     if (n <= 0 || rows <= 0) return;
     BasicArgs a{{x, w, y, nullptr}};
     a.n = n; a.stride = stride; a.eps = eps;
+    if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, 8ULL * uint64_t(n) * rows + 4ULL * n, 4ULL * uint64_t(n) * rows});
+    }
     launch("poly_norm", a, stream, {uint32_t(rows), 1, 1}, sum_threads(n));
 }
 void layer_norm(const float* x, const float* w, const float* b, float* y, int n, int rows, float eps, void* stream) {
     if (n <= 0 || rows <= 0) return;
     BasicArgs a{{x, w, y, b}};
     a.n = n; a.eps = eps; a.kind = 1;
+    if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, 8ULL * uint64_t(n) * rows + 8ULL * n, 6ULL * uint64_t(n) * rows});
+    }
     launch("poly_norm", a, stream, {uint32_t(rows), 1, 1}, sum_threads(n));
 }
 static void gemv(const void* w, const float* x, float* y, int ni, int no, int group, int rows, int kind, void* stream) {
     if (ni <= 0 || no <= 0 || rows <= 0 || group <= 0 || no % group) throw std::invalid_argument("invalid Metal GEMV shape");
     BasicArgs a{{w, x, y, nullptr}};
     a.n = ni; a.rows = no; a.stride = group; a.kind = kind;
+    if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        const uint64_t b = (kind ? 2ULL : 4ULL) * uint64_t(ni) * no + 4ULL * uint64_t(ni) * rows + 4ULL * uint64_t(no) * rows;
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemvDecode, b, 2ULL * uint64_t(rows) * ni * no});
+    }
     launch("poly_gemv", a, stream, {uint32_t(no), uint32_t(rows), 1}, ni < 128 ? 32 : sum_threads(ni));
 }
 void gemv_f32(const float* w, const float* x, float* y, int ni, int no, int group, int rows, void* stream) {

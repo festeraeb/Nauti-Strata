@@ -18,6 +18,10 @@ void store(const float* x,void* cache,void* scales,int n,int64_t pos,const long 
     if(n<=0 || rows<=0) return;
     if(kind && n%32) throw std::invalid_argument("Q8 KV rows must be a multiple of 32");
     Args a; a.p[0]=x;a.p[1]=cache;a.p[2]=scales;a.p[3]=at;a.dim=n;a.pos=pos;a.rows=rows;a.ring=ring;a.kind=kind;
+    if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
+        const uint64_t out_b=kind?(uint64_t(n/32)*34ULL*rows):(2ULL*uint64_t(n)*rows);
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::KvCopy,4ULL*uint64_t(n)*rows+out_b,0});
+    }
     run("poly_store",a,s,{uint32_t((uint64_t(n)*rows+31)/32),1,1});
 }
 }
@@ -26,6 +30,10 @@ void head_norm_rope(const float* x,int stride,const float* w,float* y,int dim,in
     if(dim<=0 || dim>1024 || rot<0 || rot>dim || rot%2 || sections<=0) throw std::invalid_argument("Metal head norm/rope shape");
     Args a; a.p[0]=x;a.p[1]=w;a.p[2]=y;a.p[3]=freq;a.p[4]=axes;a.p[5]=at;
     a.dim=dim;a.stride=stride;a.heads=heads;a.rot=rot;a.scale=theta;a.pos=pos;a.rows=rows;a.eps=eps;a.sections=sections;
+    if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
+        const uint64_t elems=uint64_t(dim)*heads*rows;
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem,8ULL*elems,4ULL*elems});
+    }
     run("poly_rope",a,s,{uint32_t(rows*heads),1,1});
 }
 void store_f16(const float* x,uint16_t* cache,int n,int64_t pos,int rows,void* s) { store(x,cache,nullptr,n,pos,nullptr,rows,0,0,s); }
@@ -77,6 +85,11 @@ void attend(const float* q,const uint16_t* k,const uint16_t* v,int64_t pos,int r
     else while(rows<32 && groups<16 && keys>=int64_t(groups)*256 && size_t(groups)*2*(dim+2)*4<=16640) groups*=2;
     const size_t shared=(size_t(groups)*(dim+2)*4+15)/16*16;
     if(splits>1) { a.stride=splits;a.p[9]=scratch; }
+    if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
+        const uint64_t kv_bytes=kq.codes?(uint64_t(keys)*kv*(dim+dim/16)*2ULL):(4ULL*uint64_t(keys)*kv*dim);
+        const uint64_t b=8ULL*uint64_t(rows)*heads*dim+kv_bytes;
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::Attention,b,4ULL*uint64_t(rows)*heads*uint64_t(keys)*dim});
+    }
     run(dim<=256?"poly_attention_256":"poly_attention",a,s,{uint32_t(heads),uint32_t(rows),uint32_t(splits)},
         uint32_t(32*groups),shared);
     if(splits>1) run("poly_attention_join",a,s,{uint32_t(heads),uint32_t(rows),1});
@@ -106,11 +119,12 @@ void attend_batch(void*,const float* q,const uint16_t* k,const uint16_t* v,int64
     a.dim=dim;a.heads=heads;a.kv=kv;a.pos=pos;a.rows=rows;a.scale=scale;a.window=window;a.ring=ring;a.whole=whole;
     // A q8 cache or a ring: poly_flash_kv copies the call's keys and values in fp16 for poly_flash to read as tensors,
     // into a buffer grown to the largest call and kept (as attend()'s scratch, its address stays)
+    const int64_t first=window>0?std::max<int64_t>(0,pos-window+1):0;
+    const int64_t keys=pos+rows-first;
     if(kq.codes || ring) {
         static void* kv16=nullptr;
         static size_t kv16_bytes=0;
-        const int64_t first=window>0?std::max<int64_t>(0,pos-window+1):0;
-        const size_t n=size_t(pos+rows-first)*size_t(kv)*size_t(dim),need=4*n;
+        const size_t n=size_t(keys)*size_t(kv)*size_t(dim),need=4*n;
         if(need>kv16_bytes) {
             if(kv16) { gpu::stream_synchronize(static_cast<gpu::Stream>(s)); gpu::free_device(kv16); }
             kv16=nullptr;kv16_bytes=0;
@@ -118,9 +132,17 @@ void attend_batch(void*,const float* q,const uint16_t* k,const uint16_t* v,int64
             kv16_bytes=need;
         }
         a.p[9]=kv16;a.p[4]=static_cast<uint16_t*>(kv16)+n;
+        if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
+            const uint64_t rb=kq.codes?(2ULL*uint64_t(n)+uint64_t(n/32)*4ULL):(4ULL*uint64_t(n));
+            gpu::metal::prof_push_hint({gpu::metal::ProfCat::KvCopy,rb+4ULL*uint64_t(n),0});
+        }
         metal_detail::dispatch("poly_flash",source,"poly_flash_kv",a,s,{uint32_t((n+255)/256),1,1},256);
     }
     const std::string name="poly_flash_"+std::to_string(dim);
+    if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
+        const uint64_t b=8ULL*uint64_t(rows)*heads*dim+4ULL*uint64_t(keys)*kv*dim;
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::Attention,b,4ULL*uint64_t(rows)*heads*uint64_t(keys)*dim});
+    }
     metal_detail::dispatch("poly_flash",source,name.c_str(),a,s,{uint32_t(heads),uint32_t((rows+15)/16),1},
                            uint32_t(32*(dim/64)));
 }
