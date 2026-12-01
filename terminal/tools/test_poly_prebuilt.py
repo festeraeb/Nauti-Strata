@@ -512,6 +512,51 @@ class PolyPrebuiltHip(unittest.TestCase):
             self.assertEqual((self.eng / setup.POLY_EXE).read_text(), "linux hip rdna3")
             self.assertEqual(setup.engine_lib_dirs(self.eng), [str(self.eng / "rocm" / "lib")])
 
+    def test_force_build_and_update_rebuild_compile_over_release_hip(self):
+        hip_release_zip(self.rel, family="rdna3")
+        gpu = {"arch": "gfx1102"}
+        self.assertTrue(setup.get_poly_prebuilt_hip(gpu))
+        # --setup --build (force_build=True) must not reuse a release-hip install
+        with mock.patch.object(setup, "find_vcvars", side_effect=RuntimeError("started local hip build")):
+            with self.assertRaisesRegex(RuntimeError, "started local hip build"):
+                setup.build_engine_poly_hip(gpu, None, portable=True, force_build=True)
+        # --update --build (rebuild=True) must compile even when src and archs already match
+        build = mock.Mock(return_value=self.eng)
+        with mock.patch.object(setup, "amd_gpus", lambda: [{"index": 0, "arch": "gfx1102"}]), \
+                mock.patch.object(setup, "amd_problem", lambda g: None), \
+                mock.patch.object(setup, "build_engine_poly_hip", build), \
+                mock.patch.object(setup, "get_llama_cpp", lambda: None):
+            setup.update_poly_engine({"exe": str(self.eng / setup.POLY_EXE), "gpu": 0, "args": []}, rebuild=True)
+        build.assert_called_once()
+        self.assertTrue(build.call_args.kwargs.get("force_build"))
+
+    def test_update_poly_engine_hip_gpu_swap_fetches_new_family_or_falls_back_to_build(self):
+        # Start with rdna3 release-hip installed at current src
+        hip_release_zip(self.rel, family="rdna3")
+        self.assertTrue(setup.get_poly_prebuilt_hip({"arch": "gfx1102"}))
+        cfg = {"exe": str(self.eng / setup.POLY_EXE), "gpu": 0, "args": [], "lib_dirs": []}
+
+        # Case 1: user swaps GPU to rdna4 (gfx1201) and rdna4 prebuilt exists -> fetches rdna4 without compiling
+        hip_release_zip(self.rel, family="rdna4")
+        build = mock.Mock(return_value=self.eng)
+        with mock.patch.object(setup, "amd_gpus", lambda: [{"index": 0, "arch": "gfx1201"}]), \
+                mock.patch.object(setup, "amd_problem", lambda g: None), \
+                mock.patch.object(setup, "build_engine_poly_hip", build):
+            setup.update_poly_engine(cfg)
+        build.assert_not_called()
+        self.assertEqual((self.eng / setup.POLY_EXE).read_text(), "new hip rdna4")
+        self.assertEqual(cfg["lib_dirs"], [str(self.eng / "rocm" / "bin")])
+
+        # Case 2: user swaps GPU to rdna2 (gfx1031) with NO rdna2 prebuilt -> not fits -> falls back to local build
+        with mock.patch.object(setup, "amd_gpus", lambda: [{"index": 0, "arch": "gfx1031"}]), \
+                mock.patch.object(setup, "amd_problem", lambda g: None), \
+                mock.patch.object(setup, "build_engine_poly_hip", build), \
+                mock.patch.object(setup, "get_llama_cpp", lambda: None):
+            setup.update_poly_engine(cfg)
+        build.assert_called_once()
+        self.assertEqual(build.call_args[0][0]["archs"], ["gfx1031"])
+        self.assertTrue(build.call_args.kwargs.get("force_build"))
+
 
 if __name__ == "__main__":
     unittest.main()

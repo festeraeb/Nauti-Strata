@@ -2,8 +2,8 @@
 """Automated Windows P0 stability & stress suite for PolyStrata.
 
 Covers:
-  - Win32 LockFileEx coordination on E:\\Projects\\PolyStrata\\work\\.win_gpu.lock
-    (both for stress runs and via --lock-cmd for builds/ctest).
+  - Win32 LockFileEx coordination on STRATA_WIN_GPU_LOCK (default <repo>/.win_gpu.lock;
+    both for stress runs and via --lock-cmd for builds/ctest).
   - Zero-dependency Windows telemetry (PDH Hard Page Faults/s, WDDM Adapter &
     Process Dedicated/Shared GPU Memory via LUID, NVML, GlobalMemoryStatusEx,
     per-process psutil metrics).
@@ -42,14 +42,19 @@ from typing import Any
 import psutil
 
 
-DEFAULT_LOCK_PATH = Path(r"E:\Projects\PolyStrata\work\.win_gpu.lock")
-CUDA_BIN_DIRS = [
-    r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0\bin",
-    r"E:\Projects\PolyStrata\work\bench\poly8-laptop\p8\terminal\.venv\Lib\site-packages\nvidia\cu13\bin\x86_64",
-]
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DATA_PACKS_DIR = Path(r"E:\Projects\PolyStrata\work\bench\poly8-laptop\p8-data\packs")
-MODELS_DIR = Path(r"E:\Projects\PolyStrata\models")
+DEFAULT_LOCK_PATH = Path(os.environ.get("STRATA_WIN_GPU_LOCK", str(REPO_ROOT / ".win_gpu.lock")))
+_CUDA_VENV_BIN = REPO_ROOT / "terminal" / ".venv" / "Lib" / "site-packages" / "nvidia" / "cu13" / "bin" / "x86_64"
+CUDA_BIN_DIRS = [
+    d for d in (
+        os.environ.get("STRATA_CUDA_BIN_DIR", ""),
+        str(_CUDA_VENV_BIN),
+        r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0\bin",
+    )
+    if d
+]
+DATA_PACKS_DIR = Path(os.environ.get("STRATA_PACKS_DIR", str(REPO_ROOT / "packs")))
+MODELS_DIR = Path(os.environ.get("STRATA_MODELS_DIR", str(REPO_ROOT / "models")))
 
 HARD_RAM_FLOOR_MIB = 2560
 HARD_VRAM_FLOOR_MIB = 1024
@@ -324,10 +329,7 @@ class WinGpuLock:
 
 # --------------------------------------------------------------------------- CUDA Runtime & NVML
 def load_cudart():
-    candidates = [
-        Path(CUDA_BIN_DIRS[1]) / "cudart64_13.dll",
-        Path(CUDA_BIN_DIRS[0]) / "cudart64_13.dll",
-    ]
+    candidates = [Path(d) / "cudart64_13.dll" for d in CUDA_BIN_DIRS]
     for p in candidates:
         if p.exists():
             lib = ctypes.CDLL(str(p))

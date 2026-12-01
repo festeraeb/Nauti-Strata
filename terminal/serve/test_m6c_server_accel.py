@@ -54,8 +54,9 @@ from serve.server import (  # noqa: E402
 from serve.server_parts.core import Detokenizer, StopMatcher, ToolMarkupHold  # noqa: E402
 from strata_tokenizer import PromptEncoder  # noqa: E402
 
-INKLING_PACK = REPO_ROOT.parent / "bench" / "poly8-laptop" / "p8-data" / "packs" / "inkling-ud-q3_k_xl" / "tokenizer"
-QWEN_PACK = REPO_ROOT.parent / "bench" / "poly8-laptop" / "p8-data" / "packs" / "qwen36-ud-q3_k_m" / "tokenizer"
+_PACKS_DIR = Path(os.environ["STRATA_PACKS_DIR"]) if os.environ.get("STRATA_PACKS_DIR") else (REPO_ROOT / "packs")
+INKLING_PACK = _PACKS_DIR / "inkling-ud-q3_k_xl" / "tokenizer"
+QWEN_PACK = _PACKS_DIR / "qwen36-ud-q3_k_m" / "tokenizer"
 
 
 class TestHttpKeepAliveAndChunkedSSE(unittest.TestCase):

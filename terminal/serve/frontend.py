@@ -2959,6 +2959,12 @@ class OutputParser:
                 found.append(tname)
         return found[0] if len(found) == 1 else None
 
+    def _has_line(self) -> bool:
+        parts = getattr(self, "_line_parts", None)
+        if parts is not None:
+            return bool(parts or self._line_blocks)
+        return bool(self.line)
+
     def feed(self, delta: str) -> list[Event]:
         if not self._held and not self.buf and delta and "<" not in delta:
             st = self.state
@@ -2973,7 +2979,7 @@ class OutputParser:
                     delta = stripped
                 if not delta.endswith("\n") and (
                     not (self.recover and self.schemas)
-                    or ("\n" not in delta and (bool(self._line_parts or self._line_blocks) or bool(delta.strip(" \t"))))
+                    or ("\n" not in delta and (self._has_line() or bool(delta.strip(" \t"))))
                 ):
                     return [Event("content", self._track(delta))]
         if self._held:

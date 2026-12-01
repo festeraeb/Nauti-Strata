@@ -9335,7 +9335,7 @@ def update_install(have: list, a) -> int:
     for cfg_path in have:
         cfg = upgrade_config(cfg_path, json.loads(cfg_path.read_text(encoding="utf-8-sig")))
         if poly_config(cfg):
-            update_poly_engine(cfg, cfg_path=cfg_path)
+            update_poly_engine(cfg, cfg_path=cfg_path, rebuild=bool(a.build))
             poly_tail_skip(cfg, cfg_path)
             poly_kv_whole(cfg, cfg_path)
         if not own_path_config(cfg):
@@ -10576,7 +10576,7 @@ def get_poly_prebuilt_hip(gpu) -> bool:
     return True
 
 
-def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False) -> Path:
+def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False, force_build=False) -> Path:
     """Compile strata-poly for this GPU and, for images, the encoder beside it ("gpu": with CUDA, "cpu": without);
     the results go to engine-poly/.  Each is compiled again when its source changed (a `git pull`); the engine also
     when the card is one it has no code for, and the encoder when it is wanted on the GPU and was built without.
@@ -10597,12 +10597,12 @@ def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False
     have = (eng / POLY_EXE).exists()
     portable_same = release or bool(meta.get("portable")) == bool(portable)
     engine_ok = have and same and meta.get("src") == src and (cards <= built if release else set(archs) == built) and \
-        portable_same
+        portable_same and not (force_build and release)
     # an encoder built with CUDA also runs on the CPU, so the one there is kept unless the GPU is asked of a CPU one
     was = meta.get("vision") or "none"
     vision_ok = vision == "none" or ((eng / VEXE).exists() and meta.get("vision_src") == vsrc and
                                      (was == "gpu" and same or was == "cpu" and vision == "cpu") and
-                                     portable_same)
+                                     portable_same and not (force_build and release))
     if engine_ok and vision_ok:
         ok(f"strata-poly already {'downloaded' if release else 'built'} for this PC")
         return eng
@@ -10648,13 +10648,13 @@ def build_engine_poly(gpu, yes, llama, vision="none", toolkit=13, portable=False
     return eng
 
 
-def build_engine_poly_hip(gpu, llama, portable=False) -> Path:
+def build_engine_poly_hip(gpu, llama, portable=False, force_build=False) -> Path:
     """Compile strata-poly for this AMD GPU into engine-poly/ (again only when its source changed: a `git pull`).
     Windows: AMD's TheRock Windows wheels in .rocm-win (build_engine_poly_hip_win; portable: see that function).
     Linux: ROCm from rocm_root: a system ROCm 7 or AMD's TheRock wheels in .venv, as for the main engine's HIP
-    build.  There is no ready-made AMD engine and no HIP image encoder: images stay off."""
+    build.  There is no HIP image encoder: images stay off."""
     if WIN:
-        return build_engine_poly_hip_win(gpu, llama, portable)
+        return build_engine_poly_hip_win(gpu, llama, portable, **({"force_build": True} if force_build else {}))
     eng = ROOT / ENGINE_POLY_DIR
     eng.mkdir(exist_ok=True)
     stamp = eng / "BUILD.json"
@@ -10664,7 +10664,8 @@ def build_engine_poly_hip(gpu, llama, portable=False) -> Path:
     release = meta.get("source") == "release-hip"
     portable_same = release or bool(meta.get("portable")) == bool(portable)
     engine_ok = meta.get("backend") == "hip" and (eng / POLY_EXE).exists() and meta.get("src") == src and \
-        {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("archs", [])} and portable_same
+        {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("archs", [])} and portable_same and \
+        not (force_build and release)
     if engine_ok:
         ok(f"strata-poly already {'downloaded' if release else 'built'} for this PC")
         return eng
@@ -10698,7 +10699,7 @@ def build_engine_poly_hip(gpu, llama, portable=False) -> Path:
     return eng
 
 
-def build_engine_poly_hip_win(gpu, llama, portable=False) -> Path:
+def build_engine_poly_hip_win(gpu, llama, portable=False, force_build=False) -> Path:
     """Compile strata-poly for this AMD GPU on Windows into engine-poly/ (again only when its source changed: a
     `git pull`).  ROCm comes from AMD's TheRock Windows wheels in .rocm-win (rocm_win_root), MSVC's headers, linker
     and runtime from the Visual Studio C++ build tools, and ROCm's clang compiles the host code too (CMake refuses to
@@ -10715,7 +10716,8 @@ def build_engine_poly_hip_win(gpu, llama, portable=False) -> Path:
     release = meta.get("source") == "release-hip"
     portable_same = release or bool(meta.get("portable")) == bool(portable)
     engine_ok = meta.get("backend") == "hip" and (eng / POLY_EXE).exists() and meta.get("src") == src and \
-        {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("archs", [])} and portable_same
+        {str(x).lower() for x in archs} <= {str(x).lower() for x in meta.get("archs", [])} and portable_same and \
+        not (force_build and release)
     if engine_ok:
         ok(f"strata-poly already {'downloaded' if release else 'built'} for this PC")
         return eng
@@ -10759,7 +10761,7 @@ def build_engine_poly_hip_win(gpu, llama, portable=False) -> Path:
     return eng
 
 
-def update_poly_engine(cfg: dict, yes=False, cfg_path: Path | None = None) -> None:
+def update_poly_engine(cfg: dict, yes=False, cfg_path: Path | None = None, rebuild=False) -> None:
     """Before a model of strata-poly starts: the engine setup installed is replaced when its source changed (a `git
     pull`) or the card is another generation, a ready-made one by the release's for the new source, one compiled here
     by a compile.  A ready-made one stays while no release has the new source: a compile would first install the
@@ -10776,17 +10778,34 @@ def update_poly_engine(cfg: dict, yes=False, cfg_path: Path | None = None) -> No
     try:
         meta = json.loads(stamp.read_text()) if stamp.exists() else {}
         if meta.get("backend") == "hip":
-            hip_archs = [str(x).lower() for x in (meta.get("archs") or []) if x]
-            hip_gpu = {"arch": hip_archs[0] if hip_archs else "", "archs": hip_archs}
-            changed = renamed
-            if not (meta.get("src") == source_hash(ENGINE_SOURCES) and (eng / POLY_EXE).exists()):
-                if meta.get("source") == "release-hip":
-                    if not get_poly_prebuilt_hip(hip_gpu):
-                        warn("the latest release has no ready-made HIP strata-poly of this source: the one installed starts "
-                             f"({'START-HERE.bat' if WIN else './setup.sh'} --setup --build compiles this source)")
-                        return
+            live = [x for x in amd_gpus() if amd_problem(x) is None]
+            hip_archs: list[str] = []
+            if live:
+                picks = cfg["gpu"] if isinstance(cfg.get("gpu"), list) else (
+                    [cfg["gpu"]] if isinstance(cfg.get("gpu"), int) else None)
+                if picks is not None:
+                    by_idx = {g["index"]: g for g in live}
+                    picked = [by_idx[i] for i in picks if i in by_idx]
                 else:
-                    build_engine_poly_hip(hip_gpu, get_llama_cpp(), bool(meta.get("portable")))
+                    picked = [live[0]]
+                hip_archs = sorted({str(g["arch"]).lower() for g in picked if g.get("arch")})
+            if not hip_archs:
+                hip_archs = [str(x).lower() for x in (meta.get("archs") or []) if x]
+            hip_gpu = {"arch": hip_archs[0] if hip_archs else "", "archs": hip_archs}
+            built_archs = {str(x).lower() for x in (meta.get("archs") or []) if x}
+            fits = bool(hip_archs) and set(hip_archs) <= built_archs
+            changed = renamed
+            if rebuild or not (meta.get("src") == source_hash(ENGINE_SOURCES) and (eng / POLY_EXE).exists() and fits):
+                if not rebuild and meta.get("source") == "release-hip":
+                    if not get_poly_prebuilt_hip(hip_gpu):
+                        if fits:
+                            warn("the latest release has no ready-made HIP strata-poly of this source: the one installed starts "
+                                 f"({'START-HERE.bat' if WIN else './setup.sh'} --setup --build compiles this source)")
+                            return
+                        build_engine_poly_hip(hip_gpu, get_llama_cpp(), bool(meta.get("portable")), force_build=True)
+                else:
+                    build_engine_poly_hip(hip_gpu, get_llama_cpp(), bool(meta.get("portable")),
+                                          **({"force_build": True} if rebuild else {}))
                 cfg["lib_dirs"], changed = engine_lib_dirs(eng), True
             if changed:
                 cfg["exe"] = str(eng / POLY_EXE)
@@ -10803,15 +10822,15 @@ def update_poly_engine(cfg: dict, yes=False, cfg_path: Path | None = None) -> No
         vision = ("gpu" if meta.get("vision") == "gpu" or vis.get("gpu") else "cpu") if isinstance(vis, dict) else "none"
         changed = renamed
         fits = set(gpu["archs"]) <= {int(x) for x in meta.get("archs", [])}
-        if not (meta.get("src") == source_hash(ENGINE_SOURCES) and (eng / POLY_EXE).exists() and fits
-                and (vision == "none" or meta.get("vision_src") == source_hash(VISION_SOURCES))):
+        if rebuild or not (meta.get("src") == source_hash(ENGINE_SOURCES) and (eng / POLY_EXE).exists() and fits
+                           and (vision == "none" or meta.get("vision_src") == source_hash(VISION_SOURCES))):
             # one compiled here (--build, a CPU without AVX2) stays so
-            if meta.get("source") == "release" and not get_poly_prebuilt(gpu) and fits:
+            if not rebuild and meta.get("source") == "release" and not get_poly_prebuilt(gpu) and fits:
                 warn("the latest release has no ready-made strata-poly of this source: the one installed starts "
                      f"({'START-HERE.bat' if WIN else './setup.sh'} --setup --build compiles this source)")
                 return
             build_engine_poly(gpu, yes, get_llama_cpp(), vision, int(meta.get("toolkit", 13)),
-                              bool(meta.get("portable")))
+                              bool(meta.get("portable")), **({"force_build": True} if rebuild else {}))
             # a ready-made engine loads CUDA from pip, one compiled here from the toolkit it was compiled with
             cfg["lib_dirs"], changed = engine_lib_dirs(eng), True
         if changed:
@@ -11109,8 +11128,9 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
     prev_meta = json.loads(prev.read_text(encoding="utf-8")) if prev.exists() else {}
     portable = bool(WIN and (getattr(a, "max_compatibility", False) or
                              (not a.build and prev_meta.get("portable"))))
-    eng = build_engine_poly_hip(gpu, llama, portable) if hip else \
-        build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable)
+    fb = {"force_build": True} if a.build and prev_meta.get("source") in ("release", "release-hip") else {}
+    eng = build_engine_poly_hip(gpu, llama, portable, **fb) if hip else \
+        build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb)
     lib_dirs = engine_lib_dirs(eng)
     ok(f"engine: {eng / POLY_EXE}")
 

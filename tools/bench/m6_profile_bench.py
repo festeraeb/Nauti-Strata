@@ -84,9 +84,10 @@ def _resolve_tokenizer_and_template(tokenizer_dir: str | None) -> tuple[object, 
             raise FileNotFoundError(f"Explicit --tokenizer-dir not found: {tokenizer_dir}")
         return tok, ChatTemplate(cand / "chat_template.jinja"), str(cand)
 
+    packs_root = Path(os.environ["STRATA_PACKS_DIR"]) if os.environ.get("STRATA_PACKS_DIR") else (REPO_ROOT / "packs")
     candidates = [
-        REPO_ROOT / "work" / "bench" / "poly8-laptop" / "p8-data" / "packs" / "qwen36-ud-q3_k_m" / "tokenizer",
-        REPO_ROOT.parent / "bench" / "poly8-laptop" / "p8-data" / "packs" / "qwen36-ud-q3_k_m" / "tokenizer",
+        packs_root / "qwen36-ud-q3_k_m" / "tokenizer",
+        REPO_ROOT / "terminal" / "packs" / "qwen36-ud-q3_k_m" / "tokenizer",
     ]
     for cand in candidates:
         if (cand / "vocab.json").exists() and (cand / "chat_template.jinja").exists():

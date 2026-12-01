@@ -58,11 +58,11 @@ def resolve_crt_dir(vcvars: Path | None) -> Path:
         return cdir
     if vcvars is not None:
         r = subprocess.run(
-            ["cmd", "/c", f'call "{vcvars}"{setup.vcvars_toolset(vcvars)} >nul && echo %VCToolsRedistDir%'],
+            ["cmd", "/V:ON", "/c", f'call "{vcvars}"{setup.vcvars_toolset(vcvars)} >nul && echo !VCToolsRedistDir!'],
             capture_output=True, text=True, check=False,
         )
         base = r.stdout.strip().splitlines()[-1].strip() if r.stdout.strip() else ""
-        if base and base != "%VCToolsRedistDir%":
+        if base and base not in ("%VCToolsRedistDir%", "!VCToolsRedistDir!"):
             hits = sorted(Path(base, "x64").glob("Microsoft.VC*.CRT"))
             if hits:
                 return hits[-1]

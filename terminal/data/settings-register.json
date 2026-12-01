@@ -1713,7 +1713,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5118,
+     "line": 5135,
      "value": "\"1\""
     }
    ],
@@ -2541,7 +2541,7 @@
    "reads": [
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2347,
+     "line": 2621,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -3258,7 +3258,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3788,
+     "line": 4131,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -4134,7 +4134,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3862,
+     "line": 4205,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -4726,7 +4726,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5116,
+     "line": 5133,
      "value": "\"1\""
     }
    ],
@@ -5200,7 +5200,7 @@
    "reads": [
     {
      "file": "engine/src/poly/guesses.hpp",
-     "line": 186,
+     "line": 188,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -5214,7 +5214,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:327"
+    "docs/models/inkling.md:338"
    ],
    "status": "rollback",
    "owner": "",
@@ -5380,7 +5380,7 @@
    "launch_reads": [
     {
      "file": "terminal/setup.py",
-     "line": 9805
+     "line": 9825
     }
    ],
    "doc_mentions": [
@@ -5462,7 +5462,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 262,
+     "line": 263,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -5489,8 +5489,14 @@
    ],
    "reads": [
     {
+     "file": "engine/src/poly/logits_dump.cpp",
+     "line": 321,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
      "file": "engine/src/poly/main.cpp",
-     "line": 2369,
+     "line": 2643,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -5518,7 +5524,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 253,
+     "line": 254,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -5560,7 +5566,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/COMMUNITY_BENCHMARKS.md:236",
+    "docs/COMMUNITY_BENCHMARKS.md:239",
     "docs/OLDER_GPUS.md:25",
     "docs/OLDER_GPUS.md:155",
     "docs/OLDER_GPUS.md:269",
@@ -7760,7 +7766,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 673,
+     "line": 671,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -7802,7 +7808,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:325"
+    "docs/models/inkling.md:336"
    ],
    "status": "rollback",
    "owner": "",
@@ -7832,7 +7838,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:326"
+    "docs/models/inkling.md:337"
    ],
    "status": "opt-in",
    "owner": "",
@@ -7848,7 +7854,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 1093,
+     "line": 1085,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -7876,13 +7882,13 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 1713,
+     "line": 1707,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 1713,
+     "line": 1707,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -8805,7 +8811,7 @@
    "reads": [
     {
      "file": "engine/src/poly/cpu_experts.cpp",
-     "line": 551,
+     "line": 554,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -9167,7 +9173,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5119,
+     "line": 5136,
      "value": "\"1\""
     }
    ],
@@ -10093,7 +10099,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3671,
+     "line": 4003,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -10101,7 +10107,12 @@
    "parse": "flag",
    "default_state": "off",
    "code_default": null,
-   "engine_sets": [],
+   "engine_sets": [
+    {
+     "file": "engine/src/poly/logits_dump.cpp",
+     "line": 293
+    }
+   ],
    "engine_defaults": [],
    "launch_files": [],
    "launch_sets": [],
@@ -10908,7 +10919,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5115,
+     "line": 5132,
      "value": "\"1\""
     }
    ],
@@ -11054,7 +11065,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5115,
+     "line": 5132,
      "value": "\"1\""
     }
    ],
@@ -11198,7 +11209,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5115,
+     "line": 5132,
      "value": "\"1\""
     }
    ],
@@ -11337,7 +11348,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5115,
+     "line": 5132,
      "value": "\"2\""
     }
    ],
@@ -11509,7 +11520,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5119,
+     "line": 5136,
      "value": "\"1\""
     }
    ],
@@ -12533,7 +12544,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3677,
+     "line": 4009,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -12541,15 +12552,20 @@
    "parse": "int",
    "default_state": null,
    "code_default": null,
-   "engine_sets": [],
+   "engine_sets": [
+    {
+     "file": "engine/src/poly/logits_dump.cpp",
+     "line": 319
+    }
+   ],
    "engine_defaults": [],
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
     "docs/AMD_HIP.md:532",
-    "docs/models/inkling.md:526",
-    "docs/models/inkling.md:533"
+    "docs/models/inkling.md:537",
+    "docs/models/inkling.md:544"
    ],
    "first_commit": "6062a58865",
    "first_date": "2026-11-23",
@@ -14255,7 +14271,7 @@
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 941,
+     "line": 948,
      "backend": "metal",
      "fn": "getenv"
     },
@@ -15273,7 +15289,7 @@
     },
     {
      "file": "engine/include/strata/hip_compat/cuda_runtime.h",
-     "line": 178,
+     "line": 193,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -16916,7 +16932,7 @@
     },
     {
      "file": "engine/metal/src/poly/inkling.cpp",
-     "line": 224,
+     "line": 340,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -17060,6 +17076,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_INK_GQA",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/metal/src/poly/inkling.cpp",
+     "line": 1070,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "",
+   "note": "Metal Inkling 2: override GQA head-group tile width (1..4).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_INK_KERNEL_TABLES",
    "backends": [
     "cuda"
@@ -17081,7 +17125,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:105"
+    "docs/models/inkling.md:116"
    ],
    "first_commit": "f0ab63a90e",
    "first_date": "2026-11-23",
@@ -17102,7 +17146,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 239,
+     "line": 240,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -17116,7 +17160,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:507"
+    "docs/models/inkling.md:518"
    ],
    "first_commit": "",
    "first_date": "2026-11-26",
@@ -17126,6 +17170,34 @@
    "status": "opt-in",
    "owner": "poly",
    "note": "Inkling 2: optional LoopCD-Hidden extrapolation weight (0 to 1, default 0 = off) overriding --loopcd-hidden. Extrapolates pass-1 to final-pass hidden state at the loop core exit across CUDA, HIP, and Metal.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_LOOP_BF16",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/inkling2.cpp",
+     "line": 238,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "",
+   "note": "Inkling 2: override loop controller BF16 precision (1=on, 0=off).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -17151,7 +17223,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:92"
+    "docs/models/inkling.md:103"
    ],
    "first_commit": "50fa397db7",
    "first_date": "2026-11-23",
@@ -17172,7 +17244,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 2322,
+     "line": 2316,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -17205,7 +17277,7 @@
    "reads": [
     {
      "file": "engine/metal/src/poly/inkling.cpp",
-     "line": 717,
+     "line": 1054,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -18002,13 +18074,13 @@
     },
     {
      "file": "engine/src/poly/iq3_lanes_test.cu",
-     "line": 290,
+     "line": 329,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/iq3_lanes_test.cu",
-     "line": 296,
+     "line": 335,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -18581,7 +18653,7 @@
    "reads": [
     {
      "file": "engine/include/strata/hip_compat/cuda_runtime.h",
-     "line": 121,
+     "line": 136,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -19842,7 +19914,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 340,
+     "line": 338,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -19864,7 +19936,7 @@
    "doc_mentions": [
     "docs/Q8_KV.md:18",
     "docs/Q8_KV.md:21",
-    "docs/models/inkling.md:256"
+    "docs/models/inkling.md:267"
    ],
    "first_commit": "e1526676fa",
    "first_date": "2026-11-23",
@@ -20672,7 +20744,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5119,
+     "line": 5136,
      "value": "\"1\""
     }
    ],
@@ -20917,7 +20989,7 @@
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3674,
+     "line": 3682,
      "backend": "metal",
      "fn": "getenv"
     },
@@ -21410,7 +21482,7 @@
    "reads": [
     {
      "file": "engine/metal/src/gpu/runtime.cpp",
-     "line": 527,
+     "line": 1149,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21476,7 +21548,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1780,
+     "line": 1787,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21545,13 +21617,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2273,
+     "line": 2280,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2273,
+     "line": 2280,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21652,7 +21724,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 155,
+     "line": 162,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21697,19 +21769,19 @@
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2590,
+     "line": 2597,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3617,
+     "line": 3625,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3622,
+     "line": 3630,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21742,7 +21814,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1792,
+     "line": 1799,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21808,7 +21880,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 169,
+     "line": 176,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21843,13 +21915,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 508,
+     "line": 515,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 508,
+     "line": 515,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21884,7 +21956,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 105,
+     "line": 112,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21950,7 +22022,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 96,
+     "line": 103,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -21983,7 +22055,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1054,
+     "line": 1061,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22016,13 +22088,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1042,
+     "line": 1049,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1042,
+     "line": 1049,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22057,13 +22129,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1118,
+     "line": 1125,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1118,
+     "line": 1125,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22089,6 +22161,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_METAL_ICB",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/metal/src/gpu/runtime.cpp",
+     "line": 1536,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "rollback",
+   "owner": "",
+   "note": "Metal runtime: set 0 to disable Indirect Command Buffers.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_METAL_IGNORE_REPACK",
    "backends": [
     "metal"
@@ -22096,13 +22196,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 734,
+     "line": 741,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 734,
+     "line": 741,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22170,7 +22270,7 @@
    "reads": [
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 77,
+     "line": 80,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22203,7 +22303,7 @@
    "reads": [
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 80,
+     "line": 83,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22236,7 +22336,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1779,
+     "line": 1786,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22271,13 +22371,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1747,
+     "line": 1754,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1747,
+     "line": 1754,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22312,13 +22412,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1564,
+     "line": 1571,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1564,
+     "line": 1571,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22353,13 +22453,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2482,
+     "line": 2489,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2482,
+     "line": 2489,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22394,13 +22494,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 505,
+     "line": 512,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 505,
+     "line": 512,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22433,7 +22533,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1781,
+     "line": 1788,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22468,7 +22568,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1839,
+     "line": 1846,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22501,7 +22601,7 @@
    "reads": [
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 213,
+     "line": 231,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22534,7 +22634,7 @@
    "reads": [
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 271,
+     "line": 289,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22567,13 +22667,13 @@
    "reads": [
     {
      "file": "engine/metal/src/poly/quantized.cpp",
-     "line": 54,
+     "line": 104,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/poly/quantized.cpp",
-     "line": 54,
+     "line": 104,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22599,6 +22699,40 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_METAL_MM_INDEXED",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/metal/src/poly/quantized.cpp",
+     "line": 448,
+     "backend": "metal",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/metal/src/poly/quantized.cpp",
+     "line": 448,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "",
+   "note": "Metal strata-poly: set 1 to enable indexed row reads in prompt MMQ.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_METAL_MSL_DUMP",
    "backends": [
     "metal"
@@ -22606,7 +22740,7 @@
    "reads": [
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 194,
+     "line": 212,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22639,7 +22773,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2616,
+     "line": 2623,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22682,7 +22816,7 @@
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3734,
+     "line": 3742,
      "backend": "metal",
      "fn": "getenv"
     },
@@ -22721,13 +22855,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 638,
+     "line": 645,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 638,
+     "line": 645,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22760,7 +22894,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2536,
+     "line": 2543,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22795,7 +22929,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2097,
+     "line": 2104,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22862,6 +22996,34 @@
    "retired_in": "0.2.13"
   },
   {
+   "name": "STRATA_METAL_POLY_GDN_TB",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/metal/src/poly/recurrent.cpp",
+     "line": 21,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "",
+   "note": "Metal strata-poly: override GDN scan_128 threadgroup width (4, 8, or 16).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_METAL_PREFETCH",
    "backends": [
     "metal"
@@ -22875,7 +23037,7 @@
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 995,
+     "line": 1002,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -22967,6 +23129,40 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_METAL_PROF",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/metal/src/mtl_rt.mm",
+     "line": 143,
+     "backend": "metal",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/metal/src/gpu/runtime.cpp",
+     "line": 294,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "",
+   "note": "Metal runtime: enable profiling output (1=summary, 2=detailed).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_METAL_PROFILE",
    "backends": [
     "metal"
@@ -22974,25 +23170,25 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/prompt_chain.inc",
-     "line": 608,
+     "line": 609,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2066,
+     "line": 2073,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2086,
+     "line": 2093,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3633,
+     "line": 3641,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23020,6 +23216,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_METAL_PROF_JSON",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/metal/src/gpu/runtime.cpp",
+     "line": 397,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "",
+   "note": "Metal runtime: write STRATA_METAL_PROF profiling report to this JSON path.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_METAL_PROMPT",
    "backends": [
     "metal"
@@ -23027,13 +23251,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3767,
+     "line": 3775,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3767,
+     "line": 3775,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23068,13 +23292,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/prompt_chain.inc",
-     "line": 586,
+     "line": 587,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3056,
+     "line": 3063,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23110,7 +23334,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3078,
+     "line": 3085,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23145,19 +23369,19 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1809,
+     "line": 1816,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3043,
+     "line": 3050,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3771,
+     "line": 3779,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23190,13 +23414,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3047,
+     "line": 3054,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3772,
+     "line": 3780,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23229,7 +23453,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/prompt_chain.inc",
-     "line": 545,
+     "line": 546,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23262,13 +23486,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3768,
+     "line": 3776,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3768,
+     "line": 3776,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23301,7 +23525,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3081,
+     "line": 3088,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23408,7 +23632,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3594,
+     "line": 3602,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23441,7 +23665,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 344,
+     "line": 351,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23474,13 +23698,13 @@
    "reads": [
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 463,
+     "line": 492,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 463,
+     "line": 492,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23513,13 +23737,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1567,
+     "line": 1574,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1567,
+     "line": 1574,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23552,13 +23776,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1569,
+     "line": 1576,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1569,
+     "line": 1576,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23591,13 +23815,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2016,
+     "line": 2023,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2016,
+     "line": 2023,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23630,13 +23854,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1979,
+     "line": 1986,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 1979,
+     "line": 1986,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23685,7 +23909,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 12805,
+     "line": 12984,
      "value": "\"1\" if stream else \"0\""
     }
    ],
@@ -23778,19 +24002,19 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/prompt_chain.inc",
-     "line": 608,
+     "line": 609,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 2127,
+     "line": 2134,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 3482,
+     "line": 3490,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23894,13 +24118,13 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 773,
+     "line": 780,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/engine/window.cpp",
-     "line": 773,
+     "line": 780,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -23933,13 +24157,13 @@
    "reads": [
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 324,
+     "line": 342,
      "backend": "metal",
      "fn": "getenv"
     },
     {
      "file": "engine/metal/src/mtl_rt.mm",
-     "line": 324,
+     "line": 342,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -24187,7 +24411,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5399,
+     "line": 5416,
      "value": "\"1\""
     }
    ],
@@ -24506,7 +24730,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5118,
+     "line": 5135,
      "value": "\"1\""
     }
    ],
@@ -27901,7 +28125,7 @@
    "launch_reads": [
     {
      "file": "terminal/setup.py",
-     "line": 9804
+     "line": 9824
     }
    ],
    "doc_mentions": [
@@ -31264,8 +31488,8 @@
    "doc_mentions": [
     "docs/COMMUNITY_BENCHMARKS.md:84",
     "docs/COMMUNITY_BENCHMARKS.md:87",
-    "docs/models/inkling.md:49",
-    "docs/models/inkling.md:69"
+    "docs/models/inkling.md:60",
+    "docs/models/inkling.md:80"
    ],
    "first_commit": "1eb8d35853",
    "first_date": "2026-11-18",
@@ -31786,7 +32010,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5116,
+     "line": 5133,
      "value": "\"1\""
     }
    ],
@@ -32701,9 +32925,9 @@
    "doc_mentions": [
     "docs/NVIDIA_V100.md:72",
     "docs/NVIDIA_V100.md:132",
-    "docs/models/inkling.md:338",
-    "docs/models/inkling.md:347",
-    "docs/models/inkling.md:353"
+    "docs/models/inkling.md:349",
+    "docs/models/inkling.md:358",
+    "docs/models/inkling.md:364"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -34320,7 +34544,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5120,
+     "line": 5137,
      "value": "\"1\""
     }
    ],
@@ -34635,7 +34859,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 7388,
+     "line": 8065,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -34668,7 +34892,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4354,
+     "line": 4809,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -34682,8 +34906,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:221",
-    "docs/models/inkling.md:305"
+    "docs/models/inkling.md:232",
+    "docs/models/inkling.md:316"
    ],
    "first_commit": "202c1ad843",
    "first_date": "2026-11-22",
@@ -34704,7 +34928,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 2245,
+     "line": 2506,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -34758,7 +34982,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 7328,
+     "line": 8004,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -34793,7 +35017,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 651,
+     "line": 663,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -34807,7 +35031,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:484"
+    "docs/models/inkling.md:495"
    ],
    "first_commit": "d321417dc6",
    "first_date": "2026-11-24",
@@ -34828,7 +35052,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 301,
+     "line": 302,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -34842,7 +35066,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:87"
+    "docs/models/inkling.md:98"
    ],
    "first_commit": "752e0c2c5d",
    "first_date": "2026-11-23",
@@ -34896,7 +35120,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 7059,
+     "line": 7735,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -34932,7 +35156,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 7111,
+     "line": 7787,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -34946,8 +35170,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:372",
-    "docs/models/inkling.md:377"
+    "docs/models/inkling.md:383",
+    "docs/models/inkling.md:388"
    ],
    "first_commit": "",
    "first_date": "2026-11-29",
@@ -35040,13 +35264,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8162,
+     "line": 8861,
      "backend": "cuda-hip",
      "fn": "env_every"
     },
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8292,
+     "line": 8991,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -35079,7 +35303,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8162,
+     "line": 8861,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -35112,7 +35336,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3645,
+     "line": 3977,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35148,7 +35372,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4429,
+     "line": 4885,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35181,7 +35405,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3638,
+     "line": 3970,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35195,7 +35419,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:389"
+    "docs/models/inkling.md:400"
    ],
    "status": "opt-in",
    "owner": "poly",
@@ -35211,7 +35435,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8347,
+     "line": 9046,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35244,7 +35468,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9015,
+     "line": 9736,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35277,7 +35501,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8350,
+     "line": 9049,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35310,7 +35534,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3604,
+     "line": 3936,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36637,7 +36861,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 283,
+     "line": 284,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36651,7 +36875,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:98"
+    "docs/models/inkling.md:109"
    ],
    "first_commit": "40a5a37556",
    "first_date": "2026-11-23",
@@ -37120,7 +37344,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 290,
+     "line": 291,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -37134,7 +37358,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:42"
+    "docs/models/inkling.md:53"
    ],
    "first_commit": "930a9a83b4",
    "first_date": "2026-11-23",
@@ -37226,7 +37450,7 @@
     "docs/NVFP4.md:198",
     "docs/NVFP4.md:270",
     "docs/NVFP4.md:370",
-    "docs/models/inkling.md:53"
+    "docs/models/inkling.md:64"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -39106,7 +39330,7 @@
     },
     {
      "file": "engine/metal/src/engine/prompt_chain.inc",
-     "line": 543,
+     "line": 544,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -39139,7 +39363,7 @@
    "reads": [
     {
      "file": "engine/metal/src/engine/prompt_chain.inc",
-     "line": 417,
+     "line": 418,
      "backend": "metal",
      "fn": "getenv"
     }
@@ -40365,7 +40589,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5118,
+     "line": 5135,
      "value": "\"1\""
     }
    ],
@@ -40642,7 +40866,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5118,
+     "line": 5135,
      "value": "\"1\""
     }
    ],
@@ -40852,7 +41076,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5120,
+     "line": 5137,
      "value": "\"1\""
     }
    ],
@@ -41953,7 +42177,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 4651,
+     "line": 4668,
      "value": "base.get(\"ramKeep\""
     }
    ],
@@ -42125,7 +42349,7 @@
    "reads": [
     {
      "file": "engine/src/platform/memory.cpp",
-     "line": 222,
+     "line": 576,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -42411,7 +42635,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 9779,
+     "line": 9799,
      "value": "6"
     }
    ],
@@ -42490,7 +42714,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 8333,
+     "line": 8353,
      "value": "frozenset({\"0\""
     }
    ],
@@ -43133,8 +43357,14 @@
      "fn": "getenv"
     },
     {
+     "file": "engine/src/poly/logits_dump.cpp",
+     "line": 320,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
      "file": "engine/src/poly/main.cpp",
-     "line": 2368,
+     "line": 2642,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -43167,12 +43397,12 @@
     },
     {
      "file": "terminal/setup.py",
-     "line": 5400,
+     "line": 5417,
      "value": "\"0\""
     },
     {
      "file": "terminal/setup.py",
-     "line": 10661,
+     "line": 10837,
      "value": "0"
     }
    ],
@@ -43201,8 +43431,8 @@
     "docs/bench-results/2026-10-27-community-rx5700xt-windows-qwen36-q3/TAIL-SKIP.md:7",
     "docs/bench-results/2026-10-27-community-rx5700xt-windows-qwen36-q3/TAIL-SKIP.md:75",
     "docs/bench-results/2026-11-03-community-rtx-5090-qwen38-flash-next-ud-q5-k-xl/README.md:25",
-    "docs/models/inkling.md:131",
-    "docs/models/inkling.md:149"
+    "docs/models/inkling.md:142",
+    "docs/models/inkling.md:160"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -44582,7 +44812,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5120,
+     "line": 5137,
      "value": "\"1\""
     }
    ],
@@ -44757,8 +44987,8 @@
      "fn": "getenv"
     }
    ],
-   "parse": "string",
-   "default_state": null,
+   "parse": "flag",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -44766,7 +44996,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/models/inkling.md:328"
+    "docs/models/inkling.md:339"
    ],
    "status": "rollback",
    "owner": "",
@@ -44789,36 +45019,32 @@
     },
     {
      "file": "engine/src/poly/logits_dump.cpp",
-     "line": 124,
+     "line": 204,
      "backend": "cuda",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2182,
+     "line": 2456,
      "backend": "cuda",
      "fn": "getenv"
     }
    ],
-   "parse": "string",
+   "parse": "flag",
    "default_state": "on",
    "code_default": null,
    "engine_sets": [
     {
      "file": "engine/src/poly/logits_dump.cpp",
-     "line": 126
-    },
-    {
-     "file": "engine/src/poly/logits_dump.cpp",
-     "line": 128
+     "line": 204
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2184
+     "line": 2458
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2186
+     "line": 2460
     }
    ],
    "engine_defaults": [],
@@ -45430,7 +45656,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/COMMUNITY_BENCHMARKS.md:211",
+    "docs/COMMUNITY_BENCHMARKS.md:214",
     "docs/DETAILS.md:1613",
     "docs/NVIDIA_V100.md:49",
     "docs/NVIDIA_V100.md:50",
@@ -48132,7 +48358,7 @@
    "reads": [
     {
      "file": "engine/src/poly/inkling2.cpp",
-     "line": 3405,
+     "line": 3419,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -51057,7 +51283,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5119,
+     "line": 5136,
      "value": "\"1\""
     }
    ],
@@ -52705,7 +52931,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1092,
+     "line": 1112,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -52741,7 +52967,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1313,
+     "line": 1612,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -52774,7 +53000,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1216,
+     "line": 1515,
      "backend": "cuda-hip",
      "fn": "getenv"
     }

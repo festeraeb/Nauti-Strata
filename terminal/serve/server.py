@@ -2589,7 +2589,8 @@ class StrataEngine:
                         self.slot_held[slot] = []
                         phase = "none"
                         self._ctl_erred = False
-                        backoff_s = min(4.0, 0.5 * (2 ** min(refused - 1, 3)))
+                        scale = float(self.SLOT_PARK_S) / 2.0
+                        backoff_s = min(4.0 * scale, 0.5 * scale * (2 ** min(refused - 1, 3)))
                         self._park_slot(slot, delay_s=backoff_s)
                         slot = None
                         with self.slot_cv:

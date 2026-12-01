@@ -9,7 +9,7 @@ pin: 3cf03257f219afbe7334045ff7c6a06ac68c627d
 
 Upstream: https://github.com/ggml-org/llama.cpp at that commit (the same pin as `third_party/strata-ggml` and `third_party/ggml/VERSION.txt`).
 Licence: MIT. `LICENSE` is gguf-py's (Copyright (c) 2023 Georgi Gerganov); `converter/LICENSE` is llama.cpp's (Copyright (c) 2023-2026 The ggml authors).
-Every file is byte-identical to upstream (LF line ends): there are no Strata edits.
+All files are byte-identical to upstream (LF line ends) except `converter/conversion/qwen.py`, which adds DFlash2 drafter conversion support (keeps selector codebooks BF16 and writes `dflash.selector_softcap_after_correction`).
 
 ## Layout (this folder <- llama.cpp)
 
@@ -106,7 +106,7 @@ upstream ad39d0eb893e05aaa025d520d92834c6645c186398553ffb396ea5fec079a0fd ad39d0
 upstream 87753de80906ea6e63e8066f33cf1ddf5a127eb78b166cb558e75dbaf8808520 87753de80906ea6e63e8066f33cf1ddf5a127eb78b166cb558e75dbaf8808520 converter/conversion/plamo.py
 upstream f11eeb8836b675dd26d2f8bb429860821f59fd202a1a36dee1d07179f9b0423e f11eeb8836b675dd26d2f8bb429860821f59fd202a1a36dee1d07179f9b0423e converter/conversion/plm.py
 upstream 638461f1fde1a147e0fa48194e2a643bd20f801c82718a61795ba84cea8074c7 638461f1fde1a147e0fa48194e2a643bd20f801c82718a61795ba84cea8074c7 converter/conversion/pockettts.py
-upstream b783f53598e1a65cb0ef7fbe0d0f52da472e2784f63acf13a5aea00f623cfaa6 b783f53598e1a65cb0ef7fbe0d0f52da472e2784f63acf13a5aea00f623cfaa6 converter/conversion/qwen.py
+edited 92330bbe61e92f90471a5757aabed87302234b63b12dfeacae52a9ad258595cd b783f53598e1a65cb0ef7fbe0d0f52da472e2784f63acf13a5aea00f623cfaa6 converter/conversion/qwen.py
 upstream 8919e102f0b8407a39e94e3e93a5033597066d54a48e327d5c5716f066edb3f1 8919e102f0b8407a39e94e3e93a5033597066d54a48e327d5c5716f066edb3f1 converter/conversion/qwen3tts.py
 upstream 52bffac93e923d57cba2792eb109aa65d09c2a8bb34bf9bc72c922910b1241ad 52bffac93e923d57cba2792eb109aa65d09c2a8bb34bf9bc72c922910b1241ad converter/conversion/qwen3vl.py
 upstream 12a0a5aea7877fbb8fe35af041a9c34f8b57b05278871b22c24c650b9760dfc3 12a0a5aea7877fbb8fe35af041a9c34f8b57b05278871b22c24c650b9760dfc3 converter/conversion/qwen4exp.py
