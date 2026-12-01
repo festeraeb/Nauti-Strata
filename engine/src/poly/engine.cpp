@@ -4596,8 +4596,11 @@ void Engine::alloc() {
         step_h_ = (float*) dmalloc(size_t(opt_.batch + 1) * n_embd_ * sizeof(float), "scratch");
         h_guesses_ = (Likeliest*) hmalloc(size_t(opt_.batch + 1) * sizeof(Likeliest), "pinned memory");
     }
-    // window()'s, step()'s (two rows a sequence with guesses)
-    const size_t logit_rows = (size_t) std::max(opt_.window, (opt_.batch_mtp ? 2 : 1) * (opt_.batch + 1));
+    // window()'s, step()'s (two rows a sequence with guesses), and sliced all-logits evaluation
+    const int min_logit_rows = opt_.all_logits ? std::min(rows_, 32) : 0;
+    const size_t logit_rows =
+        (size_t) std::max({opt_.window, (opt_.batch_mtp ? 2 : 1) * (opt_.batch + 1), min_logit_rows});
+    wlogits_rows_ = (int) logit_rows;
     wlogits_ = (float*) dmalloc(logit_rows * n_vocab_ * sizeof(float), "scratch");
     h_wlogits_ = (float*) hmalloc(logit_rows * n_vocab_ * sizeof(float), "pinned memory");
     d_picks_ = (Likeliest*) dmalloc(logit_rows * sizeof(Likeliest), "scratch");   // step_picks(), eval_picks()
@@ -4721,10 +4724,16 @@ void Engine::alloc() {
             }
             take(L.d_type, n_embd_, n_ff_exp_, (int64_t) rr, true, n_embd_);
         }
-        const bool wide_steps = std::max(opt_.window, most_step) >= kStageRows;
+        const bool wide_steps =
+            std::max(opt_.window, most_step) >= kStageRows || (opt_.all_logits && min_logit_rows >= kStageRows);
         for (const Dev& d : mats_)
-            if (d.n_in <= q_max && (d.p != output_.p || wide_steps))
-                take(d.type, d.n_out, d.n_in, rows_, false, d.n_out);
+            if (d.n_in <= q_max && (d.p != output_.p || wide_steps)) {
+                const int output_work_rows =
+                    d.p == output_.p && opt_.all_logits && std::max(opt_.window, most_step) < kStageRows
+                        ? min_logit_rows
+                        : rows_;
+                take(d.type, d.n_out, d.n_in, output_work_rows, false, d.n_out);
+            }
 #endif
         const size_t floats_bytes = (need.floats * sizeof(float) + 255) / 256 * 256,
                      work = floats_bytes + (need.halves * 2 + 255) / 256 * 256;
@@ -10185,6 +10194,44 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
         if (want_logits) ck(cudaStreamSynchronize(cs(st_)), "eval");
     }
     // behind the logits: the caller has them while the card does this
+    if (draft_) draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
+    pos_ += n;
+    stats_.tokens += n;
+}
+
+void Engine::eval_all_logits(const int32_t* tokens, int n,
+                             const std::function<void(int off, int count, const float* block)>& on_slice) {
+    if (n <= 0) return;
+    if (!opt_.all_logits) throw std::logic_error("eval_all_logits requires Options::all_logits");
+    if (n > rows_) throw std::logic_error("eval_all_logits takes 1 to max_rows() tokens");
+    OnCard here(device_, split_);
+    struct WantsLogits {
+        bool& flag;
+        bool prev;
+        ~WantsLogits() { flag = prev; }
+    } wants_logits{eval_wants_logits_, eval_wants_logits_};
+    eval_wants_logits_ = (n == 1);
+    run(tokens, n);
+    if (next_) {
+        hand_on(pos_, n, pass_rows(n));
+        next_->eval_all_logits(tokens, n, on_slice);
+        pos_ += n;
+        stats_.tokens += n;
+        return;
+    }
+    float* const h = draft_ ? hn_ + n_embd_ : xn_;
+    output_rows(0, n, h);
+    const int slice_cap = std::max(1, std::min(wlogits_rows_, 32));
+    for (int off = 0; off < n; off += slice_cap) {
+        const int m = std::min(slice_cap, n - off);
+        lin(output_, h + (size_t) off * (size_t) n_embd_, wlogits_, m);
+        finish_logits(wlogits_, m);
+        ck(cudaMemcpyAsync(h_wlogits_, wlogits_, (size_t) m * (size_t) n_vocab_ * sizeof(float),
+                           cudaMemcpyDeviceToHost, cs(st_)),
+           "logits");
+        ck(cudaStreamSynchronize(cs(st_)), "eval_all_logits");
+        if (on_slice) on_slice(off, m, h_wlogits_);
+    }
     if (draft_) draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
     pos_ += n;
     stats_.tokens += n;

@@ -29,6 +29,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(poly_cover_rollback_order_test src/poly/cover_rollback_order_test.cpp)
   target_include_directories(poly_cover_rollback_order_test PRIVATE include)
   add_test(NAME poly_cover_rollback_order_test COMMAND poly_cover_rollback_order_test)
+  add_executable(sparse_logits_test src/poly/sparse_logits_test.cpp)
+  target_include_directories(sparse_logits_test PRIVATE src/poly)
+  add_test(NAME sparse_logits_test COMMAND sparse_logits_test)
 
 endif()
 
