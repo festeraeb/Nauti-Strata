@@ -91,7 +91,8 @@ class E2EConfig:
 def pytest_addoption(parser: pytest.Parser) -> None:
     grp = parser.getgroup("e2e_overnight")
     grp.addoption("--e2e-mode", default=os.environ.get("STRATA_E2E_MODE", "offline"),
-                  choices=("offline", "live", "all"), help="Execution mode (offline|live|all)")
+                  choices=("offline", "live"),
+                  help="Execution mode (offline|live; use run_e2e.py --mode all for sequential execution)")
     grp.addoption("--e2e-target", default=os.environ.get("STRATA_E2E_TARGET", "auto"),
                   choices=("auto", "win", "linux", "mac"), help="Target platform")
     grp.addoption("--e2e-feature", default=os.environ.get("STRATA_E2E_FEATURE", ""),

@@ -52,10 +52,15 @@ pytestmark = pytest.mark.tier(2)
 @pytest.mark.target_platform("win")
 def test_t2_f01_ram_experts_mib_zero_accepted_without_pinning(e2e_server_factory):
     with e2e_server_factory(["--lock-experts", "--ram-experts-mib", "0"]) as srv:
-        if not srv.is_live:
+        if not srv.is_live or "ram_pinned_mib" in srv.engine.info:
             assert int(srv.engine.info["ram_pinned_mib"]) == 0
         with srv.client() as cli:
-            assert cli.get("/health").status == 200
+            assert cli.get("/v1/status").json()["loaded"] is True
+            assert cli.post("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "zero pin"}],
+                "max_tokens": 12,
+                "reasoning_effort": "none",
+            }).status == 200
 
 
 @pytest.mark.feature("F1")
@@ -676,11 +681,17 @@ def test_t2_f11_vram_ahead_with_zero_free_vram_floor_guard():
 @pytest.mark.feature("F11")
 def test_t2_f11_card_far_single_stream_batch0_still_works(e2e_server_factory):
     with e2e_server_factory(["--batch", "0", "--card-far", "--vram-ahead"]) as srv:
-        if not srv.is_live:
+        assert int(srv.engine.info.get("batch_slots", 0)) == 0
+        if not srv.is_live or "card_far" in srv.engine.info:
             assert int(srv.engine.info["card_far"]) == 1
+        if not srv.is_live or "vram_ahead" in srv.engine.info:
             assert int(srv.engine.info["vram_ahead"]) == 1
         with srv.client() as cli:
-            assert cli.get("/health").status == 200
+            assert cli.post("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "batch0 card_far"}],
+                "max_tokens": 12,
+                "reasoning_effort": "none",
+            }).status == 200
 
 
 @pytest.mark.offline_only
@@ -755,8 +766,23 @@ def test_t2_f12_bco_coalesce_acknowledges_slot(e2e_server_factory):
     with e2e_server_factory(["--batch", "2"]) as srv:
         srv.engine.proc.stdin.write("BCO 0 1,2,3,4\n")
         srv.engine.proc.stdin.flush()
-        line = srv.engine.lines.get(timeout=10)
-        assert line.strip() == "BCOK 0 4"
+        srv.engine.proc.stdin.write("BGEN 1 1 65,66,67\n")
+        srv.engine.proc.stdin.flush()
+        seen_bcok = False
+        seen_slot1_done = False
+        deadline = time.monotonic() + 15.0
+        while not (seen_bcok and seen_slot1_done):
+            rem = deadline - time.monotonic()
+            assert rem > 0, f"timed out waiting for deferred BCOK (bcok={seen_bcok}, slot1={seen_slot1_done})"
+            line = srv.engine.lines.get(timeout=rem)
+            assert line is not None, "engine stdout closed before BCOK"
+            s = line.strip()
+            assert not s.startswith("ERR "), s
+            if s == "BCOK 0 4":
+                seen_bcok = True
+            if s.startswith(("BADM 1 ", "BDONE 1 ")):
+                seen_slot1_done = True
+        assert seen_bcok and seen_slot1_done
 
 
 @pytest.mark.feature("F12")
@@ -917,10 +943,15 @@ def test_t2_f14_loopspec_kld_gate_rejects_high_divergence():
 @pytest.mark.target_platform("mac")
 def test_t2_f15_single_sync_zero_override_disables_flag(e2e_server_factory):
     with e2e_server_factory([], env_overrides={"STRATA_SINGLE_SYNC": "0"}) as srv:
-        if not srv.is_live:
+        if not srv.is_live or "single_sync" in srv.engine.info:
             assert int(srv.engine.info["single_sync"]) == 0
         with srv.client() as cli:
-            assert cli.get("/health").status == 200
+            assert cli.get("/v1/status").json()["loaded"] is True
+            assert cli.post("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "single sync zero"}],
+                "max_tokens": 12,
+                "reasoning_effort": "none",
+            }).status == 200
 
 
 @pytest.mark.feature("F15")
@@ -1089,15 +1120,19 @@ def test_t2_f17_vit_test_fail_gpu_falls_back_to_cpu_reader(tmp_workspace):
 
 @pytest.mark.feature("F17")
 def test_t2_f17_vit_test_fail_load_and_warmup_exit_cleanly(e2e_config, run_vision_cli):
-    cases = (("gpu", 3), ("load", 1), ("warmup", 1))
-    if e2e_config.is_live and e2e_config.target == "win":
-        # Non-CUDA/CPU builds may return 3 on --gpu; test gpu + load cleanly
-        cases = (("gpu", 3), ("load", 1))
-    for mode, expected_rc in cases:
-        cmd = run_vision_cli(["--mmproj", "m.gguf", "--model", "b.gguf", "--gpu"])
+    cases = (
+        ("gpu", (3,), True),
+        ("load", (1,), False),
+        ("warmup", (1, 3) if e2e_config.is_live else (1,), True),
+    )
+    for mode, expected_rcs, use_gpu in cases:
+        vis_args = ["--mmproj", "m.gguf", "--model", "b.gguf"]
+        if use_gpu:
+            vis_args.append("--gpu")
+        cmd = run_vision_cli(vis_args)
         env = {**os.environ, "STRATA_VIT_TEST_FAIL": mode}
         res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30, check=False)
-        assert res.returncode == expected_rc
+        assert res.returncode in expected_rcs
         assert "ERR " in res.stdout
 
 

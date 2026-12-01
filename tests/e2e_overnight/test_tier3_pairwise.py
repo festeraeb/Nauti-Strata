@@ -35,8 +35,11 @@ pytestmark = pytest.mark.tier(3)
 @pytest.mark.feature("F1", "F2")
 def test_t3_01_f1_f2_lock_experts_with_dynamic_ram_pressure(e2e_server_factory):
     with e2e_server_factory(["--lock-experts", "--ram-experts-mib", "768", "--conversation-cache-mib", "512", "--reuse"]) as srv:
+        assert int(srv.engine.info["expert_slots"]) >= 0
         if not srv.is_live:
             assert int(srv.engine.info["ram_pinned_mib"]) == 768
+        elif "ram_pinned_mib" in srv.engine.info:
+            assert int(srv.engine.info["ram_pinned_mib"]) > 0
         with BoundedRamPressure(target_mib=8):
             with srv.client() as cli:
                 r = cli.post("/v1/chat/completions", {
@@ -56,8 +59,15 @@ def test_t3_02_f1_f9_lock_experts_with_cold_lut_and_defer_rank(e2e_server_factor
         if not srv.is_live:
             assert int(srv.engine.info["cold_lut"]) == 1
             assert int(srv.engine.info["ram_pinned_mib"]) == 512
+        elif "cold_lut" in srv.engine.info:
+            assert int(srv.engine.info["cold_lut"]) == 1
         with srv.client() as cli:
-            assert cli.get("/health").status == 200
+            r = cli.post("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "f1 f9 cold lut"}],
+                "max_tokens": 12,
+                "reasoning_effort": "none",
+            })
+            assert r.status == 200
 
 
 @pytest.mark.feature("F2", "F3")
@@ -82,8 +92,9 @@ def test_t3_04_f3_f10_wddm_vram_guard_with_batch2_dflash2(e2e_server_factory, tm
     draft.write_bytes(b"SAFETENSORS")
     with e2e_server_factory(["--batch", "2", "--vram-pool", "--vram-reserve-mib", "1024", "--draft-model", str(draft)]) as srv:
         assert int(srv.engine.info["batch_slots"]) == 2
-        if not srv.is_live:
+        if not srv.is_live or "vram_pool" in srv.engine.info:
             assert int(srv.engine.info["vram_pool"]) == 1
+        if not srv.is_live or "wddm_shared_mib" in srv.engine.info:
             assert int(srv.engine.info["wddm_shared_mib"]) == 0
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
@@ -92,14 +103,17 @@ def test_t3_04_f3_f10_wddm_vram_guard_with_batch2_dflash2(e2e_server_factory, tm
                 "reasoning_effort": "none",
             })
             assert r.status == 200
+            timings = r.json()["timings"]
+            assert timings.get("draft_n", 0) > 0
             if not srv.is_live:
-                assert r.json()["timings"]["draft_n_accepted"] > 0
+                assert timings["draft_n_accepted"] > 0
 
 
 @pytest.mark.feature("F4", "F12")
 def test_t3_05_f4_f12_pe_cores_below_normal_and_chunked_prefill_zero_503(e2e_server_factory):
     with e2e_server_factory(["--batch", "2", "--threads", "0", "--chunk-size", "16", "--pp-every", "1"]) as srv:
-        if not srv.is_live:
+        assert int(srv.engine.info["batch_slots"]) == 2
+        if not srv.is_live or "worker_priority" in srv.engine.info:
             assert srv.engine.info["worker_priority"] == "below_normal"
         statuses = []
         def go(txt):
@@ -171,10 +185,16 @@ def test_t3_07_f6_f9_8k_32k_kld_gate_on_tail_skip_cold_lut_defer_rank(e2e_config
 @pytest.mark.feature("F6", "F14")
 def test_t3_08_f6_f14_8k_32k_kld_gate_on_inkling2_loopspec(e2e_config, e2e_server_factory, tmp_workspace):
     with e2e_server_factory(["--loopspec", "--loopcd-hidden", "0.25"]) as srv:
-        if not srv.is_live:
+        if not srv.is_live or "loopspec" in srv.engine.info:
             assert int(srv.engine.info["loopspec"]) == 1
         with srv.client() as cli:
-            assert cli.get("/health").status == 200
+            r = cli.post("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "loopspec kld probe"}],
+                "max_tokens": 12,
+                "reasoning_effort": "none",
+            })
+            assert r.status == 200
+            assert r.json()["timings"].get("draft_n", 0) > 0
     if e2e_config.is_live:
         ld_bin = e2e_config.require_live_logits_dump()
         model = e2e_config.require_live_model()
@@ -196,7 +216,7 @@ def test_t3_08_f6_f14_8k_32k_kld_gate_on_inkling2_loopspec(e2e_config, e2e_serve
 @pytest.mark.feature("F7", "F8")
 def test_t3_09_f7_f8_rsi_autotune_and_kv_q8_0_server_decode(e2e_server_factory):
     with e2e_server_factory(["--kv", "q8_0", "--attn-requant", "q5_k"]) as srv:
-        if not srv.is_live:
+        if not srv.is_live or "kv_fmt" in srv.engine.info:
             assert srv.engine.info["kv_fmt"] == "q8_0"
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
@@ -211,7 +231,7 @@ def test_t3_09_f7_f8_rsi_autotune_and_kv_q8_0_server_decode(e2e_server_factory):
 def test_t3_10_f8_f10_kv_q8_0_with_batch4_and_batch_mtp(e2e_server_factory):
     with e2e_server_factory(["--batch", "4", "--kv", "q8_0", "--batch-mtp"]) as srv:
         assert int(srv.engine.info["batch_slots"]) == 4
-        if not srv.is_live:
+        if not srv.is_live or "kv_fmt" in srv.engine.info:
             assert srv.engine.info["kv_fmt"] == "q8_0"
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
@@ -220,8 +240,10 @@ def test_t3_10_f8_f10_kv_q8_0_with_batch4_and_batch_mtp(e2e_server_factory):
                 "reasoning_effort": "none",
             })
             assert r.status == 200
+            timings = r.json()["timings"]
+            assert timings.get("draft_n", 0) > 0
             if not srv.is_live:
-                assert r.json()["timings"]["draft_n_accepted"] > 0
+                assert timings["draft_n_accepted"] > 0
 
 
 @pytest.mark.feature("F10", "F11")
@@ -229,8 +251,10 @@ def test_t3_11_f10_f11_batch2_dflash2_with_card_far_and_vram_ahead(e2e_server_fa
     draft = tmp_workspace / "dflash2.safetensors"
     draft.write_bytes(b"SAFETENSORS")
     with e2e_server_factory(["--batch", "2", "--draft-model", str(draft), "--card-far", "--vram-ahead"]) as srv:
-        if not srv.is_live:
+        assert int(srv.engine.info["batch_slots"]) == 2
+        if not srv.is_live or "card_far" in srv.engine.info:
             assert int(srv.engine.info["card_far"]) == 1
+        if not srv.is_live or "vram_ahead" in srv.engine.info:
             assert int(srv.engine.info["vram_ahead"]) == 1
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
@@ -239,8 +263,10 @@ def test_t3_11_f10_f11_batch2_dflash2_with_card_far_and_vram_ahead(e2e_server_fa
                 "reasoning_effort": "none",
             })
             assert r.status == 200
+            timings = r.json()["timings"]
+            assert timings.get("draft_n", 0) > 0
             if not srv.is_live:
-                assert r.json()["timings"]["draft_n_accepted"] > 0
+                assert timings["draft_n_accepted"] > 0
 
 
 @pytest.mark.feature("F10", "F12")
@@ -255,19 +281,22 @@ def test_t3_12_f10_f12_batch4_mtp_with_interleaved_chunked_prefill(e2e_server_fa
                         "max_tokens": 16,
                         "reasoning_effort": "none",
                     })
-                    results.append((r.status, r.json().get("timings", {}).get("draft_n_accepted", 0)))
+                    t = r.json().get("timings", {})
+                    results.append((r.status, t.get("draft_n", 0), t.get("draft_n_accepted", 0)))
             t1 = threading.Thread(target=worker, args=("long " * 40,))
             t2 = threading.Thread(target=worker, args=("short",))
             t1.start(); t2.start(); t1.join(30); t2.join(30)
             assert len(results) == 2
-            assert all(st == 200 for st, _ in results)
+            assert all(st == 200 and offered > 0 for st, offered, _ in results)
             if not srv.is_live:
-                assert all(acc > 0 for _, acc in results)
+                assert all(acc > 0 for _, _, acc in results)
 
 
 @pytest.mark.feature("F10", "F13")
 def test_t3_13_f10_f13_batch2_mtp_with_strata_pin_and_kv_resident(e2e_server_factory):
     with e2e_server_factory(["--batch", "2", "--batch-mtp", "--pins", "--reuse", "--kv-resident", "512"]) as srv:
+        assert int(srv.engine.info["batch_slots"]) == 2
+        assert int(srv.engine.info.get("kv_resident", 0)) > 0
         if not srv.is_live:
             assert int(srv.engine.info["kv_resident"]) == 512
         with srv.client() as cli:
@@ -290,17 +319,22 @@ def test_t3_13_f10_f13_batch2_mtp_with_strata_pin_and_kv_resident(e2e_server_fac
                 "reasoning_effort": "none",
             })
             assert r2.status == 200
+            timings = r2.json()["timings"]
+            assert timings["cache_n"] > 0
+            assert timings.get("draft_n", 0) > 0
             if not srv.is_live:
-                assert r2.json()["timings"]["cache_n"] > 0
-                assert r2.json()["timings"]["draft_n_accepted"] > 0
+                assert timings["draft_n_accepted"] > 0
 
 
 @pytest.mark.feature("F11", "F13")
 def test_t3_14_f11_f13_partial_offload_batch2_with_kv_resident_and_pins(e2e_server_factory):
     with e2e_server_factory(["--batch", "2", "--card-far", "--vram-ahead", "--kv-resident", "1024", "--pins", "--reuse"]) as srv:
+        assert int(srv.engine.info["batch_slots"]) == 2
+        assert int(srv.engine.info.get("kv_resident", 0)) > 0
         if not srv.is_live:
-            assert int(srv.engine.info["card_far"]) == 1
             assert int(srv.engine.info["kv_resident"]) == 1024
+        if not srv.is_live or "card_far" in srv.engine.info:
+            assert int(srv.engine.info["card_far"]) == 1
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
                 "messages": [
@@ -317,7 +351,7 @@ def test_t3_14_f11_f13_partial_offload_batch2_with_kv_resident_and_pins(e2e_serv
 @pytest.mark.feature("F12", "F18")
 def test_t3_15_f12_f18_chunked_prefill_with_sse_and_http_client(e2e_server_factory):
     with e2e_server_factory(["--batch", "2", "--chunk-size", "16", "--binary-ipc"]) as srv:
-        if not srv.is_live:
+        if not srv.is_live or "binary_ipc" in srv.engine.info:
             assert int(srv.engine.info["binary_ipc"]) == 1
         with srv.client(http_version="1.1") as cli:
             sse = cli.post_sse("/v1/chat/completions", {
@@ -363,19 +397,26 @@ def test_t3_16_f13_f18_strata_pin_with_incremental_prompt_encoder_and_detok(e2e_
 def test_t3_17_f15_f16_metal_single_sync_q8_0_kv_and_batch32(e2e_server_factory):
     with e2e_server_factory(["--single-sync", "--kv", "q8_0", "--batch", "4"]) as srv:
         assert int(srv.engine.info["batch_slots"]) == 4
-        if not srv.is_live:
+        if not srv.is_live or "single_sync" in srv.engine.info:
             assert int(srv.engine.info["single_sync"]) == 1
+        if not srv.is_live or "kv_fmt" in srv.engine.info:
             assert srv.engine.info["kv_fmt"] == "q8_0"
         with srv.client() as cli:
-            assert cli.get("/health").status == 200
+            r = cli.post("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "metal q8 batch4"}],
+                "max_tokens": 12,
+                "reasoning_effort": "none",
+            })
+            assert r.status == 200
 
 
 @pytest.mark.feature("F15", "F14")
 @pytest.mark.target_platform("mac")
 def test_t3_18_f15_f14_metal_single_sync_with_loopspec_self_speculation(e2e_server_factory):
     with e2e_server_factory(["--single-sync", "--loopspec"]) as srv:
-        if not srv.is_live:
+        if not srv.is_live or "single_sync" in srv.engine.info:
             assert int(srv.engine.info["single_sync"]) == 1
+        if not srv.is_live or "loopspec" in srv.engine.info:
             assert int(srv.engine.info["loopspec"]) == 1
         with srv.client() as cli:
             r = cli.post("/v1/chat/completions", {
@@ -384,8 +425,10 @@ def test_t3_18_f15_f14_metal_single_sync_with_loopspec_self_speculation(e2e_serv
                 "reasoning_effort": "none",
             })
             assert r.status == 200
+            timings = r.json()["timings"]
+            assert timings.get("draft_n", 0) > 0
             if not srv.is_live:
-                assert r.json()["timings"]["draft_n_accepted"] > 0
+                assert timings["draft_n_accepted"] > 0
 
 
 @pytest.mark.feature("F17", "F18")
@@ -468,8 +511,10 @@ def test_t3_20_f10_f14_f16_multimodal_batched_compound_stack(e2e_server_factory,
                 "reasoning_effort": "none",
             })
             assert r.status == 200
+            timings = r.json()["timings"]
+            assert timings.get("draft_n", 0) > 0
             if not srv.is_live:
-                assert r.json()["timings"]["draft_n_accepted"] > 0
+                assert timings["draft_n_accepted"] > 0
 
 
 @pytest.mark.feature("F5", "F3")
@@ -499,5 +544,5 @@ def test_t3_21_f5_f3_windows_pressure_batch_stress_zero_503_zero_shared_spill(e2
             sampler.sample()
         assert statuses == [200, 200, 200, 200]
         assert all(s.ram_avail_mib > 0 and s.rss_mib > 0 for s in sampler.samples)
-        if not srv.is_live:
+        if not srv.is_live or "wddm_shared_mib" in srv.engine.info:
             assert int(srv.engine.info["wddm_shared_mib"]) == 0

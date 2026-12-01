@@ -613,7 +613,12 @@ def _record_kl(ref: SparseLogitRecord, cand: SparseLogitRecord) -> float:
         if p > 0.0:
             kl += p * (ref_map[tid] - cand_map[tid])
 
-    smooth_floor = max(1e-3, max(0.0, c_sum_raw - 1.0), max(0.0, r_sum_raw - 1.0))
+    c_overshoot = c_sum_raw > 1.0 + 1e-6
+    smooth_floor = (
+        max(1e-3, max(0.0, c_sum_raw - 1.0), max(0.0, r_sum_raw - 1.0))
+        if (c_overshoot or r_sum_raw > 1.0 + 1e-6)
+        else 1e-12
+    )
 
     q_mr_used = 0.0
     if mr:
@@ -621,7 +626,7 @@ def _record_kl(ref: SparseLogitRecord, cand: SparseLogitRecord) -> float:
         q_mr = min(t_c, len(mr) * q_min)
         q_mr_used = q_mr
         if q_mr <= 0.0:
-            q_mr = min(1.0, smooth_floor) if (t_c <= 1e-9 and c_sum_raw > 0.99) else 1e-12
+            q_mr = min(1.0, smooth_floor) if (t_c <= 1e-9 and c_overshoot) else 1e-12
         if p_mr > 0.0:
             kl += p_mr * math.log(p_mr / q_mr)
 
@@ -636,7 +641,7 @@ def _record_kl(ref: SparseLogitRecord, cand: SparseLogitRecord) -> float:
     q_both = max(0.0, t_c - q_mr_used)
     if p_both > 1e-12:
         if q_both < 1e-6:
-            q_eff = max(q_both, smooth_floor if c_sum_raw >= 0.99 else 1e-12)
+            q_eff = max(q_both, smooth_floor if c_overshoot else 1e-12)
         else:
             q_eff = q_both
         kl += p_both * math.log(p_both / q_eff)
@@ -999,6 +1004,7 @@ meta = {}
 fired, nf_slots = set(), set()
 pins = {}
 pin_last = []
+co_pending = []
 session_tokens = 0
 vram_cur_reserve = vram_reserve_mib
 conv_cache_bytes = 256 * 1024 * 1024
@@ -1067,9 +1073,15 @@ while True:
         continue
     if line.startswith("BCO "):
         parts = line.split()
-        b = int(parts[1])
-        c_ids = parts[2].split(",")
-        print(f"BCOK {b} {len(c_ids)}", flush=True)
+        if len(parts) >= 3:
+            try:
+                b = int(parts[1])
+                c_ids = [int(x) for x in parts[2].split(",") if x != ""]
+            except ValueError:
+                b = -1
+                c_ids = []
+            if 0 <= b < slots and len(c_ids) >= 3 and all(x >= 0 for x in c_ids):
+                co_pending.append((b, c_ids))
         continue
     if line == "VRAM" or line.startswith("VRAM "):
         if active:
@@ -1176,6 +1188,15 @@ while True:
         slot = int(f[1]) if is_batch else None
         max_new = int(f[2] if is_batch else f[1])
         prefill_only = (f[0] == "GEN") and ("prefill=1" in f[2:-1])
+        co_set = list(co_pending)
+        co_pending.clear()
+        co_used = []
+        if is_batch and not is_img and slot is not None and 0 <= slot < slots:
+            seen_co = set()
+            for cb, cids in co_set:
+                if cb != slot and cb not in active and cb not in seen_co:
+                    seen_co.add(cb)
+                    co_used.append((cb, cids))
         ids = f[-1].split(",")
         if is_img:
             emb_path = f[-2]
@@ -1309,6 +1330,8 @@ while True:
                 active[slot] = [toks[1:], max_new, 1]
                 meta[slot] = [iids, toks[:1], False]
             print(f"BADM {slot} {1 if cont else 0}", flush=True)
+            for cb, cids in co_used:
+                print(f"BCOK {cb} {len(cids)}", flush=True)
         continue
     if line:
         print("ERR unknown " + line[:32], flush=True)
@@ -1594,9 +1617,6 @@ _LIVE_STRIP_BOOL_FLAGS = {
     "--slow-prefill", "--freeze-gen", "--fake-batch-sample", "--fail-window",
     "--fail-load", "--non-loop-model", "--no-vram-elastic", "--single-sync",
 }
-_LIVE_CAPABILITY_GATED_FLAGS = {
-    "--loopspec", "--card-far", "--vram-ahead", "--binary-ipc",
-}
 
 
 def _translate_live_engine_args(
@@ -1608,6 +1628,7 @@ def _translate_live_engine_args(
     env_overrides: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Translate suite args into genuine `strata-poly` CLI flags and environment variables."""
+    del cap_flags
     out: list[str] = ["--model", str(model_path)]
     env = dict(os.environ)
     if env_overrides:
@@ -1644,13 +1665,6 @@ def _translate_live_engine_args(
             i += 2
             continue
         if tok in _LIVE_STRIP_BOOL_FLAGS:
-            i += 1
-            continue
-        if tok in _LIVE_CAPABILITY_GATED_FLAGS:
-            if cap_flags and tok not in cap_flags:
-                i += 1
-                continue
-            out.append(tok)
             i += 1
             continue
         out.append(tok)
@@ -1733,6 +1747,7 @@ def start_live_server(
 
         engine = StrataEngine(str(exe), live_args, log=str(log_path), env=live_env)
         vis = None
+        vcfg: dict[str, Any] | None = None
         if vision_cfg is not None:
             vis_exe = e2e_config.require_live_vision()
             mmproj = e2e_config.require_live_mmproj()
@@ -1764,7 +1779,7 @@ def start_live_server(
                 log_path=log_path,
                 rawlog_path=Path(),
                 engine_script=Path(exe),
-                vision_script=Path(vis_cfg["exe"]) if vision_cfg and "exe" in locals() else Path(),
+                vision_script=Path(vcfg["exe"]) if vision_cfg is not None else Path(),
                 is_live=True,
             )
         finally:
@@ -1856,18 +1871,6 @@ def run_ctest(build_dir: str | Path, regex: str | None = None, timeout: float = 
     if regex:
         cmd += ["-R", regex]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-
-
-def run_tools_check(steps: str, timeout: float = 300.0) -> subprocess.CompletedProcess[str]:
-    check_script = REPO_ROOT / "tools" / "check"
-    return subprocess.run(
-        [sys.executable, str(check_script), "--only", steps],
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
 
 
 def run_poly_logits_dump(

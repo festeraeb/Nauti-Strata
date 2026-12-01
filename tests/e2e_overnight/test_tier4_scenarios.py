@@ -44,10 +44,18 @@ def test_t4_01_windows_8gb_constrained_laptop_full_stack(e2e_config, e2e_server_
     ]
     sampler = TelemetrySampler()
     with e2e_server_factory(args) as srv:
+        assert int(srv.engine.info["batch_slots"]) == 2
+        assert int(srv.engine.info["reserve_mib"]) == 1024
+        assert int(srv.engine.info["vram_free_mib"]) >= 0
         if not srv.is_live:
             assert int(srv.engine.info["ram_pinned_mib"]) == 1024
             assert int(srv.engine.info["cold_lut"]) == 1
             assert int(srv.engine.info["wddm_shared_mib"]) == 0
+        else:
+            if "ram_pinned_mib" in srv.engine.info:
+                assert int(srv.engine.info["ram_pinned_mib"]) > 0
+            if "wddm_shared_mib" in srv.engine.info:
+                assert int(srv.engine.info["wddm_shared_mib"]) == 0
         statuses = []
         def run_chat(i):
             with srv.client() as cli:
@@ -161,14 +169,14 @@ def test_t4_04_linux_24gb_high_concurrency_batch_dflash2_pin(e2e_config, e2e_ser
                         "reasoning_effort": "none",
                     })
                     tinfo = r.json().get("timings", {})
-                    outputs.append((r.status, tinfo.get("cache_n", 0), tinfo.get("draft_n_accepted", 0)))
+                    outputs.append((r.status, tinfo.get("cache_n", 0), tinfo.get("draft_n", 0), tinfo.get("draft_n_accepted", 0)))
             ts = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
             for t in ts: t.start()
             for t in ts: t.join(30)
             assert len(outputs) == 4
-            assert all(st == 200 for st, _, _ in outputs)
+            assert all(st == 200 and cn > 0 and offered > 0 for st, cn, offered, _ in outputs)
             if not srv.is_live:
-                assert all(cn > 0 and da > 0 for _, cn, da in outputs)
+                assert all(da > 0 for _, _, _, da in outputs)
     if e2e_config.is_live and e2e_config.bench_machine_cfg and e2e_config.bench_machine_cfg.exists():
         b_res = run_bench_vs_llama("run", ["--machine", str(e2e_config.bench_machine_cfg), "--out", str(tmp_workspace / "bench_out"), "--rounds", "1"])
         assert b_res.returncode == 0
@@ -195,7 +203,8 @@ def test_t4_05_linux_24gb_inkling2_loopspec_and_cuda_fusion_parity(e2e_server_fa
                 assert opt_resp["choices"][0]["message"]["content"] == ref_txt
                 assert opt_resp["timings"]["draft_n_accepted"] > 0
             else:
-                assert isinstance(opt_resp["choices"][0]["message"]["content"], str)
+                assert len(opt_resp["choices"][0]["message"]["content"].strip()) > 0
+                assert opt_resp.get("timings", {}).get("draft_n", 0) > 0
 
 
 @pytest.mark.feature("F6", "F8", "F9", "F14")
@@ -265,8 +274,9 @@ def test_t4_07_macos_m5_ultra_metal_stack_with_ramdisk_and_colleague_guard(e2e_c
         assert ram_dir.exists()
         with e2e_server_factory(["--single-sync", "--kv", "q8_0", "--batch", "4"]) as srv:
             assert int(srv.engine.info["batch_slots"]) == 4
-            if not srv.is_live:
+            if not srv.is_live or "single_sync" in srv.engine.info:
                 assert int(srv.engine.info["single_sync"]) == 1
+            if not srv.is_live or "kv_fmt" in srv.engine.info:
                 assert srv.engine.info["kv_fmt"] == "q8_0"
             with srv.client() as cli:
                 assert cli.post("/v1/chat/completions", {
