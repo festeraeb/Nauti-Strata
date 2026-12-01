@@ -911,9 +911,10 @@ void Inkling2::ds_load2() {
             L.f_proj = mat_bf16_or_q(p + "mlp_conv.kernel_projection.weight", E, proj);
             L.a_base = f32(p + "attention_conv.base_kernel", 2 * K * E);
             L.f_base = f32(p + "mlp_conv.base_kernel", 2 * K * E);
-            L.cap = L.swa ? (int64_t) ds_window_ + 64 : (int64_t) opt_.max_context + 64;
-            L.keys = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
-            L.vals = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            L.cap = L.swa ? (int64_t) ds_window_ + 64
+                          : L.keys ? (int64_t) opt_.max_context : (int64_t) opt_.max_context + 64;
+            if (!L.keys) L.keys = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            if (!L.vals) L.vals = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
             if (L.swa) {
                 L.tags = (long long*) dmalloc((size_t) L.cap * sizeof(long long), "the drafter's caches");
                 ck(cudaMemset(L.tags, 0xff, (size_t) L.cap * sizeof(long long)), "the drafter's caches");
@@ -992,9 +993,10 @@ void Inkling2::ds_load2() {
             L.f_proj = mat(b + "ffn_conv_proj.weight", E, proj);
             L.a_base = f32_or_bf16(b + "attn_conv_base", E, 2 * K, true);
             L.f_base = f32_or_bf16(b + "ffn_conv_base", E, 2 * K, true);
-            L.cap = L.swa ? (int64_t) ds_window_ + 64 : (int64_t) opt_.max_context + 64;
-            L.keys = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
-            L.vals = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            L.cap = L.swa ? (int64_t) ds_window_ + 64
+                          : L.keys ? (int64_t) opt_.max_context : (int64_t) opt_.max_context + 64;
+            if (!L.keys) L.keys = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
+            if (!L.vals) L.vals = (uint16_t*) dmalloc((size_t) L.cap * cell, "the drafter's caches");
             if (L.swa) {
                 L.tags = (long long*) dmalloc((size_t) L.cap * sizeof(long long), "the drafter's caches");
                 ck(cudaMemset(L.tags, 0xff, (size_t) L.cap * sizeof(long long)), "the drafter's caches");
@@ -1542,6 +1544,7 @@ void Inkling2::guess_block(int32_t token) {
     const int cap = draft_block_cap();
     const int nb = (int) std::min<int64_t>({(int64_t) cap, (int64_t) opt_.window, opt_.max_context - pos_});
     if (!has_draft() || nb < 2 || pos_ < 1) return;
+    cover(pos_ + nb);
     if (ds2_ && !ds2_mask_ready_) {   // DFlash2's mask row: the mask token's embedding, normed as an input's is
         input(ds2_mask_id_, -1, h_ds_row_);
         ck(cudaMemcpyAsync(ds_y_, h_ds_row_, (size_t) n_embd_ * 4, cudaMemcpyHostToDevice, cs(st_)), "the drafter");
@@ -1587,6 +1590,7 @@ bool Inkling2::fuse_draft_after_window(const int32_t* w, int t) {
     const int cap = draft_block_cap();
     const int nb = (int) std::min<int64_t>({(int64_t) cap, (int64_t) opt_.window, opt_.max_context - (pos_ + t)});
     if (nb < 2) return false;
+    if (!kv_.empty() && pos_ + t + nb > kv_rows_) cover(pos_ + t + nb);
     std::memcpy(h_ds_win_tok_, w, (size_t) t * sizeof(int32_t));
     ck(cudaMemcpyAsync(ds_win_tok_, h_ds_win_tok_, (size_t) t * sizeof(int32_t), cudaMemcpyHostToDevice, cs(st_)),
        "single-sync window tokens");
@@ -3542,7 +3546,8 @@ void Inkling2::slots_moved() {
     for (int il = 0; il < n_layer_; ++il)
         if (layers_[(size_t) il].moe) cached_bias(layers_[(size_t) il], il, b.data() + (size_t) il * ne);
     if (!cache_b_) cache_b_ = (float*) dmalloc(b.size() * sizeof(float), "scratch");
-    ck(cudaMemcpy(cache_b_, b.data(), b.size() * sizeof(float), cudaMemcpyHostToDevice), "cache bias");
+    h2d(cache_b_, b.data(), b.size() * sizeof(float));
+    ck(cudaStreamSynchronize(cs(st_)), "cache bias");
 }
 
 void Inkling2::route_by(const float* logits, const float* bias, int* ids, float* w, float* probs) const {

@@ -3367,7 +3367,9 @@ void Engine::follow(int written) {
         bell_counts_ = false;
         const size_t count = layers_.size() * ne;
         h_use_.resize(count);
-        ck(cudaMemcpy(h_use_.data(), d_use_, count * sizeof(int32_t), cudaMemcpyDeviceToHost), "expert uses");
+        ck(cudaMemcpyAsync(h_use_.data(), d_use_, count * sizeof(int32_t), cudaMemcpyDeviceToHost, cs(st_)),
+           "expert uses");
+        ck(cudaStreamSynchronize(cs(st_)), "expert uses");
         ck(cudaMemsetAsync(d_use_, 0, count * sizeof(int32_t), cs(st_)), "expert uses");
         for (size_t i = 0; i < count; ++i) {
             if (!h_use_[i]) continue;
@@ -4349,7 +4351,7 @@ void Engine::alloc() {
         d_fetch_ = (FarFetch*) dmalloc((size_t) card_rows() * sizeof(FarFetch), "scratch");
         d_nfetch_ = (int*) dmalloc(sizeof(int), "scratch");
         d_use_ = (int32_t*) dmalloc(layers_.size() * (size_t) n_expert_ * sizeof(int32_t), "scratch");
-        ck(cudaMemset(d_use_, 0, layers_.size() * (size_t) n_expert_ * sizeof(int32_t)), "expert uses");
+        zero_vram(d_use_, layers_.size() * (size_t) n_expert_ * sizeof(int32_t));
         // the doorbell (bell_on()): every layer's experts by picks on the card, or none of them; STRATA_POLY_BELL=0: none
         const char* bell_env = std::getenv("STRATA_POLY_BELL");
         bool bell = bells() && !split_ && !(bell_env && bell_env[0] == '0');
@@ -4365,11 +4367,11 @@ void Engine::alloc() {
             h_bell_ = (ExpertBell*) hmalloc(sizeof(ExpertBell), "pinned memory", true);
             std::memset((void*) h_bell_, 0, sizeof(ExpertBell));
             d_bell_seq_ = (uint32_t*) dmalloc(4 * sizeof(uint32_t), "scratch");
-            ck(cudaMemset(d_bell_seq_, 0, 4 * sizeof(uint32_t)), "the doorbell");
+            zero_vram(d_bell_seq_, 4 * sizeof(uint32_t));
             d_zslots_ = (void**) dmalloc((size_t) n_layer_ * n_expert_ * sizeof(void*), "scratch");
             most = (most + 4096 + kTail) / 256 * 256;   // past an expert's bytes, as far as a slot's padding goes
             zero_slot_ = (uint8_t*) dmalloc(most, "scratch");
-            ck(cudaMemset(zero_slot_, 0, most), "the doorbell");
+            zero_vram(zero_slot_, most);
             cudaEvent_t ev = nullptr;
             ck(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "cudaEventCreate");
             ev_bell_ = ev;
@@ -4390,7 +4392,8 @@ void Engine::alloc() {
         h_ex_ = (int32_t*) hmalloc(rr * sizeof(int32_t), "pinned memory");
         std::vector<int32_t> ramp(ids);
         std::iota(ramp.begin(), ramp.end(), 0);
-        ck(cudaMemcpy(iota_, ramp.data(), ids * sizeof(int32_t), cudaMemcpyHostToDevice), "scratch");
+        h2d(iota_, ramp.data(), ids * sizeof(int32_t));
+        ck(cudaStreamSynchronize(cs(st_)), "scratch");
         // the next MoE layer's router on a layer's input (moe_router()), for vram_ahead() or pool_ahead(): here, so
         // that the expert cache is sized without it
         const size_t part = 16 * (size_t) n_expert_;
@@ -4603,7 +4606,8 @@ void Engine::load_state(const uint8_t* src, int64_t pos) {
     if (pos < 0 || pos > opt_.max_context) throw std::logic_error("load_state: the position is outside the context");
     OnCard here(device_, split_);
     ck(cudaStreamSynchronize(cs(st_)), "load state");
-    ck(cudaMemcpy(state_, src, state_n_ * sizeof(float), cudaMemcpyHostToDevice), "load state");
+    h2d(state_, src, state_n_ * sizeof(float));
+    ck(cudaStreamSynchronize(cs(st_)), "load state");
     load_extra(src + state_n_ * sizeof(float), pos);
     pos_ = pos;
     ahead_pos_ = -1;
@@ -4787,8 +4791,10 @@ void Engine::trim() {
     if (h_bell_ && n_swap_ == 0 && d_use_) {   // the doorbell's picks into the profile, which follow() does with swaps
         const size_t count = layers_.size() * (size_t) n_expert_;
         h_use_.resize(count);
-        ck(cudaMemcpy(h_use_.data(), d_use_, count * sizeof(int32_t), cudaMemcpyDeviceToHost), "expert uses");
-        ck(cudaMemset(d_use_, 0, count * sizeof(int32_t)), "expert uses");
+        ck(cudaMemcpyAsync(h_use_.data(), d_use_, count * sizeof(int32_t), cudaMemcpyDeviceToHost, cs(st_)),
+           "expert uses");
+        ck(cudaMemsetAsync(d_use_, 0, count * sizeof(int32_t), cs(st_)), "expert uses");
+        ck(cudaStreamSynchronize(cs(st_)), "expert uses");
         for (size_t i = 0; i < count; ++i) use_[i] += h_use_[i];
     }
 #endif
@@ -6466,17 +6472,16 @@ bool Engine::card_moe(int n) {
                 }
             }
         }
-        ck(cudaMemcpy(d_slots_, h_slots_.data(), h_slots_.size() * sizeof(void*), cudaMemcpyHostToDevice),
-           "expert slots");
+        h2d(d_slots_, h_slots_.data(), h_slots_.size() * sizeof(void*));
+        std::vector<void*> z;
         if (d_zslots_) {   // the doorbell's table: a miss reads the expert of zeros
-            std::vector<void*> z(h_slots_);
+            z = h_slots_;
             for (void*& p : z)
                 if (!p) p = zero_slot_;
-            ck(cudaMemcpy(d_zslots_, z.data(), z.size() * sizeof(void*), cudaMemcpyHostToDevice), "expert slots");
+            h2d(d_zslots_, z.data(), z.size() * sizeof(void*));
         }
-        if (mirrored)
-            ck(cudaMemcpy(d_far_, h_far_.data(), h_far_.size() * sizeof(void*), cudaMemcpyHostToDevice),
-               "expert slots");
+        if (mirrored) h2d(d_far_, h_far_.data(), h_far_.size() * sizeof(void*));
+        ck(cudaStreamSynchronize(cs(st_)), "expert slots");
         slots_moved();
 #if defined(STRATA_GPU_METAL)
         ck(gpu::metal::register_indirect(d_slots_, h_slots_.data(), h_slots_.size()), "expert dependencies");
@@ -7330,8 +7335,9 @@ void Engine::build_mirror() {
         const int groups = (int) fetch.size() / kPicks;
         if (fits && !cf && !prior_.empty() && groups >= 2) {
             // each group of kPicks timed on its own, after one that wakes the bus; the median
-            ck(cudaMemcpy(d_fetch_, fetch.data(), fetch.size() * sizeof(fetch[0]), cudaMemcpyHostToDevice), "far copy");
-            ck(cudaMemcpy(d_nfetch_, &kPicks, sizeof(int), cudaMemcpyHostToDevice), "far copy");
+            h2d(d_fetch_, fetch.data(), fetch.size() * sizeof(fetch[0]));
+            h2d(d_nfetch_, &kPicks, sizeof(int));
+            ck(cudaStreamSynchronize(cs(st_)), "far copy");
             std::vector<cudaEvent_t> ev((size_t) groups);
             for (cudaEvent_t& e : ev) ck(cudaEventCreate(&e), "cudaEventCreate");
             far_pull(d_fetch_, d_nfetch_, kPicks, bytes, st_);
@@ -10108,6 +10114,8 @@ void Engine::window(const int32_t* tokens, int t) {
     windowed_ = true;
     snap_bits_ = snap_tokens(t);
     snap_at_ = snap_;
+    if (want_fuse && block_guess_)
+        cover(std::min<int64_t>(opt_.max_context, pos_ + t + draft_block_cap()));
     try {
         run(tokens, t);
     } catch (...) {
