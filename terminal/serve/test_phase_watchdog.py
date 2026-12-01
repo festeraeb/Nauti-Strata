@@ -4,6 +4,7 @@ import queue
 import sys
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -246,11 +247,167 @@ class PhaseWatchdogTests(unittest.TestCase):
             with self.assertRaises(GpuBusy):
                 list(eng2.generate_batched([1, 2], 4, {}, threading.Event()))
 
-    def test_batched_slot_wait_uses_last_output_at_heartbeat(self):
+    def test_win32_activity_excludes_soft_num_page_faults_and_linux_uses_majflt(self):
+        # Windows: num_page_faults includes soft faults -> _activity() must omit element 3
+        eng_win = self._bare_solo(silence_s=300.0)
+        win_faults = [100]
+
+        class FakeWinProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def cpu_times(self):
+                return types.SimpleNamespace(user=5.0, system=1.0)
+
+            def io_counters(self):
+                return types.SimpleNamespace(read_bytes=1024, write_bytes=0)
+
+            def memory_info(self):
+                win_faults[0] += 1000
+                return types.SimpleNamespace(num_page_faults=win_faults[0])
+
+        fake_psutil_win = types.SimpleNamespace(Process=FakeWinProc)
+        with mock.patch.dict(sys.modules, {"psutil": fake_psutil_win}), \
+             mock.patch.object(server.sys, "platform", "win32"):
+            s1 = eng_win._activity()
+            s2 = eng_win._activity()
+        self.assertEqual(s1, (6.0, 1024))
+        self.assertEqual(s2, (6.0, 1024))
+        self.assertTrue(engine_frozen(s1, s2))
+
+        # Verify flat CPU/IO with growing soft faults triggers EngineSilent on Windows
+        with mock.patch.dict(sys.modules, {"psutil": fake_psutil_win}), \
+             mock.patch.object(server.sys, "platform", "win32"), \
+             mock.patch.object(server, "ENGINE_STALL_S", 0.2):
+            eng_win.lines.put("T 1")
+            cancel = threading.Event()
+            cancel._fast_poll = True
+            gen = eng_win.generate([1], 4, {}, cancel)
+            self.assertEqual(next(gen), 1)
+            with self.assertRaises(EngineSilent):
+                for _ in gen:
+                    pass
+        eng_win.proc.kill.assert_called_once()
+
+        # Linux: /proc/<pid>/stat field 12 (majflt) is used, NOT minflt (field 10)
+        eng_lin = self._bare_solo(silence_s=300.0)
+        minflt = [100]
+        majflt = [5]
+
+        def fake_open(path, *args, **kwargs):
+            if str(path) == f"/proc/{eng_lin.proc.pid}/stat":
+                # fields after ") ": state ppid pgrp session tty tpgid flags minflt cminflt majflt
+                return io.StringIO(f"{eng_lin.proc.pid} (strata) S 1 1 1 0 -1 0 {minflt[0]} 0 {majflt[0]} 0 0 0")
+            raise FileNotFoundError(path)
+
+        with mock.patch.dict(sys.modules, {"psutil": fake_psutil_win}), \
+             mock.patch.object(server.sys, "platform", "linux"), \
+             mock.patch("builtins.open", side_effect=fake_open):
+            l1 = eng_lin._activity()
+            minflt[0] += 5000   # soft minor faults jump -> majflt unchanged -> still frozen
+            l2 = eng_lin._activity()
+            majflt[0] += 400    # real hard major faults jump -> NOT frozen
+            l3 = eng_lin._activity()
+        self.assertEqual(l1, (6.0, 1024, 5))
+        self.assertEqual(l2, (6.0, 1024, 5))
+        self.assertTrue(engine_frozen(l1, l2))
+        self.assertEqual(l3, (6.0, 1024, 405))
+        self.assertFalse(engine_frozen(l1, l3))
+
+        # macOS: uses pageins, NOT pfaults
+        class FakeMacProc(FakeWinProc):
+            def memory_info(self):
+                return types.SimpleNamespace(pfaults=99999, pageins=17)
+
+        fake_psutil_mac = types.SimpleNamespace(Process=FakeMacProc)
+        with mock.patch.dict(sys.modules, {"psutil": fake_psutil_mac}), \
+             mock.patch.object(server.sys, "platform", "darwin"):
+            m1 = eng_win._activity()
+        self.assertEqual(m1, (6.0, 1024, 17))
+
+    def test_batched_slot_wedged_not_masked_by_other_slot_output_flat_activity(self):
         eng = self._bare_batched(batch=2)
         eng.slot_busy[0] = True
         eng.slot_claims.add(0)
-        eng._activity = lambda: (10.0, 0, 0)   # flat activity, but _last_output_at advances from another slot
+        eng._activity = lambda: (10.0, 0)
+        cancel = threading.Event()
+        cancel._fast_poll = True
+        stop_bg = threading.Event()
+
+        def fake_send(msg):
+            if msg.startswith("BGEN "):
+                slot = int(msg.split()[1])
+                eng.lines.put("T 30")
+                eng.lines.put("DONE 1 1 1 1 length")
+                eng.lines.put(f"BADM {slot} 1")
+
+                def bump_other_slot():
+                    while not stop_bg.is_set():
+                        time.sleep(0.05)
+                        eng._last_output_at = time.monotonic()
+
+                threading.Thread(target=bump_other_slot, daemon=True).start()
+
+        eng._send = fake_send
+        t0 = time.monotonic()
+        try:
+            with mock.patch.object(server, "ENGINE_STALL_S", 0.25):
+                with self.assertRaises(EngineSilent):
+                    for _ in eng.generate_batched([1, 2], 4, {}, cancel):
+                        pass
+        finally:
+            stop_bg.set()
+        self.assertLess(time.monotonic() - t0, 1.0)
+        eng.proc.kill.assert_called_once()
+
+    def test_batched_slot_wedged_not_masked_by_active_slot0_cpu_progress(self):
+        eng = self._bare_batched(batch=2)
+        eng.slot_busy[0] = True
+        eng.slot_claims.add(0)
+        ticks = [10.0]
+
+        def advancing_activity():
+            ticks[0] += 2.0
+            return (ticks[0], 0)
+
+        eng._activity = advancing_activity
+        cancel = threading.Event()
+        cancel._fast_poll = True
+        stop_bg = threading.Event()
+
+        def fake_send(msg):
+            if msg.startswith("BGEN "):
+                slot = int(msg.split()[1])
+                eng.lines.put("T 30")
+                eng.lines.put("DONE 1 1 1 1 length")
+                eng.lines.put(f"BADM {slot} 1")
+
+                def bump_other_slot():
+                    while not stop_bg.is_set():
+                        time.sleep(0.05)
+                        eng._last_output_at = time.monotonic()
+
+                threading.Thread(target=bump_other_slot, daemon=True).start()
+
+        eng._send = fake_send
+        t0 = time.monotonic()
+        try:
+            with mock.patch.object(server, "ENGINE_STALL_S", 0.25):
+                with self.assertRaises(EngineSilent):
+                    for _ in eng.generate_batched([1, 2], 4, {}, cancel):
+                        pass
+        finally:
+            stop_bg.set()
+        elapsed = time.monotonic() - t0
+        self.assertGreaterEqual(elapsed, 0.45)
+        self.assertLess(elapsed, 1.2)
+        eng.proc.kill.assert_called_once()
+
+    def test_batched_slot_receiving_own_bt_stays_alive_under_long_delay(self):
+        eng = self._bare_batched(batch=2)
+        eng.slot_busy[0] = True
+        eng.slot_claims.add(0)
+        eng._activity = lambda: (10.0, 0)
         cancel = threading.Event()
         cancel._fast_poll = True
 
@@ -262,18 +419,18 @@ class PhaseWatchdogTests(unittest.TestCase):
                 eng.lines.put(f"BADM {slot} 1")
 
                 def finish_slot():
-                    for _ in range(4):
+                    for k in range(4):
                         time.sleep(0.15)
                         eng._last_output_at = time.monotonic()
-                    eng.slot_q[slot].put(f"BT {slot} 31")
-                    eng.slot_q[slot].put(f"BDONE {slot} 2 stop 1.0")
+                        eng.slot_q[slot].put(f"BT {slot} {31 + k}")
+                    eng.slot_q[slot].put(f"BDONE {slot} 5 stop 1.0")
 
                 threading.Thread(target=finish_slot, daemon=True).start()
 
         eng._send = fake_send
         with mock.patch.object(server, "ENGINE_STALL_S", 0.3):
-            toks = [x for x in eng.generate_batched([1, 2], 4, {}, cancel) if x is not None]
-        self.assertEqual(toks, [30, 31])
+            toks = [x for x in eng.generate_batched([1, 2], 8, {}, cancel) if x is not None]
+        self.assertEqual(toks, [30, 31, 32, 33, 34])
         eng.proc.kill.assert_not_called()
 
     def test_bgen_refusal_race_reacquires_ctl_before_claim(self):

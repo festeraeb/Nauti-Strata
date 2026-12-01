@@ -1707,7 +1707,7 @@ class StrataEngine:
                         yield None
                     continue
             beat = time.monotonic()
-            heard = max(beat, getattr(self, "_last_output_at", 0.0))
+            heard = beat
             if stall_state:
                 stall_state.clear()
             if line is None:
@@ -2500,7 +2500,7 @@ class StrataEngine:
                             generated=len(out))
                 gen0 = len(out) - 1 if adm_tok else len(out)   # the admission's own token: the slot feeds it first
                 going_solo = False
-                slot_heard = max(time.monotonic(), getattr(self, "_last_output_at", 0.0))
+                slot_heard = time.monotonic()
                 slot_stall_state: dict = {}
                 while True:
                     try:
@@ -2513,16 +2513,19 @@ class StrataEngine:
                         if cancel.is_set() and not stop_sent:
                             self._send_for(born, f"BSTOP {slot}")
                             stop_sent = True
-                        global_out = getattr(self, "_last_output_at", 0.0)
-                        if global_out > slot_heard:
-                            slot_heard = global_out
-                            slot_stall_state.clear()
                         stall_s = ENGINE_STALL_S or 0.0
                         if stall_s > 0:
                             self._stall_check(slot_heard, slot_stall_state, stall_s, phase="decode")
+                            slot_age = time.monotonic() - slot_heard
+                            if getattr(self, "_last_output_at", 0.0) > slot_heard and slot_age >= stall_s * 2.0:
+                                phase = "none"
+                                raise self._silent(
+                                    f"batch slot {slot} produced no output for {slot_age:.0f} s "
+                                    "while other engine output continued (frozen slot; STRATA_ENGINE_STALL_S sets this)"
+                                )
                         yield None
                         continue
-                    slot_heard = max(time.monotonic(), getattr(self, "_last_output_at", 0.0))
+                    slot_heard = time.monotonic()
                     if slot_stall_state:
                         slot_stall_state.clear()
                     if line is None:
@@ -2986,8 +2989,30 @@ class StrataEngine:
             if late is None or late.startswith(("DONE", "ERR")):
                 return
 
+    @staticmethod
+    def _hard_page_faults(pid: int, mi: Any) -> int | None:
+        if sys.platform.startswith("linux"):
+            try:
+                with open(f"/proc/{pid}/stat", "r", encoding="ascii") as f:
+                    raw = f.read()
+                rparen = raw.rfind(")")
+                if rparen >= 0:
+                    fields = raw[rparen + 2:].split()
+                    if len(fields) > 9:
+                        return int(fields[9])   # field 12: majflt (hard page faults only)
+            except OSError:
+                return None
+            return None
+        if sys.platform == "darwin":
+            pageins = getattr(mi, "pageins", None)
+            return int(pageins) if pageins is not None else None
+        # Windows: GetProcessMemoryInfo().PageFaultCount includes soft demand-zero faults, and
+        # per-process hard faults require elevated ETW. Omit element 3 so Windows relies on
+        # cpu_times() + io_counters() (which captures Engine::read_file() ReadFile I/O).
+        return None
+
     def _activity(self) -> tuple[float, int, int] | tuple[float, int] | None:
-        """#1317: (CPU seconds, I/O bytes[, page faults]) the engine process has used so far, or None."""
+        """#1317: (CPU seconds, I/O bytes[, hard page faults]) the engine process has used so far, or None."""
         try:
             import psutil
             pr = psutil.Process(self.proc.pid)
@@ -2997,11 +3022,9 @@ class StrataEngine:
             io_b = int(io.read_bytes + io.write_bytes)
             try:
                 mi = pr.memory_info()
-                faults = getattr(mi, "num_page_faults", None)
-                if faults is None:
-                    faults = getattr(mi, "pfaults", None)
-                if faults is not None:
-                    return (cpu_s, io_b, int(faults))
+                hard = self._hard_page_faults(int(self.proc.pid), mi)
+                if hard is not None:
+                    return (cpu_s, io_b, hard)
             except Exception:  # noqa: BLE001
                 pass
             return (cpu_s, io_b)

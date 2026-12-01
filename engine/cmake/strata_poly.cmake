@@ -26,6 +26,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(poly_cpu_topology_test src/poly/cpu_topology_test.cpp)
   target_include_directories(poly_cpu_topology_test PRIVATE include)
   add_test(NAME poly_cpu_topology_test COMMAND poly_cpu_topology_test)
+  add_executable(poly_cover_rollback_order_test src/poly/cover_rollback_order_test.cpp)
+  target_include_directories(poly_cover_rollback_order_test PRIVATE include)
+  add_test(NAME poly_cover_rollback_order_test COMMAND poly_cover_rollback_order_test)
 
 endif()
 

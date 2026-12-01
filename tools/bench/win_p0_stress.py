@@ -245,6 +245,9 @@ class WinGpuLock:
         # Open/create without O_APPEND so seek(0); write(...) overwrites offset 0 cleanly.
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_BINARY, 0o666)
         self._fp = os.fdopen(fd, "r+b", buffering=0)
+        ov0 = _OVERLAPPED_DUMMY()
+        ov0.Offset = 0
+        ov0.OffsetHigh = 0
         ov = _OVERLAPPED_DUMMY()
         ov.Offset = self.LOCK_OFFSET
         ov.OffsetHigh = 0
@@ -252,7 +255,14 @@ class WinGpuLock:
         deadline = time.monotonic() + (0.0 if fail_immediately else self.timeout_s)
         last_warn = 0.0
         while True:
-            ok = _K32.LockFileEx(self._handle(), flags, 0, 1, 0, ctypes.byref(ov))
+            ok0 = _K32.LockFileEx(self._handle(), flags, 0, 4096, 0, ctypes.byref(ov0))
+            err = ctypes.get_last_error() if not ok0 else 0
+            ok = False
+            if ok0:
+                ok = bool(_K32.LockFileEx(self._handle(), flags, 0, 1, 0, ctypes.byref(ov)))
+                if not ok:
+                    err = ctypes.get_last_error()
+                    _K32.UnlockFileEx(self._handle(), 0, 4096, 0, ctypes.byref(ov0))
             if ok:
                 self._locked = True
                 meta = json.dumps(
@@ -267,7 +277,6 @@ class WinGpuLock:
                 self._fp.write(padded)
                 self._fp.flush()
                 return True
-            err = ctypes.get_last_error()
             if fail_immediately or time.monotonic() >= deadline:
                 self._fp.close()
                 self._fp = None
@@ -294,6 +303,10 @@ class WinGpuLock:
                     ov.Offset = self.LOCK_OFFSET
                     ov.OffsetHigh = 0
                     _K32.UnlockFileEx(self._handle(), 0, 1, 0, ctypes.byref(ov))
+                    ov0 = _OVERLAPPED_DUMMY()
+                    ov0.Offset = 0
+                    ov0.OffsetHigh = 0
+                    _K32.UnlockFileEx(self._handle(), 0, 4096, 0, ctypes.byref(ov0))
             finally:
                 self._locked = False
                 try:
@@ -1277,6 +1290,7 @@ class ManagedServer:
         self.server_log_path = out_dir / f"server_{label}.log"
         self.engine_log_path = out_dir / f"engine_{label}.log"
         self.cfg_path = out_dir / f"cfg_{label}.json"
+        self.last_args: list[str] = []
         self._log_fp = None
 
     def start(self, timeout_s: float = 300.0, sampler: WinTelemetrySampler | None = None) -> float:
@@ -1290,6 +1304,7 @@ class ManagedServer:
             *self.preset["args"],
             *self.extra_args,
         ]
+        self.last_args = list(args)
         cfg = {
             "exe": str(self.exe),
             "args": args,
@@ -1522,13 +1537,20 @@ def _pre_run_guard() -> None:
         raise RuntimeError(f"Aborting: GPU temp {nv['gpu_temp_c']} C >= {HARD_THERMAL_LIMIT_C} C")
 
 
+def _expert_tier_args(profile_mode: str, conv_args: list[str]) -> list[str]:
+    if profile_mode == "lock_only":
+        return ["--lock-experts", *conv_args]
+    extra = ["--ram-experts-mib", "4096", "--cold-lut", *conv_args]
+    if profile_mode == "pinned":
+        extra.append("--lock-experts")
+    return extra
+
+
 def run_scenario_a(
     job: wt.HANDLE | None, exe: Path, preset: dict[str, Any], pf: PromptFactory, out_dir: Path, profile_mode: str
 ) -> dict[str, Any]:
     _pre_run_guard()
-    extra = ["--ram-experts-mib", "4096", "--cold-lut", "--conversation-cache-mib", "auto"]
-    if profile_mode == "pinned":
-        extra.append("--lock-experts")
+    extra = _expert_tier_args(profile_mode, ["--conversation-cache-mib", "auto"])
 
     sampler = WinTelemetrySampler(out_dir / "timeseries_a_single_stream.csv", interval_s=0.5)
     srv = ManagedServer(job, exe, preset, extra, parallel=1, out_dir=out_dir, label="a_single_stream")
@@ -1563,6 +1585,7 @@ def run_scenario_a(
     preload_shr = sampler.preload_shared_mib()
     return {
         "scenario": "a_single_stream",
+        "engine_args": srv.last_args,
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "metrics": _agg_requests(reqs, wall_s=locals().get("run_wall")),
@@ -1629,6 +1652,7 @@ def run_scenario_b(
     return {
         "scenario": name,
         "batch": batch_n,
+        "engine_args": srv.last_args,
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "metrics": _agg_requests(all_reqs, wall_s=sum(round_walls) if round_walls else None),
@@ -1643,19 +1667,17 @@ def run_scenario_c(
     job: wt.HANDLE | None, exe: Path, preset: dict[str, Any], pf: PromptFactory, out_dir: Path, profile_mode: str
 ) -> dict[str, Any]:
     _pre_run_guard()
-    extra = [
-        "--ram-experts-mib",
-        "4096",
-        "--cold-lut",
-        "--conversation-cache-mib",
-        "4096",
-        "--conversation-cache-slots",
-        "4",
-        "--conversation-cache-min-free-mib",
-        "2560",
-    ]
-    if profile_mode == "pinned":
-        extra.append("--lock-experts")
+    extra = _expert_tier_args(
+        profile_mode,
+        [
+            "--conversation-cache-mib",
+            "4096",
+            "--conversation-cache-slots",
+            "4",
+            "--conversation-cache-min-free-mib",
+            "2560",
+        ],
+    )
 
     sampler = WinTelemetrySampler(out_dir / "timeseries_c_ram_pressure.csv", interval_s=0.5)
     srv = ManagedServer(job, exe, preset, extra, parallel=1, out_dir=out_dir, label="c_ram_pressure")
@@ -1713,6 +1735,7 @@ def run_scenario_c(
     preload_shr = sampler.preload_shared_mib()
     return {
         "scenario": "c_ram_pressure",
+        "engine_args": srv.last_args,
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "ram_hog_ready": hog_ready,
@@ -1792,6 +1815,7 @@ def run_scenario_d(
     hog_press_stats = hog.status_summary(since_mono=t_press0) if hog is not None else {}
     return {
         "scenario": "d_vram_pressure",
+        "engine_args": srv.last_args,
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "vram_hog_ready": hog_ready,
@@ -1981,6 +2005,7 @@ def run_scenario_d_dyn(
     }
     return {
         "scenario": "d_dyn_vram_pressure",
+        "engine_args": {"pool": srv_pool.last_args, "nonpool": srv_np.last_args},
         "load_s": round(load_pool_s, 2) if "load_pool_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "vram_hog_ready": hog_ready_pool,
@@ -1998,21 +2023,19 @@ def run_scenario_e(
     job: wt.HANDLE | None, exe: Path, preset: dict[str, Any], pf: PromptFactory, out_dir: Path, profile_mode: str
 ) -> dict[str, Any]:
     _pre_run_guard()
-    extra = [
-        "--ram-experts-mib",
-        "4096",
-        "--cold-lut",
-        "--conversation-cache-mib",
-        "4096",
-        "--conversation-cache-slots",
-        "3",
-        "--conversation-cache-min-free-mib",
-        "2560",
-        "--conversation-cache-min-tokens",
-        "1024",
-    ]
-    if profile_mode == "pinned":
-        extra.append("--lock-experts")
+    extra = _expert_tier_args(
+        profile_mode,
+        [
+            "--conversation-cache-mib",
+            "4096",
+            "--conversation-cache-slots",
+            "3",
+            "--conversation-cache-min-free-mib",
+            "2560",
+            "--conversation-cache-min-tokens",
+            "1024",
+        ],
+    )
 
     sampler = WinTelemetrySampler(out_dir / "timeseries_e_long_ctx.csv", interval_s=0.5)
     srv = ManagedServer(job, exe, preset, extra, parallel=1, out_dir=out_dir, label="e_long_ctx")
@@ -2087,6 +2110,7 @@ def run_scenario_e(
     preload_shr = sampler.preload_shared_mib()
     return {
         "scenario": "e_long_ctx",
+        "engine_args": srv.last_args,
         "load_s": round(load_s, 2) if "load_s" in locals() else None,
         "wall_s": round(time.monotonic() - t_wall0, 2),
         "metrics": _agg_requests(reqs, wall_s=locals().get("run_wall")),
@@ -2258,7 +2282,17 @@ def main() -> int:
     ap.add_argument("--model", choices=list(MODEL_PRESETS.keys()), default="qwen36")
     ap.add_argument("--exe", type=Path, help="Path to strata-poly.exe")
     ap.add_argument("--out", type=Path, help="Output directory for summary.json, report.md, timeseries_*.csv, and logs")
-    ap.add_argument("--profile-mode", choices=["baseline", "pinned"], default="baseline")
+    ap.add_argument("--profile-mode", choices=["baseline", "pinned", "lock_only"], default="baseline")
+    ap.add_argument(
+        "--no-lock-experts",
+        action="store_true",
+        help="Force --lock-experts off (equivalent to --profile-mode baseline when running pinned presets)",
+    )
+    ap.add_argument(
+        "--omit-threads",
+        action="store_true",
+        help="Omit hardcoded --threads from preset args so engine default_threads() runs live",
+    )
     ap.add_argument(
         "--scenarios",
         default="a,b2,b4,c,d,e",
@@ -2295,7 +2329,21 @@ def main() -> int:
         exe = args.exe.resolve()
         if not exe.exists():
             raise FileNotFoundError(f"strata-poly.exe not found: {exe}")
-        preset = MODEL_PRESETS[args.model]
+        preset = dict(MODEL_PRESETS[args.model])
+        if args.omit_threads:
+            orig_args = list(preset["args"])
+            filtered: list[str] = []
+            skip_next = False
+            for a in orig_args:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if a == "--threads":
+                    skip_next = True
+                    continue
+                filtered.append(a)
+            preset["args"] = filtered
+        effective_mode = "baseline" if (args.no_lock_experts and args.profile_mode == "pinned") else args.profile_mode
         if not preset["gguf"].exists():
             raise FileNotFoundError(f"Model GGUF not found: {preset['gguf']}")
 
@@ -2310,23 +2358,23 @@ def main() -> int:
             git_head = "unknown"
 
         results: list[dict[str, Any]] = []
-        with WinGpuLock(args.lock_file, owner=f"{args.lock_tag}:{args.profile_mode}"):
+        with WinGpuLock(args.lock_file, owner=f"{args.lock_tag}:{effective_mode}"):
             for key in selected:
-                print(f"[stress] === Running scenario {key} ({args.profile_mode}, model={args.model}) ===", flush=True)
+                print(f"[stress] === Running scenario {key} ({effective_mode}, model={args.model}, omit_threads={args.omit_threads}) ===", flush=True)
                 if key == "a":
-                    res = run_scenario_a(job, exe, preset, pf, out_dir, args.profile_mode)
+                    res = run_scenario_a(job, exe, preset, pf, out_dir, effective_mode)
                 elif key == "b2":
                     res = run_scenario_b(job, exe, preset, pf, out_dir, batch_n=2)
                 elif key == "b4":
                     res = run_scenario_b(job, exe, preset, pf, out_dir, batch_n=4)
                 elif key == "c":
-                    res = run_scenario_c(job, exe, preset, pf, out_dir, args.profile_mode)
+                    res = run_scenario_c(job, exe, preset, pf, out_dir, effective_mode)
                 elif key == "d":
                     res = run_scenario_d(job, exe, preset, pf, out_dir)
                 elif key == "d_dyn":
                     res = run_scenario_d_dyn(job, exe, preset, pf, out_dir)
                 elif key == "e":
-                    res = run_scenario_e(job, exe, preset, pf, out_dir, args.profile_mode)
+                    res = run_scenario_e(job, exe, preset, pf, out_dir, effective_mode)
                 else:
                     raise ValueError(f"Unknown scenario key: {key}")
                 results.append(res)
@@ -2340,7 +2388,8 @@ def main() -> int:
 
         summary = {
             "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "profile_mode": args.profile_mode,
+            "profile_mode": effective_mode,
+            "omit_threads": bool(args.omit_threads),
             "model": args.model,
             "gguf": str(preset["gguf"]),
             "exe": str(exe),

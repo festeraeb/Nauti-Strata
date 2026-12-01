@@ -23,6 +23,7 @@
 #include "strata/poly/cpu_topology.hpp"
 #include "strata/poly/kernels.hpp"
 #include "strata/poly/vram_budget.hpp"
+#include "strata/poly/vmm_rollback.hpp"
 #if defined(STRATA_GPU_METAL)
 #include "strata/core/conversation_memory.hpp"
 #include "strata/gpu/metal.hpp"
@@ -2088,12 +2089,22 @@ void Engine::cover(int64_t end) {
     prev_mapped.reserve(kv_.size());
     for (const Kv& k : kv_) prev_mapped.push_back(k.mapped);
     try {
-        for (Kv& k : kv_)
-            vmm_map(k, size(k), (size_t) ((kv_grow() + k.per - 1) / k.per) * k.bytes, "the attention cache");
+        map_ranges_with_rollback(
+            kv_.size(), prev_mapped,
+            [&](size_t i) {
+                vmm_map(kv_[i], size(kv_[i]), (size_t) ((kv_grow() + kv_[i].per - 1) / kv_[i].per) * kv_[i].bytes,
+                        "the attention cache");
+            },
+            [&]() {
+                if (st_) {
+                    (void) cudaStreamSynchronize(cs(st_));
+                    (void) cudaGetLastError();
+                }
+            },
+            [&](size_t i, size_t prev) {
+                if (kv_[i].mapped > prev) vmm_unmap(kv_[i], prev);
+            });
     } catch (const std::exception& e) {
-        for (size_t i = 0; i < kv_.size(); ++i) {
-            if (kv_[i].mapped > prev_mapped[i]) vmm_unmap(kv_[i], prev_mapped[i]);
-        }
         throw KvFull(e.what());
     }
     kv_rows_ = rows;
@@ -4443,7 +4454,7 @@ void Engine::load(const Options& o) {
             uint64_t req_bytes = 0;
             for (const auto& rg : lock_regions) req_bytes += rg.second;
             const auto lr = strata::platform::lock_resident_ranges(lock_regions);
-            pinned_host_ranges_ = std::move(lock_regions);
+            pinned_host_ranges_ = lr.locked_ranges;
             std::fprintf(stderr, "strata-poly: pinned host cold buffers: %llu / %llu MiB (%s)\n",
                          (unsigned long long) (lr.locked_bytes >> 20), (unsigned long long) (req_bytes >> 20),
                          lr.note.c_str());

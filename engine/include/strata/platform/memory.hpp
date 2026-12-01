@@ -17,6 +17,7 @@ struct LockResult {
     bool ok = false;
     uint64_t locked_bytes = 0;   ///< may be less than requested; the rest stays pageable
     std::string note;            ///< what was done or why it failed, for the startup print
+    std::vector<std::pair<void*, uint64_t>> locked_ranges;  ///< exact page-aligned locked extents (coalesced)
 };
 
 /// Lock [p, p + bytes) into physical memory. Partial success is reported, not hidden.
