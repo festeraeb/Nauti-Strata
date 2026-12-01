@@ -190,7 +190,7 @@ void mix(const InkStates& states, const float* const* query, int n_query, float*
         refs[k] = states.p[s]; modes[k] = gpu::metal::Access::R; sizes[k] = vec_b; ++k;
     }
     for (int j = 0; j < jobs; ++j) {
-        refs[k] = query[j]; modes[k] = gpu::metal::Access::R; sizes[k] = vec_b; ++k;
+        refs[k] = query[j]; modes[k] = gpu::metal::Access::R; sizes[k] = 4ULL * size_t(n_embd) * size_t(n_query); ++k;
         for (int q = 0; q < n_query; ++q) {
             refs[k] = out[j * n_query + q]; modes[k] = gpu::metal::Access::W; sizes[k] = vec_b; ++k;
         }
@@ -469,11 +469,12 @@ void ink_conv_few(const InkConv& a, const InkConv& b, int channels, int heads, i
     const size_t row_b = 4ULL * size_t(channels) * size_t(rows);
     const size_t st_b = 4ULL * size_t(channels) * size_t(taps);
     const size_t w_b = 4ULL * size_t(channels) * size_t(taps);
+    const size_t dyn_b = 4ULL * size_t(rows) * size_t(heads) * size_t(taps);
     for (int j = 0; j < nj; ++j) {
         modes[8 * j] = gpu::metal::Access::R; sizes[8 * j] = row_b;
         modes[8 * j + 1] = gpu::metal::Access::RW; sizes[8 * j + 1] = st_b;
         modes[8 * j + 2] = gpu::metal::Access::R; sizes[8 * j + 2] = w_b;
-        modes[8 * j + 3] = gpu::metal::Access::R; sizes[8 * j + 3] = jobs[j]->dyn ? row_b : 0ULL;
+        modes[8 * j + 3] = gpu::metal::Access::R; sizes[8 * j + 3] = jobs[j]->dyn ? dyn_b : 0ULL;
         modes[8 * j + 4] = gpu::metal::Access::W; sizes[8 * j + 4] = row_b;
         modes[8 * j + 5] = gpu::metal::Access::W; sizes[8 * j + 5] = 0ULL;
         modes[8 * j + 6] = jobs[j]->acc ? gpu::metal::Access::RW : gpu::metal::Access::R; sizes[8 * j + 6] = row_b;
@@ -501,7 +502,8 @@ void ink_conv(const float* x, float* state, const float* w, const float* dyn, fl
     a.f[0] = conv_norm(dyn, taps);
     const gpu::metal::Access m_rows[5] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R,
                                         gpu::metal::Access::R, gpu::metal::Access::W};
-    const size_t s_rows[5] = {row_b, st_b, 4ULL * size_t(channels) * size_t(taps), dyn ? row_b : 0ULL, row_b};
+    const size_t s_rows[5] = {row_b, st_b, 4ULL * size_t(channels) * size_t(taps),
+                              dyn ? 4ULL * size_t(rows) * size_t(heads) * size_t(taps) : 0ULL, row_b};
     run("ink_conv_rows", a, stream, {blocks((size_t) rows * channels, 256), 1, 1}, 256, 0,
         {a.p, 5, true, nullptr, m_rows, s_rows});
     Args t;
@@ -534,7 +536,7 @@ void ink_moe_conv_add(const float* x, const float* w, const float* scale, const 
                                    gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::RW,
                                    gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::RW};
     const size_t ch_b = 4ULL * size_t(channels);
-    const size_t sz[9] = {ch_b * size_t(n_used), 0ULL, 4ULL * size_t(n_used), 4ULL * size_t(n_used), ch_b,
+    const size_t sz[9] = {ch_b * size_t(n_used), 0ULL, 0ULL, 4ULL * size_t(n_used), ch_b,
                           ch_b * size_t(taps), ch_b * size_t(taps), ch_b, ch_b};
     run("ink_moe_conv_add", g, stream, {blocks((size_t) channels, 32), 1, 1}, 32, 0, {g.p, 9, true, nullptr, m, sz});
 }
@@ -555,7 +557,7 @@ void ink_moe_conv_add_rows(const float* x, const float* w, const float* scale, c
                                     gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::RW,
                                     gpu::metal::Access::W};
     const size_t row_b = 4ULL * size_t(channels) * size_t(rows);
-    const size_t sz[10] = {row_b * size_t(n_used), 0ULL, 4ULL * size_t(n_used) * size_t(rows), 4ULL * size_t(n_used) * size_t(rows), row_b,
+    const size_t sz[10] = {row_b * size_t(n_used), 0ULL, 0ULL, 4ULL * size_t(n_used) * size_t(rows), row_b,
                            4ULL * size_t(channels) * size_t(taps), 4ULL * size_t(channels) * size_t(taps), row_b, row_b, 0ULL};
     run("ink_moe_conv_add_rows", g, stream, {blocks((size_t) channels, 32), 1, 1}, 32, 0, {g.p, 10, true, nullptr, m, sz});
 }
@@ -570,7 +572,7 @@ void ink_moe_sum_rows(const float* x, const float* w, const float* scale, const 
     const gpu::metal::Access m[5] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R,
                                    gpu::metal::Access::R, gpu::metal::Access::W};
     const size_t row_b = 4ULL * size_t(channels) * size_t(rows);
-    const size_t sz[5] = {row_b * size_t(n_used), 0ULL, 4ULL * size_t(n_used) * size_t(rows), 4ULL * size_t(n_used) * size_t(rows), row_b};
+    const size_t sz[5] = {row_b * size_t(n_used), 0ULL, 0ULL, 4ULL * size_t(n_used) * size_t(rows), row_b};
     run("ink_moe_sum_rows", g, stream, {blocks((size_t) rows * channels, 64), 1, 1}, 64, 0, {g.p, 5, true, nullptr, m, sz});
 }
 
@@ -610,7 +612,7 @@ void ink_conv_mix(const float* x, float* state, const float* w, float* ao, float
     size_t sizes[20];
     size_t nr = 0;
     for (int s = 0; s < states.n; ++s) { refs[nr] = states.p[s]; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr; }
-    refs[nr] = query; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr;
+    refs[nr] = query; modes[nr] = gpu::metal::Access::R; sizes[nr] = 4ULL * size_t(n_embd) * size_t(n_query); ++nr;
     for (int j = 0; j < n_query; ++j) { refs[nr] = out[j]; modes[nr] = gpu::metal::Access::W; sizes[nr] = vec_b; ++nr; }
     if (norm_w) { refs[nr] = norm_w; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr; }
     if (norm_out) { refs[nr] = norm_out; modes[nr] = gpu::metal::Access::W; sizes[nr] = vec_b; ++nr; }
@@ -661,7 +663,7 @@ void ink_conv_mix_rows(const float* x, const float* state, const float* w, float
     size_t sizes[20];
     size_t nr = 0;
     for (int s = 0; s < states.n; ++s) { refs[nr] = states.p[s]; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr; }
-    refs[nr] = query; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr;
+    refs[nr] = query; modes[nr] = gpu::metal::Access::R; sizes[nr] = 4ULL * size_t(n_embd) * size_t(n_query); ++nr;
     for (int j = 0; j < n_query; ++j) { refs[nr] = out[j]; modes[nr] = gpu::metal::Access::W; sizes[nr] = vec_b; ++nr; }
     if (norm_w) { refs[nr] = norm_w; modes[nr] = gpu::metal::Access::R; sizes[nr] = 4ULL * size_t(n_embd); ++nr; }
     if (norm_out) { refs[nr] = norm_out; modes[nr] = gpu::metal::Access::W; sizes[nr] = vec_b; ++nr; }
@@ -742,14 +744,14 @@ void ink_moe_conv_mix(const float* x, const float* w, const float* scale, const 
     size_t sizes[23];
     size_t nr = 0;
     for (int s = 0; s < states.n; ++s) { refs[nr] = states.p[s]; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr; }
-    refs[nr] = query; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr;
+    refs[nr] = query; modes[nr] = gpu::metal::Access::R; sizes[nr] = 4ULL * size_t(n_embd) * size_t(n_query); ++nr;
     for (int j = 0; j < n_query; ++j) { refs[nr] = out[j]; modes[nr] = gpu::metal::Access::W; sizes[nr] = vec_b; ++nr; }
     if (norm_w) { refs[nr] = norm_w; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b; ++nr; }
     if (norm_out) { refs[nr] = norm_out; modes[nr] = gpu::metal::Access::W; sizes[nr] = vec_b; ++nr; }
     if (q8) { refs[nr] = q8; modes[nr] = gpu::metal::Access::W; sizes[nr] = kernels::native_q8_1_bytes(n_embd, 1); ++nr; }
     refs[nr] = x; modes[nr] = gpu::metal::Access::R; sizes[nr] = vec_b * size_t(n_used); ++nr;
     refs[nr] = w; modes[nr] = gpu::metal::Access::R; sizes[nr] = 0ULL; ++nr;
-    refs[nr] = scale; modes[nr] = gpu::metal::Access::R; sizes[nr] = 4ULL * size_t(n_used); ++nr;
+    refs[nr] = scale; modes[nr] = gpu::metal::Access::R; sizes[nr] = 0ULL; ++nr;
     refs[nr] = ids; modes[nr] = gpu::metal::Access::R; sizes[nr] = 4ULL * size_t(n_used); ++nr;
     refs[nr] = fo; modes[nr] = gpu::metal::Access::W; sizes[nr] = vec_b; ++nr;
     refs[nr] = state; modes[nr] = gpu::metal::Access::RW; sizes[nr] = vec_b * size_t(taps); ++nr;
@@ -867,7 +869,7 @@ void ink_qkv_win(const InkQkv& q, int rows, float* ksnap, float* vsnap, size_t s
     const size_t st_b = 4ULL * size_t(q.n_kv) * size_t(q.dim) * size_t(q.taps);
     const gpu::metal::Access modes[19] = {
         gpu::metal::Access::RW, gpu::metal::Access::R, gpu::metal::Access::RW, gpu::metal::Access::R,
-        gpu::metal::Access::R,  gpu::metal::Access::R, gpu::metal::Access::R,  gpu::metal::Access::R,
+        gpu::metal::Access::R,  gpu::metal::Access::R, gpu::metal::Access::RW, gpu::metal::Access::RW,
         gpu::metal::Access::R,  gpu::metal::Access::R, gpu::metal::Access::R,  gpu::metal::Access::R,
         gpu::metal::Access::W,  gpu::metal::Access::W, gpu::metal::Access::W,  gpu::metal::Access::W,
         gpu::metal::Access::R,  gpu::metal::Access::W, gpu::metal::Access::W};
@@ -979,7 +981,7 @@ void ink_defer_add_rows(const float* def, float* dst, const float* prev_w, const
     modes[0] = gpu::metal::Access::R; sizes[0] = row_b;
     modes[1] = gpu::metal::Access::RW; sizes[1] = row_b;
     modes[2] = gpu::metal::Access::R; sizes[2] = st_b;
-    for (int t = 0; t < rows; ++t) { modes[3 + t] = gpu::metal::Access::R; sizes[3 + t] = st_b; }
+    for (int t = 0; t < rows; ++t) { modes[3 + t] = gpu::metal::Access::RW; sizes[3 + t] = st_b; }
     run("ink_defer_add_rows", a, stream, {blocks((size_t) channels, 256), uint32_t(rows), 1}, 256, 0,
         {a.p, size_t(3 + rows), true, nullptr, modes, sizes});
 }
@@ -1348,9 +1350,9 @@ void ds_block_in(float* x, const float* mask, int n, int rows, const DsPos& p, c
     a.pos = p.pos0;
     const gpu::metal::Access m[8] = {
         gpu::metal::Access::RW, gpu::metal::Access::R, gpu::metal::Access::R,  gpu::metal::Access::R,
-        gpu::metal::Access::W,  gpu::metal::Access::R, gpu::metal::Access::R,  gpu::metal::Access::W};
+        gpu::metal::Access::W,  gpu::metal::Access::W, gpu::metal::Access::R,  gpu::metal::Access::W};
     const size_t sz[8] = {4ULL * size_t(n) * size_t(rows), 0ULL, p.at ? 16ULL * size_t(rows) : 0ULL, 0ULL,
-                          state ? 4ULL * size_t(rank) : 0ULL, 0ULL, 0ULL, 0ULL};
+                          state ? 4ULL * size_t(rank) : 0ULL, prev ? 4ULL : 0ULL, 0ULL, 0ULL};
     ds_elem(a, 1, (size_t) n, stream, {a.p, 8, true, nullptr, m, sz});
 }
 

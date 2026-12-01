@@ -251,6 +251,7 @@ struct GraphExecImpl {
     std::vector<std::shared_ptr<ResourceHold>> holds;
     std::shared_ptr<ResourceHold> unique_hold;
     std::vector<GraphExecSeg> segments;
+    std::vector<std::shared_ptr<EventState>> wait_events;
     bool has_icb = false;
 };
 
@@ -1031,8 +1032,8 @@ Error encode_dispatch(StreamImpl* s, const Op& o, bool skip_direct_use_hold = fa
     return kSuccess;
 }
 
-void flush_event_owner(const std::shared_ptr<EventState>& e, StreamImpl* exclude = nullptr) {
-    if (!e) return;
+bool flush_event_owner(const std::shared_ptr<EventState>& e, StreamImpl* exclude = nullptr) {
+    if (!e) return false;
     uint64_t owner_id = 0, val = 0;
     std::shared_ptr<Completion> comp;
     {
@@ -1041,18 +1042,30 @@ void flush_event_owner(const std::shared_ptr<EventState>& e, StreamImpl* exclude
         val = e->value;
         comp = e->completion;
     }
-    if (!owner_id || !comp || (comp->timeline && comp->timeline->signaledValue() >= val)) return;
+    if (!owner_id || !comp) return false;
+    if (comp->timeline && comp->timeline->signaledValue() >= val) return true;
     std::shared_ptr<StreamImpl> owner;
     {
         std::lock_guard<std::recursive_mutex> lock(rt().streams_mu);
         auto it = rt().streams.find(owner_id);
         if (it != rt().streams.end()) owner = it->second;
     }
-    if (!owner || owner.get() == exclude) return;
-    std::lock_guard<std::recursive_mutex> slock(owner->mu);
-    if (!owner->destroyed && owner->cb && owner->submitted < val) {
-        flush(owner.get(), FlushReason::RecordEvent);
+    if (!owner || owner.get() == exclude) return false;
+    bool flushed = false;
+    {
+        std::lock_guard<std::recursive_mutex> slock(owner->mu);
+        if (!owner->destroyed && owner->cb && owner->submitted < val) {
+            flush(owner.get(), FlushReason::RecordEvent);
+        }
+        flushed = owner->submitted >= val;
     }
+    if (flushed) {
+        std::lock_guard<std::mutex> lock(e->mu);
+        if (e->owner_id == owner_id && e->value == val) {
+            e->owner_id = 0;
+        }
+    }
+    return flushed;
 }
 
 Error record_event(const std::shared_ptr<EventState>& e, StreamImpl* s) {
@@ -1067,31 +1080,56 @@ Error record_event(const std::shared_ptr<EventState>& e, StreamImpl* s) {
     }
     return kSuccess;
 }
-Error wait_event(StreamImpl* s, const std::shared_ptr<EventState>& e) {
+Error wait_event(StreamImpl* s, const std::shared_ptr<EventState>& e,
+                 std::unique_lock<std::recursive_mutex>* stream_lock = nullptr) {
     if (!e) return kSuccess;
-    uint64_t val = 0, owner_id = 0;
-    std::shared_ptr<Completion> comp;
-    {
-        std::lock_guard<std::mutex> lock(e->mu);
-        val = e->value;
-        owner_id = e->owner_id;
-        comp = e->completion;
+    for (;;) {
+        uint64_t val = 0, owner_id = 0;
+        std::shared_ptr<Completion> comp;
+        {
+            std::lock_guard<std::mutex> lock(e->mu);
+            val = e->value;
+            owner_id = e->owner_id;
+            comp = e->completion;
+        }
+        if (val == 0 || owner_id == s->id) return kSuccess;
+        if (comp && comp->timeline && comp->timeline->signaledValue() >= val) return kSuccess;
+        if (!owner_id || !stream_lock) {
+            if (!comp || !comp->timeline) return kSuccess;
+            end_encoder(s);
+            open_cb(s)->encodeWait(comp->timeline, val);
+            return kSuccess;
+        }
+        stream_lock->unlock();
+        const bool progress = flush_event_owner(e, s);
+        stream_lock->lock();
+        if (s->destroyed) return kSuccess;
+        if (!progress) {
+            std::shared_ptr<Completion> cur_comp;
+            bool same = false;
+            {
+                std::lock_guard<std::mutex> lock(e->mu);
+                same = (e->owner_id == owner_id && e->value == val);
+                cur_comp = e->completion;
+            }
+            if (same) {
+                if (!cur_comp || !cur_comp->timeline) return kSuccess;
+                end_encoder(s);
+                open_cb(s)->encodeWait(cur_comp->timeline, val);
+                return kSuccess;
+            }
+        }
     }
-    if (val == 0 || owner_id == s->id) return kSuccess;
-    if (comp && comp->timeline && comp->timeline->signaledValue() >= val) return kSuccess;
-    if (owner_id) flush_event_owner(e, s);
-    end_encoder(s);
-    open_cb(s)->encodeWait(comp->timeline, val);
-    return kSuccess;
 }
 
-Error run_op(StreamImpl* s, const Op& o, bool skip_direct_use_hold = false) {
+Error run_op(StreamImpl* s, const Op& o, bool skip_direct_use_hold = false,
+             std::unique_lock<std::recursive_mutex>* stream_lock = nullptr) {
     switch (o.kind) {
         case Op::Dispatch: return encode_dispatch(s, o, skip_direct_use_hold);
         case Op::Copy: return encode_copy(s, o.dst, o.src, o.bytes);
         case Op::Fill: return encode_fill(s, o.dst, o.value, o.bytes);
         case Op::Record: return record_event(o.ev, s);
-        case Op::Wait: return wait_event(s, o.ev);
+        case Op::Wait: return wait_event(s, o.ev, stream_lock);
         case Op::Submit: flush(s, FlushReason::Submit); return kSuccess;
         case Op::ParallelBegin:
             if (__builtin_expect(rt().prof.level > 0, 0)) {
@@ -1399,8 +1437,14 @@ Error stream_wait_event(Stream st, Event e, unsigned) {
         }
     }
     flush_event_owner(e->state, s);
-    std::lock_guard<std::recursive_mutex> stream_lock(s->mu);
-    return wait_event(s, e->state);
+    std::unique_lock<std::recursive_mutex> stream_lock(s->mu);
+    if (s->rec) {
+        Op o;
+        o.kind = Op::Wait; o.ev = e->state;
+        s->rec->ops.push_back(std::move(o));
+        return kSuccess;
+    }
+    return wait_event(s, e->state, &stream_lock);
 }
 Error launch_host_func(Stream st, HostFn fn, void* arg) {
     StreamImpl* s = S(st);
@@ -1641,7 +1685,13 @@ bool build_icb_segment(GraphExecImpl& gx, size_t begin, size_t end, GraphExecSeg
 }  // namespace
 
 Error graph_instantiate(GraphExec* x, Graph g) {
-    auto* gx = new GraphExecImpl{g->ops, g->holds, build_unique_hold(g->ops, g->holds), {}, false};
+    auto* gx = new GraphExecImpl{g->ops, g->holds, build_unique_hold(g->ops, g->holds), {}, {}, false};
+    for (const Op& o : gx->ops) {
+        if (o.kind == Op::Wait && o.ev &&
+            std::find(gx->wait_events.begin(), gx->wait_events.end(), o.ev) == gx->wait_events.end()) {
+            gx->wait_events.push_back(o.ev);
+        }
+    }
     if (icb_enabled() && rt().prof.level < 2 && !gx->ops.empty()) {
         size_t i = 0;
         const size_t n = gx->ops.size();
@@ -1694,11 +1744,22 @@ Error graph_instantiate(GraphExec* x, Graph g) {
 }
 Error graph_launch(GraphExec x, Stream st) {
     StreamImpl* s = S(st);
-    std::lock_guard<std::recursive_mutex> stream_lock(s->mu);
+    std::unique_lock<std::recursive_mutex> stream_lock(s->mu);
     if (s->rec) {   // a graph launched into a capture becomes part of it (CUDA: a child graph)
         s->rec->ops.insert(s->rec->ops.end(), x->ops.begin(), x->ops.end());
         s->rec->holds.insert(s->rec->holds.end(), x->holds.begin(), x->holds.end());
         return kSuccess;
+    }
+    if (!x->wait_events.empty()) {
+        stream_lock.unlock();
+        for (const auto& ev : x->wait_events) flush_event_owner(ev, s);
+        stream_lock.lock();
+        if (s->destroyed) return kSuccess;
+        if (s->rec) {
+            s->rec->ops.insert(s->rec->ops.end(), x->ops.begin(), x->ops.end());
+            s->rec->holds.insert(s->rec->holds.end(), x->holds.begin(), x->holds.end());
+            return kSuccess;
+        }
     }
     Runtime& r = rt();
     const int prof_lvl = r.prof.level;
@@ -1717,7 +1778,7 @@ Error graph_launch(GraphExec x, Stream st) {
             if (!seg.is_icb) {
                 for (size_t i = seg.op_begin; i < seg.op_end; ++i) {
                     if (x->ops[i].kind == Op::Dispatch) ensure_graph_hold();
-                    const Error e = run_op(s, x->ops[i], true);
+                    const Error e = run_op(s, x->ops[i], true, &stream_lock);
                     if (e != kSuccess) {
                         s->hs.reset();
                         return e;
@@ -1855,7 +1916,7 @@ Error graph_launch(GraphExec x, Stream st) {
     }
     for (const Op& o : x->ops) {
         if (o.kind == Op::Dispatch) ensure_graph_hold();
-        const Error e = run_op(s, o, true);
+        const Error e = run_op(s, o, true, &stream_lock);
         if (e != kSuccess) {
             s->hs.reset();
             return e;
