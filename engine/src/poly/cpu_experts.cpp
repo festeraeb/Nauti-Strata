@@ -2,6 +2,7 @@
 #include "cpu_experts.hpp"
 
 #include "strata/platform/cpu_relax.hpp"
+#include "strata/poly/cpu_topology.hpp"
 #include "strata/quant/act.hpp"
 #include "strata/quant/dot.hpp"
 #include "strata/quant/fp16.hpp"
@@ -24,7 +25,7 @@ constexpr int kRowsPerTask = 32;
 constexpr int kRowsStep = 4;   // a gate and up task's rows are a multiple of this, from it up to kRowsPerTask
 constexpr int kRowsPerDownTask = 16;
 constexpr int kRowsOnCaller = 4;   // up to this many rows' activations are quantized by the caller's thread
-constexpr int kSpinsBeforeSleep = 20000;   // about a millisecond of pause instructions
+constexpr int kSpinsBeforeSleep = 4000;   // short spin (~120-200 us) before sleeping so host/control threads aren't starved
 
 namespace Q = strata::quant;
 
@@ -174,6 +175,7 @@ bool Workers::drain(Batch& b) {
 // posted_ moves.  Going round the finished batch instead, the workers kept run() off the CPU for the rest of
 // their time slices, every batch.
 void Workers::loop(int i) {
+    lower_background_thread_priority();
     std::atomic<int>& busy = busy_[(size_t) i].on;
     int idle = 0;
     uint32_t seen = posted_.load() - 1;   // the count at which this worker last found nothing to do
@@ -241,6 +243,7 @@ Aside::~Aside() {
 // It pauses between functions, as an idle worker does, and sleeps once that has gone on for long: the next comes a
 // few hundred microseconds after the last while a model answers.
 void Aside::loop() {
+    lower_background_thread_priority();
     uint32_t seen = 0;
     int idle = 0;
     while (true) {

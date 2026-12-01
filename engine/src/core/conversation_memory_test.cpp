@@ -118,9 +118,64 @@ void evict_for_ram_cases() {
         check(!r.fits && r.evicted == 1 && !r.no_progress, "an unknown reading: refused (the old rule), not taken for no progress");
     }
 }
+void host_ram_pressure_policy_cases() {
+    constexpr uint64_t MiB = uint64_t(1) << 20;
+    check(host_ram_soft_floor(0) == 0, "zero floor gives zero soft floor");
+    check(host_ram_soft_floor(2560 * MiB) == 3072 * MiB, "2560 MiB floor gives 3072 MiB soft floor");
+    check(host_ram_soft_floor(1024 * MiB) == 1280 * MiB, "1024 MiB floor gives floor + floor/4 soft floor");
+
+    HostRamPressurePolicy disabled(0);
+    check(disabled.soft_floor_bytes() == 0 && !disabled.should_poll(HostRamPressurePolicy::Clock::now(), true),
+          "zero floor disables host RAM pressure polling");
+
+    HostRamPressurePolicy pol(2560 * MiB, std::chrono::milliseconds(250));
+    check(pol.soft_floor_bytes() == 3072 * MiB && pol.recover_bytes() == 3328 * MiB,
+          "policy computes soft floor and 256 MiB hysteresis recover threshold");
+
+    const auto t0 = HostRamPressurePolicy::Clock::now();
+    // Above soft floor: no pressure.
+    auto d = pol.evaluate(t0, 4096 * MiB);
+    check(d.polled && !d.under_pressure && !d.active, "above soft floor: healthy");
+
+    // Within 250 ms rate limit: skipped poll.
+    d = pol.evaluate(t0 + std::chrono::milliseconds(100), 2000 * MiB);
+    check(!d.polled && !d.under_pressure && !d.active, "rate-limited inside 250 ms window");
+
+    // At +250 ms below soft floor: triggers pressure and latches active_.
+    d = pol.evaluate(t0 + std::chrono::milliseconds(250), 2900 * MiB);
+    check(d.polled && d.under_pressure && d.active, "below soft floor triggers pressure and hysteresis latch");
+
+    // Recovery above soft_floor (3150 MiB) but below recover_bytes (3328 MiB): hysteresis stays latched.
+    d = pol.evaluate(t0 + std::chrono::milliseconds(500), 3150 * MiB);
+    check(d.polled && d.under_pressure && d.active, "hysteresis stays active below recover threshold");
+
+    // Recovery at recover_bytes (3328 MiB): clears latch.
+    d = pol.evaluate(t0 + std::chrono::milliseconds(750), 3328 * MiB);
+    check(d.polled && !d.under_pressure && !d.active, "recover threshold clears hysteresis latch");
+
+    // Forced poll ignores 250 ms window.
+    d = pol.evaluate(t0 + std::chrono::milliseconds(760), 2800 * MiB, true);
+    check(d.polled && d.under_pressure && d.active, "force=true bypasses 250 ms rate limit");
+
+    // Unknown sample keeps state safely without crashing.
+    d = pol.evaluate(t0 + std::chrono::milliseconds(1100), std::nullopt);
+    check(d.polled && !d.under_pressure && d.active, "nullopt preserves active latch safely");
+
+    // Near UINT64_MAX must saturate without unsigned wrap-around.
+    const uint64_t near_max = std::numeric_limits<uint64_t>::max() - 1024;
+    check(host_ram_soft_floor(near_max) == std::numeric_limits<uint64_t>::max(),
+          "host_ram_soft_floor saturates near UINT64_MAX");
+    HostRamPressurePolicy sat(near_max);
+    check(sat.soft_floor_bytes() == std::numeric_limits<uint64_t>::max(),
+          "HostRamPressurePolicy soft_floor saturates near UINT64_MAX");
+    check(sat.recover_bytes() == std::numeric_limits<uint64_t>::max(),
+          "HostRamPressurePolicy recover_bytes saturates near UINT64_MAX");
 }
 
+}  // namespace
+
 int main() {
+    host_ram_pressure_policy_cases();
     evict_for_ram_cases();
     for (const char* text : {"", "MemFree: 100 kB\n", "MemAvailable: -1 kB\n",
                             "MemAvailable: +1 kB\n", "MemAvailable: 1 MB\n",
@@ -159,6 +214,12 @@ int main() {
     check(auto_conversation_cache_mib(GiB(40), 2560) == 8192, "capped at 8 GiB");
     check(auto_conversation_cache_mib(GiB(1000), 0) == 8192, "a big server: still the cap");
     check(auto_conversation_cache_mib(GiB(40), 1000000) == 0, "a floor above the RAM: off, no underflow");
+    check(auto_conversation_cache_mib(std::numeric_limits<uint64_t>::max(), std::numeric_limits<int64_t>::min()) == 8192,
+          "negative min_free_mib clamps to 0 without signed overflow");
+    check(auto_conversation_cache_mib(std::numeric_limits<uint64_t>::max(), -1000) == 8192,
+          "small negative min_free_mib clamps to 0");
+    check(auto_conversation_cache_mib(std::numeric_limits<uint64_t>::max(), std::numeric_limits<int64_t>::max()) == 0,
+          "INT64_MAX min_free_mib yields 0");
     // Test the real provider without assuming any particular amount of free RAM.
     const auto available = available_host_bytes();
     check(!available || conversation_memory_admit(available, 0, 0), "provider returns bytes or unknown");

@@ -1121,7 +1121,9 @@ class StrataEngine:
         # (its flag leaked) and would keep every later request waiting for a slot that nothing will free.
         self.slot_claims: set[int] = set()
         self.slot_releasing: set[int] = set()
+        self.slot_parked: set[int] = set()
         self._orphan_seen: dict[int, float] = {}
+        self._last_output_at = time.monotonic()
         # what each slot's sessions hold (prompt + every token a window fed), so a conversation's next turn goes to
         # the slot that has its start (the engine checks it again); when the slot was last used
         self.slot_held: list[list[int]] = [[] for _ in range(self.batch)]
@@ -1153,6 +1155,8 @@ class StrataEngine:
         log = getattr(self, "log", None)                # retain this process's log across a restart
         line = None
         for line in proc.stdout:
+            if self.proc is proc:
+                self._last_output_at = time.monotonic()
             # stderr already reaches the log; native ERR diagnostics use the protocol pipe.
             if line.startswith("ERR ") and log not in (None, subprocess.DEVNULL):
                 try:
@@ -1661,7 +1665,7 @@ class StrataEngine:
                     self.slot_cv.notify_all()
         threading.Thread(target=run, daemon=True).start()
 
-    def _control(self, cancel, on_token, stop_when=None, on_quiet=None, want_lp=False, lines_q=None):
+    def _control(self, cancel, on_token, stop_when=None, on_quiet=None, want_lp=False, lines_q=None, phase="prefill"):
         """Reads the control lines of the request on them (GEN / BGEN), yielding None heartbeats.  Calls on_token(id)
         for each `T`; returns ("done", None) at DONE, or ("badm", continues) at BADM (after DONE).  `stop_when()`
         true sends STOP once (the request is then read to its DONE).  `on_quiet()` runs whenever the engine has been
@@ -1672,6 +1676,9 @@ class StrataEngine:
         line here, for the request itself (its own lines: the engine's is shared by the slots' readers)."""
         stopped = False
         beat = time.monotonic()
+        heard = beat
+        cur_phase = phase
+        stall_state: dict = {}
         held = NO_LINE                               # a line read while looking for a token's LP line
         lines_q = self.lines if lines_q is None else lines_q   # #4451: the request's own engine's lines (a restart makes new ones)
 
@@ -1690,6 +1697,9 @@ class StrataEngine:
                     if cancel.is_set() and not stopped:
                         send_stop()
                         stopped = True
+                    stall_s = ENGINE_STALL_S or 0.0
+                    if stall_s > 0:
+                        self._stall_check(heard, stall_state, stall_s, phase=cur_phase)
                     if on_quiet is not None:
                         on_quiet()
                     if time.monotonic() - beat >= 10.0:
@@ -1697,11 +1707,15 @@ class StrataEngine:
                         yield None
                     continue
             beat = time.monotonic()
+            heard = beat
+            if stall_state:
+                stall_state.clear()
             if line is None:
                 raise self._engine_died()
             if not line.startswith(("PP ", "INFO")):
                 btrace("ctl<", self._ctl_mode, line.strip()[:60])
             if line.startswith("T "):
+                cur_phase = "decode"
                 t = int(line[2:])
                 if want_lp:
                     # the engine writes the token and its LP line in one flush: the next line is that one, or a
@@ -1926,39 +1940,41 @@ class StrataEngine:
         self.slot_claims.add(slot)
         self._orphan_seen.pop(slot, None)
 
-    BGEN_REFUSALS_MAX = 6    # #1994: how often one request tries another slot after the engine refused a BGEN
-    SLOT_PARK_S = 2.0        # ... and how long a refused slot stays out of the picks
+    BGEN_REFUSALS_MAX = 16   # #1994: how often one request tries another slot after the engine refused a BGEN
+    SLOT_PARK_S = 2.0        # ... and default park duration when delay_s is not specified
 
-    def _park_slot(self, slot: int) -> None:
-        """#1994: the engine refused a BGEN for `slot`.  Keep it busy here for SLOT_PARK_S (no request owns it), then
-        give it back: the engine's view has caught up, or the next refusal parks it again."""
+    def _park_slot(self, slot: int, delay_s: float | None = None) -> None:
+        """#1994: the engine refused a BGEN for `slot`.  Keep it parked (and immune to orphan reaping) with backoff,
+        then give it back: the engine's view has caught up, or the next refusal parks it again."""
+        parked = self.__dict__.setdefault("slot_parked", set())
+        delay = float(self.SLOT_PARK_S if delay_s is None else delay_s)
         with self.slot_cv:
             self.slot_claims.discard(slot)
             self.slot_busy[slot] = True
+            parked.add(slot)
             self._orphan_seen.pop(slot, None)
         busy = self.slot_busy
 
         def free():
             with self.slot_cv:
+                parked.discard(slot)
                 if slot not in self.slot_claims and slot not in self.slot_releasing:
                     busy[slot] = False
                 self.slot_cv.notify_all()
-        t = threading.Timer(self.SLOT_PARK_S, free)
+        t = threading.Timer(delay, free)
         t.daemon = True
         t.start()
 
     ORPHAN_SLOT_S = 3.0   # #1603: a busy flag nobody owns this long is a leak and is given back
 
     def _reap_orphan_slots(self) -> list[int]:
-        """#1603: free the slots whose busy flag has no owner (no request holds or reserves them and no BDONE wait is
-        running for them).  The caller holds slot_cv.  A flag that leaked kept every later request waiting for a slot
-        that nothing would free - with nothing running, nothing queued and nothing for the frozen-engine check to see.
-        A slot is only given back after it has looked ownerless for ORPHAN_SLOT_S, so a flag set a moment before its
-        owner registers is never taken."""
+        """#1603: free the slots whose busy flag has no owner (no request holds or reserves them, no BDONE wait is
+        running for them, and not parked in backoff).  The caller holds slot_cv."""
         now = time.monotonic()
+        parked = self.__dict__.get("slot_parked") or ()
         freed = []
         for b, busy in enumerate(self.slot_busy):
-            if busy and b not in self.slot_claims and b not in self.slot_releasing:
+            if busy and b not in self.slot_claims and b not in self.slot_releasing and b not in parked:
                 first = self._orphan_seen.setdefault(b, now)
                 if now - first >= self.ORPHAN_SLOT_S:
                     self.slot_busy[b] = False
@@ -2279,7 +2295,7 @@ class StrataEngine:
                             if reserved is not None:
                                 self._send_for(born, f"BYIELD {reserved}")
                     for x in self._control(cancel, arrived, stop_when=others, on_quiet=give_way,
-                                           want_lp=want_lp, lines_q=lines_q):
+                                           want_lp=want_lp, lines_q=lines_q, phase="prefill"):
                         while pending:
                             t = pending.pop(0)
                             out.append(t)
@@ -2324,25 +2340,28 @@ class StrataEngine:
                             deadline = getattr(cancel, "_strata_queue_deadline", None)
                             if deadline is not None and time.monotonic() >= deadline:
                                 raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
-                            with self.slot_cv:
-                                slot = self.pick_slot(prompt)
-                                if slot is not None:
-                                    self._claim_slot(slot)
-                                    if admit_wait:
-                                        admit_wait = False
-                                        self.admitting = max(0, self.admitting - 1)
-                                        if PAR_COUNTERS:                # STRATA_PAR_COUNTERS=1: time spent waiting for a free slot
-                                            self.par_counters["queued"] += 1
-                                            self.par_counters["queue_wait_s"] += time.monotonic() - admit_since
-                                    break
-                                if not admit_wait:          # #1603: counted while it waits for a slot (it holds no
-                                    admit_wait, admit_since = True, time.monotonic()   # control lines then)
-                                    self.admitting += 1
                             if holding:
+                                with self.slot_cv:
+                                    slot = self.pick_slot(prompt)
+                                    if slot is not None:
+                                        self._claim_slot(slot)
+                                        if admit_wait:
+                                            admit_wait = False
+                                            self.admitting = max(0, self.admitting - 1)
+                                            if PAR_COUNTERS:                # STRATA_PAR_COUNTERS=1: time spent waiting for a free slot
+                                                self.par_counters["queued"] += 1
+                                                self.par_counters["queue_wait_s"] += time.monotonic() - admit_since
+                                        break
+                                    if not admit_wait:          # #1603: counted while it waits for a slot (it holds no
+                                        admit_wait, admit_since = True, time.monotonic()   # control lines then)
+                                        self.admitting += 1
                                 self.ctl.release()
                                 holding = False
                             with self.slot_cv:
                                 if self.pick_slot(prompt) is None:
+                                    if not admit_wait:          # #1603: counted while it waits for a slot (it holds no
+                                        admit_wait, admit_since = True, time.monotonic()   # control lines then)
+                                        self.admitting += 1
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
                                         # the stall check of #1317 only watches a request on the control lines; one
                                         # waiting here is covered by looking for a slot nobody owns, and by saying so
@@ -2422,7 +2441,7 @@ class StrataEngine:
                             live["prompt_read"] = self.progress[0]
                     try:
                         for x in self._control(cancel, arrived, on_quiet=lambda: (ask(), note_progress()),
-                                               want_lp=want_lp, lines_q=lines_q):
+                                               want_lp=want_lp, lines_q=lines_q, phase="admit"):
                             while pending:
                                 t = pending.pop(0)
                                 out.append(t)
@@ -2434,7 +2453,7 @@ class StrataEngine:
                     except ValueError as e:
                         # #1994: the engine says this slot is not free (its view and ours differ for a moment, or a
                         # slot it still holds).  That is not the request's fault and nothing was read: park the slot
-                        # for a moment (busy here too), and wait for another one - never a 400 for the conversation.
+                        # with exponential backoff, release ctl if no other slot is immediately free, and retry.
                         if not (self._ctl_erred and str(e).startswith("BGEN:") and left >= 1 and not cancel.is_set()):
                             raise
                         refused += 1
@@ -2447,8 +2466,14 @@ class StrataEngine:
                         self.slot_held[slot] = []
                         phase = "none"
                         self._ctl_erred = False
-                        self._park_slot(slot)
+                        backoff_s = min(4.0, 0.5 * (2 ** min(refused - 1, 3)))
+                        self._park_slot(slot, delay_s=backoff_s)
                         slot = None
+                        with self.slot_cv:
+                            has_free = self.pick_slot(prompt) is not None
+                        if not has_free and holding:
+                            self.ctl.release()
+                            holding = False
                         continue
                     cont = bool(self._ctl_result and self._ctl_result[1])
                     admission_pending = cont
@@ -2475,9 +2500,12 @@ class StrataEngine:
                             generated=len(out))
                 gen0 = len(out) - 1 if adm_tok else len(out)   # the admission's own token: the slot feeds it first
                 going_solo = False
+                slot_heard = time.monotonic()
+                slot_stall_state: dict = {}
                 while True:
                     try:
-                        line = sq[slot].get(timeout=10.0)
+                        poll_s = 0.25 if getattr(cancel, "_fast_poll", False) else 10.0
+                        line = sq[slot].get(timeout=poll_s)
                     except queue.Empty:
                         if self.gen != born:                # #4451: the engine it was admitted on is gone (and so is its slot)
                             phase = "none"
@@ -2485,8 +2513,21 @@ class StrataEngine:
                         if cancel.is_set() and not stop_sent:
                             self._send_for(born, f"BSTOP {slot}")
                             stop_sent = True
+                        stall_s = ENGINE_STALL_S or 0.0
+                        if stall_s > 0:
+                            self._stall_check(slot_heard, slot_stall_state, stall_s, phase="decode")
+                            slot_age = time.monotonic() - slot_heard
+                            if getattr(self, "_last_output_at", 0.0) > slot_heard and slot_age >= stall_s * 2.0:
+                                phase = "none"
+                                raise self._silent(
+                                    f"batch slot {slot} produced no output for {slot_age:.0f} s "
+                                    "while other engine output continued (frozen slot; STRATA_ENGINE_STALL_S sets this)"
+                                )
                         yield None
                         continue
+                    slot_heard = time.monotonic()
+                    if slot_stall_state:
+                        slot_stall_state.clear()
                     if line is None:
                         phase = "none"
                         raise self._engine_died()
@@ -2782,17 +2823,36 @@ class StrataEngine:
         allow = silence + min(len(ids), PP_CHUNK_MAX) / PP_FLOOR_TOK_S if silence > 0 else 0.0
         heard, read_to = time.monotonic(), 0
         beat = heard
+        solo_phase = "prefill"
         stall_s = ENGINE_STALL_S or 0.0
         stall_state: dict = {}
+        silence_grace_cap = max(allow, silence)
+        silence_grace_used = 0.0
+        last_silence_act = self._activity() if allow > 0 else None
         try:
             while True:
                 wait = 10.0
                 if allow > 0:
                     wait = min(wait, allow - (time.monotonic() - heard))
                     if wait <= 0:
-                        done = True                       # no STOP and no drain: nothing is listening
-                        raise self._silent(f"the engine said nothing for {time.monotonic() - heard:.0f} s during "
-                                           "the request")
+                        if silence_grace_used < silence_grace_cap:
+                            cur_act = self._activity()
+                            try:
+                                gpu_working = bool(self.gpu_busy()) if self.gpu_busy is not None else False
+                            except Exception:  # noqa: BLE001
+                                gpu_working = False
+                            if (last_silence_act is not None and cur_act is not None and
+                                    not engine_frozen(last_silence_act, cur_act)) or gpu_working:
+                                ext = min(max(silence, 10.0), silence_grace_cap - silence_grace_used)
+                                if ext > 0:
+                                    silence_grace_used += ext
+                                    allow += ext
+                                    last_silence_act = cur_act
+                                    wait = min(10.0, allow - (time.monotonic() - heard))
+                        if wait <= 0:
+                            done = True                   # no STOP and no drain: nothing is listening
+                            raise self._silent(f"the engine said nothing for {time.monotonic() - heard:.0f} s during "
+                                               "the request")
                 try:
                     if carry is not NO_LINE:              # the line read after a token for its LP line
                         line, carry = carry, NO_LINE
@@ -2804,7 +2864,7 @@ class StrataEngine:
                         return
                     if stall_s > 0:
                         try:
-                            self._stall_check(heard, stall_state, stall_s)
+                            self._stall_check(heard, stall_state, stall_s, phase=solo_phase)
                         except EngineSilent:
                             done = True                   # as above: nothing is listening
                             raise
@@ -2819,10 +2879,15 @@ class StrataEngine:
                     raise self._engine_died(proc0)
                 heard = time.monotonic()                  # any line is output: T, PP, RESUME, INFO ...
                 beat = heard
+                silence_grace_used = 0.0
+                if allow > 0:
+                    last_silence_act = self._activity()
                 if stall_state:
                     stall_state.clear()
                 if line.startswith("T "):
+                    solo_phase = "decode"
                     allow = silence
+                    silence_grace_cap = silence
                     if cancel.is_set():
                         return
                     t = int(line[2:])
@@ -2924,25 +2989,67 @@ class StrataEngine:
             if late is None or late.startswith(("DONE", "ERR")):
                 return
 
-    def _activity(self) -> tuple[float, int] | None:
-        """#1317: (CPU seconds, I/O bytes) the engine process has used so far, or None when they cannot be read."""
+    @staticmethod
+    def _hard_page_faults(pid: int, mi: Any) -> int | None:
+        if sys.platform.startswith("linux"):
+            try:
+                with open(f"/proc/{pid}/stat", "r", encoding="ascii") as f:
+                    raw = f.read()
+                rparen = raw.rfind(")")
+                if rparen >= 0:
+                    fields = raw[rparen + 2:].split()
+                    if len(fields) > 9:
+                        return int(fields[9])   # field 12: majflt (hard page faults only)
+            except OSError:
+                return None
+            return None
+        if sys.platform == "darwin":
+            pageins = getattr(mi, "pageins", None)
+            return int(pageins) if pageins is not None else None
+        # Windows: GetProcessMemoryInfo().PageFaultCount includes soft demand-zero faults, and
+        # per-process hard faults require elevated ETW. Omit element 3 so Windows relies on
+        # cpu_times() + io_counters() (which captures Engine::read_file() ReadFile I/O).
+        return None
+
+    def _activity(self) -> tuple[float, int, int] | tuple[float, int] | None:
+        """#1317: (CPU seconds, I/O bytes[, hard page faults]) the engine process has used so far, or None."""
         try:
             import psutil
             pr = psutil.Process(self.proc.pid)
             t = pr.cpu_times()
             io = pr.io_counters()
-            return (t.user + t.system, io.read_bytes + io.write_bytes)
+            cpu_s = float(t.user + t.system)
+            io_b = int(io.read_bytes + io.write_bytes)
+            try:
+                mi = pr.memory_info()
+                hard = self._hard_page_faults(int(self.proc.pid), mi)
+                if hard is not None:
+                    return (cpu_s, io_b, hard)
+            except Exception:  # noqa: BLE001
+                pass
+            return (cpu_s, io_b)
         except Exception:  # noqa: BLE001 - psutil missing, the process gone, no permission: no reading
             return None
 
-    def _stall_check(self, heard: float, state: dict, stall_s: float) -> None:
-        """#1317: called while the engine is silent.  Takes a baseline soon after the last line, and at stall_s of silence
-        compares: no CPU and no I/O in all that time -> the engine is ended (EngineSilent); work going on -> one warning."""
+    def _stall_check(self, heard: float, state: dict, stall_s: float, phase: str = "decode") -> None:
+        """#1317: called while the engine is silent.  Takes a baseline soon after the last line, and at stall_s
+        (2x in prefill/admit) compares: no CPU, I/O, or page-fault progress -> EngineSilent."""
+        effective_stall = stall_s * 2.0 if phase in ("prefill", "admit") else stall_s
         age = time.monotonic() - heard
         if state.get("base") is None:
-            state["base"] = self._activity()
+            act = self._activity()
+            if act is not None:
+                state["base"] = act
+                state["next"] = age + effective_stall
+                state["base_phase"] = phase
             return
-        if age < state.get("next", stall_s) or state["base"] is None:
+        threshold = state.get("next")
+        if threshold is None:
+            threshold = effective_stall
+        elif state.get("base_phase") != phase and phase in ("prefill", "admit"):
+            threshold = max(threshold, effective_stall)
+        state["base_phase"] = phase
+        if age < threshold or state["base"] is None:
             return
         now = self._activity()
         try:
@@ -2950,16 +3057,17 @@ class StrataEngine:
         except Exception:  # noqa: BLE001 - a telemetry hiccup must not decide anything
             gpu_working = False
         if now is not None and not gpu_working and engine_frozen(state["base"], now):
-            raise self._silent(f"the engine said nothing for {age:.0f} s and used no CPU or disk in that time (frozen; "
-                               "STRATA_ENGINE_STALL_S sets this, 0 = off)")
+            raise self._silent(f"the engine said nothing for {age:.0f} s and used no CPU, disk, or paging in that time "
+                               "(frozen; STRATA_ENGINE_STALL_S sets this, 0 = off)")
         if now is not None:   # working: look again after another window from here, and say so once
-            state["base"], state["next"] = now, age + stall_s
+            state["base"], state["next"] = now, age + effective_stall
             if not state.get("warned"):
                 state["warned"] = True
-                print(f"[strata] the engine has said nothing for {age:.0f} s but is still working; it is not ended (the "
-                      "limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower.", flush=True)
+                print(f"[strata] the engine has said nothing for {age:.0f} s ({phase}) but is still working; it is not "
+                      "ended (the limit is engine_silence_s). If it is stuck, \"engine_silence_s\" can be set lower.",
+                      flush=True)
         else:
-            state["next"] = float("inf")   # no reading (psutil missing): nothing to decide on
+            state["next"] = age + effective_stall
 
     def _silent(self, what: str) -> EngineSilent:
         """#481: end an engine that lost step with the server (its main thread waits for a command the server never

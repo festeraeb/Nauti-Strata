@@ -22,7 +22,9 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,7 +41,8 @@ struct CacheOptions {
     int park_slots = 4;        ///< parked conversations at most
     int64_t park_min = 1024;   ///< a conversation with fewer tokens before its last checkpoint is not parked
     int64_t pin_mib = 0;       ///< host memory limit for pinned prefixes; 0: unlimited
-    std::function<bool(size_t)> admit;   ///< whether the host can spare this many bytes; unset: it can
+    std::function<bool(size_t)> admit;                 ///< whether the host can spare this many bytes; unset: it can
+    std::function<std::optional<uint64_t>()> available;///< live free host RAM sampler; unset: disabled
     FILE* log = nullptr;       ///< where parking is reported; the server reads these lines
 };
 
@@ -50,10 +53,14 @@ public:
         : e_(engine), o_(std::move(o)), slots_((size_t) std::max(o_.park_slots, 0) + 1) {}
 
     /// The tokens the engine has read.
-    const std::vector<int32_t>& seq() const { return slots_[cur_].seq; }
+    std::vector<int32_t> seq() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        return slots_[cur_].seq;
+    }
 
     /// Leaves the engine at the furthest point of `ids` that can be come back to, and returns that position.
     int64_t resume(const std::vector<int32_t>& ids) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         const int64_t n = (int64_t) ids.size();
         turn_ = -1;
         size_t best = cur_;
@@ -107,10 +114,14 @@ public:
     /// but this turn's header and reply not always in the same tokens (a template drops the reply's thinking), so
     /// the checkpoint before the prompt's last token is seldom where it goes on from.  A place the read does not
     /// pass adds none.
-    void turn_at(int64_t at) { turn_ = at; }
+    void turn_at(int64_t at) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        turn_ = at;
+    }
 
     /// Of `want` tokens from position `at`, how many to read before the next checkpoint is due.
     int64_t until_checkpoint(int64_t at, int64_t want) const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         if (o_.checkpoints < 1) return want;
         if (o_.every > 0) want = std::min(want, (at / o_.every + 1) * o_.every - at);
         return turn_ > at ? std::min(want, turn_ - at) : want;
@@ -120,6 +131,7 @@ public:
     /// due.  One sits before the last token of every prompt, so coming back to it leaves a token to read and the
     /// logits that come with it.
     void before(int64_t at, bool last) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         if (o_.checkpoints < 1 || at < 1 || (!last && at != turn_ && (o_.every < 1 || at % o_.every != 0))) return;
         if (const BlobPtr b = mark(at)) e_.save_state(b->data());
     }
@@ -133,6 +145,7 @@ public:
     /// A state is wanted for the checkpoints the conversation would still have, had each been taken in turn as
     /// before() takes one.  A long prompt has more due than are kept, and a state can be hundreds of MiB.
     void inside(int64_t at, int64_t n, std::vector<std::pair<int64_t, uint8_t*>>& out) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         out.clear();
         due_.clear();
         after_.clear();
@@ -158,6 +171,7 @@ public:
     /// The engine has read these tokens.  A read that inside() was asked about is done with them, and its
     /// checkpoints take their places.
     void read(const int32_t* t, int64_t n) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         Slot& s = cur();
         s.seq.insert(s.seq.end(), t, t + n);
         if (due_.empty()) return;
@@ -177,6 +191,7 @@ public:
     /// inside it are not taken.  The conversation goes back to its last checkpoint, which the engine is left
     /// at, or is forgotten when it has none.  Returns where the conversation is then.
     int64_t rewind() {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         due_.clear();
         Slot& s = cur();
         if (s.marks.empty()) {
@@ -190,9 +205,13 @@ public:
         return at;
     }
     /// The first n tokens of the conversation are the prompt the client sent.
-    void prompt_was(int64_t n) { cur().prompt = std::min(n, len(cur())); }
+    void prompt_was(int64_t n) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        cur().prompt = std::min(n, len(cur()));
+    }
     /// After an engine error: the conversation being read is lost.  The caller resets the engine.
     void drop() {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         slots_[cur_] = Slot{};
         due_.clear();
     }
@@ -200,12 +219,14 @@ public:
     /// The engine's sequence is about to hold another conversation, read elsewhere (a batch slot's copy): the one
     /// it holds is parked, as resume() parks it, or forgotten.  adopt() then says what it holds.
     void leave() {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         if (!cur().seq.empty() && park(slots_.size())) cur_ = take(cur_);
         slots_[cur_] = Slot{};
         due_.clear();
     }
     /// The engine holds `seq` now, with the state at its end: a prompt that goes on from there reads none of it.
     void adopt(std::vector<int32_t> seq) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         Slot& s = cur();
         s = Slot{};
         s.seq = std::move(seq);
@@ -226,12 +247,16 @@ public:
         uint64_t row_bytes, state_bytes, tokens, prompt, marks, piece_rows;
     };
     /// What save() writes for the conversation as it stands; 0: the engine holds none.
-    uint64_t save_bytes() const { return slot_save_bytes(cur()); }
+    uint64_t save_bytes() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        return slot_save_bytes(cur());
+    }
     /// put(data, bytes) gets save_bytes() bytes, the rows in pieces of `piece` bytes at most, and returns false
     /// to stop.  The engine must be at the conversation's end.  The conversation stays as it is.  False: put
     /// stopped, or there was no memory for a piece.
     template<class Put>
     bool save(size_t piece, Put&& put) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         const Slot& s = cur();
         const int64_t n = len(s);
         const size_t row = e_.row_bytes(), state = e_.state_bytes();
@@ -266,6 +291,7 @@ public:
     /// not the saved ones (a hash) calls drop() and resets the engine.
     template<class Get>
     Restored restore(uint64_t bytes, int64_t most, size_t piece, Get&& get) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         const size_t row = e_.row_bytes();
         Saved head;
         Slot in;
@@ -307,11 +333,13 @@ public:
     /// prompt that every chat starts with, read once.
     template<class Get>
     Restored pin(uint64_t bytes, int64_t most, size_t piece, Get&& get) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         return pin_named("", true, bytes, most, piece, std::forward<Get>(get));
     }
     /// Pin what save() wrote under `name` beside the conversation cache (resident in RAM when `resident` is true).
     template<class Get>
     Restored pin_named(const std::string& name, bool resident, uint64_t bytes, int64_t most, size_t piece, Get&& get) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         unpin_named(name);
         const size_t row = e_.row_bytes();
         Saved head;
@@ -338,6 +366,7 @@ public:
     }
     /// Capture the current conversation in the engine into a named pinned slot (`name` must be non-empty).
     Restored pin_current(const std::string& name, bool resident = true) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         if (name.empty()) return Restored::other;
         Slot& s = cur();
         const int64_t n = len(s);
@@ -380,8 +409,12 @@ public:
         pinned_.push_back({name, resident, ++clock_, std::move(in)});
         return Restored::ok;
     }
-    void unpin() { unpin_named(""); }
+    void unpin() {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        unpin_named("");
+    }
     bool unpin_named(const std::string& name) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         for (size_t i = 0; i < pinned_.size(); ++i) {
             if (pinned_[i].name != name) continue;
             PinnedEntry old = std::move(pinned_[i]);
@@ -392,29 +425,40 @@ public:
         return false;
     }
     void unpin_all() {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         auto old = std::move(pinned_);
         pinned_.clear();
         for (const PinnedEntry& p : old) release_unpinned_blobs(p);
     }
-    size_t pinned_count() const { return pinned_.size(); }
+    size_t pinned_count() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        return pinned_.size();
+    }
     /// Total tokens across all pinned slots (0: none), or one slot's tokens when named.
     int64_t pinned_tokens() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         int64_t total = 0;
         for (const PinnedEntry& p : pinned_) total += len(p.slot);
         return total;
     }
     int64_t pinned_tokens(const std::string& name) const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         for (const PinnedEntry& p : pinned_)
             if (p.name == name) return len(p.slot);
         return 0;
     }
-    size_t pinned_bytes() const { return pinned_bytes_excluding(nullptr); }
+    size_t pinned_bytes() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        return pinned_bytes_excluding(nullptr);
+    }
     size_t pinned_bytes(const std::string& name) const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         for (const PinnedEntry& p : pinned_)
             if (p.name == name) return slot_bytes(p.slot);
         return 0;
     }
     std::vector<PinInfo> pinned_info() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         std::vector<PinInfo> out;
         out.reserve(pinned_.size());
         for (const PinnedEntry& p : pinned_)
@@ -428,6 +472,7 @@ public:
     /// from it, so written to the disk it would mostly be read back at once.  Resident pinned prefixes stay hot in
     /// Host RAM.
     void release() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
         for (size_t i = 0; i < slots_.size(); ++i) {
             if (i == cur_) continue;
             for (const Checkpoint& m : slots_[i].marks)
@@ -444,10 +489,53 @@ public:
         }
     }
 
+    /// Evicts LRU parked conversations (never cur_ and never pinned_) until o_.available() >= min_free_bytes or no
+    /// parked conversations remain.  No-op when o_.available is unset or returns nullopt.
+    size_t evict_to_ram_budget(uint64_t min_free_bytes) {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        if (!o_.available) return 0;
+        const size_t held_before = held(slots_.size()).bytes;
+        size_t evicted = 0;
+        uint64_t last_avail = 0;
+        for (;;) {
+            const std::optional<uint64_t> avail = o_.available();
+            if (!avail || *avail >= min_free_bytes) break;
+            last_avail = *avail;
+            size_t out = slots_.size();
+            for (size_t i = 0; i < slots_.size(); ++i)
+                if (i != cur_ && !slots_[i].seq.empty() &&
+                    (out == slots_.size() || slots_[i].stamp < slots_[out].stamp))
+                    out = i;
+            if (out == slots_.size()) break;
+            slots_[out] = Slot{};
+            ++evictions_;
+            ++evicted;
+        }
+        if (evicted > 0 && o_.log) {
+            const Held h = held(slots_.size());
+            const size_t freed_bytes = held_before > h.bytes ? held_before - h.bytes : 0;
+            std::fprintf(o_.log,
+                         "strata-poly: conversation cache: evicted %zu parked (%zu MiB) for host RAM "
+                         "(avail=%llu MiB < floor=%llu MiB); parked=%zu bytes=%zu evictions=%zu\n",
+                         evicted, freed_bytes >> 20, (unsigned long long) (last_avail >> 20),
+                         (unsigned long long) (min_free_bytes >> 20), h.count, h.bytes, evictions_);
+        }
+        return evicted;
+    }
+
     /// The parked conversations, the bytes they hold, and how many were pushed out so far.
-    size_t parked() const { return held(slots_.size()).count; }
-    size_t parked_bytes() const { return held(slots_.size()).bytes; }
-    size_t evictions() const { return evictions_; }
+    size_t parked() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        return held(slots_.size()).count;
+    }
+    size_t parked_bytes() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        return held(slots_.size()).bytes;
+    }
+    size_t evictions() const {
+        std::lock_guard<std::recursive_mutex> lk(m_);
+        return evictions_;
+    }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -829,6 +917,7 @@ private:
 
     E& e_;
     CacheOptions o_;
+    mutable std::recursive_mutex m_;
     std::vector<Slot> slots_;           // the current conversation and the parked ones
     std::vector<PinnedEntry> pinned_;   // named & anonymous pinned prefixes beside them, never pushed out by chats
     size_t cur_ = 0;

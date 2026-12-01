@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <istream>
@@ -131,9 +133,12 @@ std::optional<uint64_t> available_host_bytes();
 /// parked in 8 GiB in the report), in steps of 256, and 0 (off) when less than 1024 would be left to give.  Unknown telemetry: 0.
 inline int64_t auto_conversation_cache_mib(std::optional<uint64_t> available, int64_t min_free_mib) {
     if (!available) return 0;
-    const int64_t usable = (int64_t) (*available >> 20) - min_free_mib;
-    if (usable <= 0) return 0;
-    int64_t mib = usable * 2 / 5;
+    const uint64_t avail_mib = *available >> 20;
+    const uint64_t floor_mib = min_free_mib > 0 ? static_cast<uint64_t>(min_free_mib) : 0;
+    if (avail_mib <= floor_mib) return 0;
+    const uint64_t usable_mib = avail_mib - floor_mib;
+    const uint64_t capped_usable = std::min<uint64_t>(usable_mib, uint64_t(8192) * 5 / 2 + 512);
+    int64_t mib = static_cast<int64_t>(capped_usable * 2 / 5);
     if (mib > 8192) mib = 8192;
     mib -= mib % 256;
     return mib >= 1024 ? mib : 0;
@@ -194,5 +199,83 @@ EvictForRam evict_for_ram(Admit admit, Available available, Evict evict, size_t 
     }
     return r;
 }
+
+/// Soft RAM floor for proactive host-memory shrinkage: triggers above the hard parking floor so
+/// parked conversation slots and engine buffers are released before Windows pushes into pagefile.sys.
+inline uint64_t saturating_add_u64(uint64_t a, uint64_t b) {
+    return UINT64_MAX - a < b ? UINT64_MAX : a + b;
+}
+
+inline uint64_t host_ram_soft_floor(uint64_t min_free_bytes) {
+    if (min_free_bytes == 0) return 0;
+    return saturating_add_u64(min_free_bytes, std::min<uint64_t>(uint64_t(512) << 20, min_free_bytes / 4));
+}
+
+struct HostRamPressureDecision {
+    bool polled = false;
+    bool under_pressure = false;
+    bool active = false;
+};
+
+/// Rate-limited (250 ms) host RAM pressure monitor with recovery hysteresis (256 MiB above soft floor)
+/// so conversation parking does not thrash against proactive eviction.
+class HostRamPressurePolicy {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    explicit HostRamPressurePolicy(
+        uint64_t floor_bytes = uint64_t(2560) << 20,
+        std::chrono::milliseconds poll_interval = std::chrono::milliseconds(250))
+        : floor_bytes_(floor_bytes),
+          soft_floor_bytes_(host_ram_soft_floor(floor_bytes)),
+          recover_bytes_(soft_floor_bytes_ == 0
+                             ? 0
+                             : saturating_add_u64(soft_floor_bytes_,
+                                                  std::min<uint64_t>(uint64_t(256) << 20, floor_bytes / 8))),
+          poll_interval_(poll_interval) {}
+
+    uint64_t floor_bytes() const { return floor_bytes_; }
+    uint64_t soft_floor_bytes() const { return soft_floor_bytes_; }
+    uint64_t recover_bytes() const { return recover_bytes_; }
+    bool active() const { return active_; }
+
+    bool should_poll(Clock::time_point now, bool force = false) const {
+        if (soft_floor_bytes_ == 0) return false;
+        if (force || !has_polled_) return true;
+        return now - last_poll_ >= poll_interval_;
+    }
+
+    HostRamPressureDecision evaluate(Clock::time_point now, std::optional<uint64_t> available, bool force = false) {
+        HostRamPressureDecision d{};
+        if (!should_poll(now, force)) {
+            d.active = active_;
+            return d;
+        }
+        has_polled_ = true;
+        last_poll_ = now;
+        d.polled = true;
+        if (!available) {
+            d.active = active_;
+            return d;
+        }
+        if (*available < soft_floor_bytes_) {
+            active_ = true;
+        } else if (active_ && *available >= recover_bytes_) {
+            active_ = false;
+        }
+        d.active = active_;
+        d.under_pressure = active_ || (*available < soft_floor_bytes_);
+        return d;
+    }
+
+private:
+    uint64_t floor_bytes_ = 0;
+    uint64_t soft_floor_bytes_ = 0;
+    uint64_t recover_bytes_ = 0;
+    std::chrono::milliseconds poll_interval_{250};
+    Clock::time_point last_poll_{};
+    bool has_polled_ = false;
+    bool active_ = false;
+};
 
 } // namespace strata::core

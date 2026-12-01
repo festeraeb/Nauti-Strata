@@ -371,6 +371,7 @@ struct Session {
     Engine& engine;
     std::vector<int32_t> eos;
     CacheFlags flags;
+    std::shared_ptr<strata::core::HostRamPressurePolicy> ram_policy;
     Conversations<Engine> kept;   // the conversation in the engine, and the parked ones
     Sampler sampler;
     std::mt19937_64 rng{std::random_device{}()};
@@ -393,19 +394,55 @@ struct Session {
     std::vector<Engine::CoRead> co_read;  // BCO: prompts for generate()'s first read() to take along
     bool co_done = false;                 // and that read took them
 
+    static uint64_t min_free_mib_to_bytes(int64_t mib) {
+        const uint64_t clamped = (uint64_t) std::max<int64_t>(mib, 0);
+        return clamped > (UINT64_MAX >> 20) ? UINT64_MAX : (clamped << 20);
+    }
+
     Session(Engine& e, std::vector<int32_t> eos_ids, const CacheFlags& f, int lookup)
-        : engine(e), eos(std::move(eos_ids)), flags(f), kept(e, with_floor(f)),
+        : engine(e), eos(std::move(eos_ids)), flags(f),
+          ram_policy(std::make_shared<strata::core::HostRamPressurePolicy>(min_free_mib_to_bytes(f.min_free_mib))),
+          kept(e, with_floor(f, ram_policy)),
           most(lookup > 0 || e.drafts() ? std::min<int>(e.max_window(), strata::spec::DraftPolicy::kMaxT) : 1),
           look(lookup > 0 && most > 1),
           repeats(std::max(lookup, 3), 64, (size_t) e.max_context() + 4096), policy(most) {}
 
-    static CacheOptions with_floor(const CacheFlags& f) {
+    static CacheOptions with_floor(const CacheFlags& f,
+                                   const std::shared_ptr<strata::core::HostRamPressurePolicy>& policy) {
         CacheOptions o = f.o;
         o.log = stderr;
-        o.admit = [floor = (uint64_t) f.min_free_mib << 20](size_t bytes) {
-            return strata::core::conversation_memory_admit(strata::core::available_host_bytes(), bytes, floor);
+        o.available = []() { return strata::core::available_host_bytes(); };
+        o.admit = [floor = min_free_mib_to_bytes(f.min_free_mib), policy](size_t bytes) {
+            const auto avail = strata::core::available_host_bytes();
+            if (policy && floor > 0) {
+                const auto d = policy->evaluate(Clock::now(), avail, true);
+                if (d.active) return false;
+            }
+            return strata::core::conversation_memory_admit(avail, bytes, floor);
         };
         return o;
+    }
+
+    void maybe_shrink_host_ram(bool force = false) {
+        if (!ram_policy || ram_policy->soft_floor_bytes() == 0) return;
+        const Clock::time_point now = Clock::now();
+        if (!ram_policy->should_poll(now, force)) return;
+        const auto avail = strata::core::available_host_bytes();
+        const auto decision = ram_policy->evaluate(now, avail, force);
+        if (!decision.under_pressure) {
+            engine.note_host_ram_ok();
+            return;
+        }
+        const size_t eng_freed = engine.shrink_host_ram();
+        const size_t evicted = kept.evict_to_ram_budget(ram_policy->soft_floor_bytes());
+        if (eng_freed > 0 && evicted == 0) {
+            std::fprintf(stderr,
+                         "strata-poly: host RAM pressure (avail=%llu MiB < soft_floor=%llu MiB): "
+                         "released %zu MiB of engine host buffers\n",
+                         (unsigned long long) (avail.value_or(0) >> 20),
+                         (unsigned long long) (ram_policy->soft_floor_bytes() >> 20),
+                         eng_freed >> 20);
+        }
     }
 
     bool is_eos(int32_t t) const { return std::find(eos.begin(), eos.end(), t) != eos.end(); }
@@ -517,6 +554,7 @@ struct Session {
                 on_progress(i, n, ms_since(t0), false);
                 shown = Clock::now();
             }
+            maybe_shrink_host_ram(false);
             if (between && i < n - 1 && !(*between)(i)) {
                 r.gave_way = i;
                 r.finish = "cancel";
@@ -570,6 +608,7 @@ struct Session {
             int64_t prefetched_pos = -1;
             int32_t t = pick(engine.logits());   // picked, and not shown yet
             while (show(t)) {
+                maybe_shrink_host_ram(false);
                 // t goes into the model now, and with it guesses at what follows when there are any that pay
                 const Clock::time_point round = Clock::now();
                 const bool room = engine.pos() + most <= engine.max_context();
@@ -1018,6 +1057,7 @@ bool session_file(Session& ss, bool save, const std::string& name, bool batch) {
         return true;
     }
 
+    ss.maybe_shrink_host_ram(true);
     total = fs::file_size(path, ec);
     if (ec) return refuse(SessionError::io, "the file cannot be read: " + ec.message());
     std::ifstream in(path, std::ios::binary);
@@ -1280,11 +1320,14 @@ int serve(Session& ss) {
         }
         const double piece_ms = ms_since(piece_t0);
         const Clock::time_point t0 = Clock::now();
-        while (writing() && ms_since(t0) < 0.5 * piece_ms)
+        while (writing() && ms_since(t0) < 0.5 * piece_ms) {
             if (!step()) {
                 failed = true;
                 throw std::runtime_error("a batch step failed");
             }
+            ss.maybe_shrink_host_ram(false);
+        }
+        ss.maybe_shrink_host_ram(false);
         ss.piece_calls = writing() ? 1 : kPiece;
         piece_t0 = Clock::now();
         return true;
@@ -1292,10 +1335,14 @@ int serve(Session& ss) {
     for (;;) {
         std::string line;
         if (!writing()) {
-            line = lines.pop();
+            if (!lines.pop_for(line, 250.0)) {
+                ss.maybe_shrink_host_ram(false);
+                continue;
+            }
         } else if (!lines.try_pop(line) && !(co_due > 0 && lines.pop_for(line, kCoWaitMs))) {
             co_due = 0;   // (they stopped coming: the slots go on)
             if (!step()) return 1;
+            ss.maybe_shrink_host_ram(false);
             continue;
         }
         if (line == "QUIT") break;
@@ -1409,6 +1456,7 @@ int serve(Session& ss) {
         if (line.rfind("PIN ", 0) == 0) {
             const Clock::time_point t0 = Clock::now();
             bool io = false;
+            if (!writing()) ss.maybe_shrink_host_ram(true);
             const std::string why = !writing() ? pin_session(ss, line.substr(4), io)
                                                : "PIN requires all --batch slots to be idle";
             if (why.empty()) {
@@ -1529,6 +1577,7 @@ int serve(Session& ss) {
                 std::fflush(stdout);
                 continue;
             }
+            ss.maybe_shrink_host_ram(true);
             bool io = false;
             const std::string why = pin_session_named(ss, slot_name, true, file_path, io);
             if (why.empty()) {
@@ -1667,6 +1716,7 @@ int serve(Session& ss) {
                     std::fprintf(stderr, "strata-poly: the expert cache %d -> %d experts (%.2f GiB) for the VRAM free "
                                          "now, %lld MiB left\n",
                                  had, engine.cached_experts(), engine.cached_gib(), (long long) engine.vram_free_mib());
+                ss.maybe_shrink_host_ram(false);
                 r = ss.generate(
                     ids, pictures, pad, turn_at, max_new, s, lines.stop,
                     [&](int32_t t) {
@@ -2044,8 +2094,8 @@ void usage() {
                  "                         and are read back when a token needs them (default: all of them when they\n"
                  "                         fit in the RAM that is free, else what is free less 4 GiB; -1: all of them)\n"
                  "  --lock-experts         keep the experts outside VRAM in RAM, so the system cannot give it to other\n"
-                 "                         programs: copied into pinned memory for the card where the RAM that is free\n"
-                 "                         holds them, else their pages in the model file locked (Linux: up to ulimit -l)\n"
+                 "                         programs: with --ram-experts-mib N, pins up to N MiB (clamped to safe RAM)\n"
+                 "                         into --cold-lut / pool; else pins into pinned memory or locked file pages\n"
                  "  --cold-lut             repack RAM-resident cold experts into T-MAC bit-plane LUT format at load\n"
                  "  --cold-q2-lut          quantize and repack RAM-resident cold experts into 2-bit T-MAC LUT format\n"
                  "  --prompt-batch N       prompt tokens read at a time (default 1024); about 1.4 MiB of VRAM each\n"
@@ -2453,6 +2503,7 @@ int main(int argc, char** argv) {
                                      "(--conversation-cache-mib N asks for one anyway)\n");
         }
         Session ss(engine, eos, cache, lookup);
+        engine.set_host_min_free_bytes(ss.ram_policy ? ss.ram_policy->soft_floor_bytes() : 0);
         ss.pinned = pinned;
         ss.pin_dir = pin_dir;
         int rc = 0;

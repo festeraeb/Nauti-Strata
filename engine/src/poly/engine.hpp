@@ -16,6 +16,7 @@
 
 #include "cpu_experts.hpp"
 #include "strata/poly/kernels.hpp"
+#include "strata/poly/vram_budget.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -469,6 +470,11 @@ public:
     /// Returns the bytes given back, which mind_vram() hands to the expert cache.
     size_t trim_kv(int64_t end);
     void save_profile() const;
+    /// Runtime host RAM floor enforcement: updates minimum free host RAM target (recursively across split cards)
+    /// and proactively shrinks releasable host buffers (h_marks_, h_res_, unlocked kept_ / cold mmap pages, images).
+    void set_host_min_free_bytes(uint64_t bytes);
+    void note_host_ram_ok();
+    size_t shrink_host_ram();
 
     /// Options::batch + 1 sequences, each with its own position, recurrent state, attention rows and pictures.  One
     /// is bound at a time, and every call above but step() is the bound one's.  bind(s) leaves the bound one as it
@@ -912,8 +918,15 @@ protected:
     /// The pool (Options::vram_pool): handles of pg_ bytes, claimed once, that the maps take from and the unmaps give to.
     void vpool_claim(size_t bytes);
     bool vpool_claim_to_budget(size_t margin, size_t limit, size_t& claimed);
+    bool vpool_release(size_t target_bytes, size_t* released_out = nullptr);
     size_t vpool_bytes() const { return vpool_.size() * pg_; }
     size_t kv_step_bytes() const;
+    size_t total_kv_mapped_bytes() const;
+    size_t pool_bytes_total() const;
+    size_t projected_step_kv_bytes(const int* seqs, int n, const int32_t* guesses) const;
+    VramBudgetConfig vram_budget_config() const;
+    VramBudgetSnapshot query_vram_snapshot(size_t extra_need_bytes, bool force);
+    bool ensure_vram_for_kv(size_t more, bool allow_reclaim);
     void shrink_cache(size_t bytes);
     int grow_cache(size_t bytes, bool later = false);
     /// The buffers only a prompt's calls use (alloc()): mapped apart, and the expert cache's between prompts.
@@ -1161,8 +1174,12 @@ protected:
     bool pool_on_ = false;       ///< Options::vram_pool, with VMM
     bool pool_claimed_ = false;  ///< fill_expert_cache() has claimed the pool
     size_t pg_ = 0;              ///< the pool's handle size
+    size_t pool_cap_bytes_ = 0;  ///< max pool budget at load for recovery after external pressure
     std::vector<unsigned long long> vpool_;   ///< the pool's handles that are not mapped
     int device_ = 0;
+    bool luid_valid_ = false;
+    uint8_t luid_[8] = {};
+    VramBudgetRateLimiter vram_limiter_;
     size_t grain_ = 0;           ///< what the card maps VRAM in
     std::vector<Kv> kv_;         ///< the attention caches that grow with the sequence
     int64_t kv_rows_ = 0;        ///< the rows they have VRAM for
@@ -1259,6 +1276,9 @@ protected:
     std::vector<uint8_t*> h_marks_;   ///< pinned: read()'s checkpoints' states after the first (mark_buffers())
     size_t h_mark_bytes_ = 0;         ///< the size of each of them
     size_t marks_wanted_ = 0;         ///< the most checkpoints after the first that a read has had
+    bool in_read_ = false;            ///< true while Engine::read() / read_groups() holds staged mark pointers
+    bool host_pages_dropped_ = false; ///< latch preventing repeated drop_pages() spam when kept_ is empty
+    uint64_t host_min_free_bytes_ = uint64_t(2560) << 20;   ///< target free host RAM headroom for F2 shrink / mark_buffers
     void state_out(const uint8_t* from, uint8_t* to);
     std::vector<uint8_t*> stage_marks(const Mark* marks, int n_marks);
     void mark_buffers();
@@ -1413,6 +1433,8 @@ protected:
     /// (ram_keep(), at the load and after a long prompt); the others come from pool_
     std::vector<uint8_t> kept_;
     size_t outside_bytes_ = 0;   ///< the routed experts the card does not have, after load()
+    bool bounded_pinned_ = false;   ///< --lock-experts combined with --ram-experts-mib >= 0
+    std::vector<std::pair<void*, uint64_t>> pinned_host_ranges_;   ///< host buffers locked via lock_resident_ranges()
     void rekeep();
     struct FileView {
         const uint8_t* base;
@@ -1538,7 +1560,7 @@ protected:
     size_t cold_lut_bytes_ = 0;
     size_t cold_lut_orig_bytes_ = 0;
     double cold_lut_repack_s_ = 0.0;
-    void build_cold_lut();
+    void build_cold_lut(size_t budget_bytes = SIZE_MAX, const std::vector<std::pair<int, int>>* only_experts = nullptr);
     bool has_cold_lut(int il, int e) const {
         return !cold_lut_entries_.empty() &&
                cold_lut_entries_[(size_t) il * (size_t) n_expert_ + (size_t) e].gate != nullptr;

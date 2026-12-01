@@ -6,7 +6,10 @@
 #define NOMINMAX
 #include <windows.h>
 #include <dxgi1_4.h>
+#include <algorithm>
 #include <cstring>
+#include <limits>
+#include <mutex>
 #else
 #include <algorithm>
 #include <cstdio>
@@ -20,136 +23,454 @@
 namespace strata::platform {
 
 #if defined(_WIN32)
+namespace {
+
+uint64_t win32_page_size() {
+    static const uint64_t pg = [] {
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        return si.dwPageSize > 0 ? (uint64_t) si.dwPageSize : 4096ull;
+    }();
+    return pg;
+}
+
+SIZE_T saturating_add_size_t(SIZE_T a, SIZE_T b) {
+    return (std::numeric_limits<SIZE_T>::max() - a < b) ? std::numeric_limits<SIZE_T>::max() : (a + b);
+}
+
+SIZE_T u64_to_size_t_sat(uint64_t v) {
+    return v > (uint64_t) std::numeric_limits<SIZE_T>::max() ? std::numeric_limits<SIZE_T>::max() : (SIZE_T) v;
+}
+
+struct WorkingSetTracker {
+    std::mutex mu;
+    bool has_baseline = false;
+    SIZE_T base_min_ws = 0;
+    SIZE_T base_max_ws = 0;
+    DWORD base_flags = 0;
+    SIZE_T active_margin = 0;
+    std::vector<std::pair<uintptr_t, uintptr_t>> locked_intervals;
+    uint64_t active_locked_bytes = 0;
+
+    void recompute_locked_bytes_locked() {
+        uint64_t sum = 0;
+        for (const auto& iv : locked_intervals) {
+            if (iv.second > iv.first) sum += (uint64_t) (iv.second - iv.first);
+        }
+        active_locked_bytes = sum;
+    }
+
+    void add_interval_locked(uintptr_t lo, uintptr_t hi) {
+        if (hi <= lo) return;
+        locked_intervals.emplace_back(lo, hi);
+        std::sort(locked_intervals.begin(), locked_intervals.end());
+        std::vector<std::pair<uintptr_t, uintptr_t>> merged;
+        merged.reserve(locked_intervals.size());
+        for (const auto& iv : locked_intervals) {
+            if (!merged.empty() && merged.back().second >= iv.first) {
+                if (iv.second > merged.back().second) merged.back().second = iv.second;
+            } else {
+                merged.push_back(iv);
+            }
+        }
+        locked_intervals.swap(merged);
+        recompute_locked_bytes_locked();
+    }
+
+    void remove_interval_locked(uintptr_t lo, uintptr_t hi) {
+        if (hi <= lo || locked_intervals.empty()) return;
+        std::vector<std::pair<uintptr_t, uintptr_t>> next;
+        next.reserve(locked_intervals.size() + 1);
+        for (const auto& iv : locked_intervals) {
+            if (iv.second <= lo || iv.first >= hi) {
+                next.push_back(iv);
+            } else {
+                if (iv.first < lo) next.emplace_back(iv.first, lo);
+                if (iv.second > hi) next.emplace_back(hi, iv.second);
+            }
+        }
+        locked_intervals.swap(next);
+        recompute_locked_bytes_locked();
+    }
+
+    bool has_overlap(uintptr_t lo, uintptr_t hi) {
+        std::lock_guard<std::mutex> lk(mu);
+        for (const auto& iv : locked_intervals) {
+            if (iv.second > lo && iv.first < hi) return true;
+        }
+        return false;
+    }
+
+    void restore_baseline_locked(HANDLE self) {
+        if (!has_baseline) return;
+        if (!SetProcessWorkingSetSizeEx(self, base_min_ws, base_max_ws, base_flags)) {
+            SIZE_T cur_min = 0, cur_max = 0;
+            DWORD cur_flags = 0;
+            if (GetProcessWorkingSetSizeEx(self, &cur_min, &cur_max, &cur_flags)) {
+                (void) SetProcessWorkingSetSizeEx(
+                    self, base_min_ws, std::max(base_max_ws, cur_max),
+                    base_flags | QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+            }
+        }
+        has_baseline = false;
+        active_margin = 0;
+    }
+
+    bool prepare_for_lock(HANDLE self, uint64_t req_bytes, std::string& note_out) {
+        std::lock_guard<std::mutex> lk(mu);
+        SIZE_T cur_min = 0, cur_max = 0;
+        DWORD cur_flags = 0;
+        if (!GetProcessWorkingSetSizeEx(self, &cur_min, &cur_max, &cur_flags)) {
+            note_out = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
+            return false;
+        }
+        if (!has_baseline) {
+            base_min_ws = cur_min;
+            base_max_ws = cur_max;
+            base_flags = cur_flags;
+            has_baseline = true;
+            active_margin = 0;
+        }
+        const uint64_t needed_locked =
+            (std::numeric_limits<uint64_t>::max() - active_locked_bytes < req_bytes)
+                ? std::numeric_limits<uint64_t>::max()
+                : (active_locked_bytes + req_bytes);
+        const SIZE_T locked_plus_base = saturating_add_size_t(base_min_ws, u64_to_size_t_sat(needed_locked));
+        const SIZE_T margins[] = {(SIZE_T) 512 << 20, (SIZE_T) 128 << 20, (SIZE_T) 16 << 20};
+        const DWORD want_flags = QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE;
+        DWORD last_err = 0;
+        SIZE_T last_min = 0;
+        for (const SIZE_T margin : margins) {
+            const SIZE_T target_min = saturating_add_size_t(locked_plus_base, margin);
+            if (cur_min >= target_min && (cur_flags & want_flags) == want_flags) {
+                active_margin = std::max(active_margin, margin);
+                return true;
+            }
+            const SIZE_T new_min = std::max(cur_min, target_min);
+            const SIZE_T new_max = std::max(cur_max, saturating_add_size_t(new_min, margin));
+            if (SetProcessWorkingSetSizeEx(self, new_min, new_max, want_flags)) {
+                active_margin = margin;
+                return true;
+            }
+            last_err = GetLastError();
+            last_min = new_min;
+        }
+        note_out = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (last_min >> 20)) +
+                   " MiB) failed (error " + std::to_string(last_err) + "), trying best-effort VirtualLock";
+        return false;
+    }
+
+    void finish_lock(HANDLE self, uint64_t req_bytes, const LockResult& r) {
+        std::lock_guard<std::mutex> lk(mu);
+        for (const auto& rg : r.locked_ranges) {
+            if (rg.first != nullptr && rg.second > 0) {
+                const uintptr_t lo = (uintptr_t) rg.first;
+                add_interval_locked(lo, lo + (uintptr_t) rg.second);
+            }
+        }
+        if (!has_baseline) return;
+        if (active_locked_bytes == 0) {
+            restore_baseline_locked(self);
+            return;
+        }
+        if (r.locked_bytes < req_bytes) {
+            SIZE_T cur_min = 0, cur_max = 0;
+            DWORD cur_flags = 0;
+            if (GetProcessWorkingSetSizeEx(self, &cur_min, &cur_max, &cur_flags)) {
+                const SIZE_T capped_margin =
+                    std::min<SIZE_T>(active_margin > 0 ? active_margin : ((SIZE_T) 16 << 20), (SIZE_T) 64 << 20);
+                const SIZE_T desired_min = saturating_add_size_t(
+                    base_min_ws, saturating_add_size_t(u64_to_size_t_sat(active_locked_bytes), capped_margin));
+                if (desired_min < cur_min) {
+                    const SIZE_T desired_max = std::max(cur_max, saturating_add_size_t(desired_min, (SIZE_T) 16 << 20));
+                    if (SetProcessWorkingSetSizeEx(self, desired_min, desired_max,
+                                                   QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
+                        active_margin = capped_margin;
+                    }
+                }
+            }
+        }
+    }
+
+    void finish_unlock(HANDLE self, uintptr_t lo, uintptr_t hi) {
+        std::lock_guard<std::mutex> lk(mu);
+        remove_interval_locked(lo, hi);
+        if (!has_baseline) return;
+        if (active_locked_bytes == 0) {
+            restore_baseline_locked(self);
+            return;
+        }
+        SIZE_T cur_min = 0, cur_max = 0;
+        DWORD cur_flags = 0;
+        if (GetProcessWorkingSetSizeEx(self, &cur_min, &cur_max, &cur_flags)) {
+            const SIZE_T margin = active_margin > 0 ? active_margin : ((SIZE_T) 16 << 20);
+            const SIZE_T desired_min = saturating_add_size_t(
+                base_min_ws, saturating_add_size_t(u64_to_size_t_sat(active_locked_bytes), margin));
+            if (desired_min < cur_min) {
+                const SIZE_T desired_max = std::max(cur_max, saturating_add_size_t(desired_min, (SIZE_T) 16 << 20));
+                (void) SetProcessWorkingSetSizeEx(self, desired_min, desired_max,
+                                                  QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+            }
+        }
+    }
+};
+
+WorkingSetTracker& ws_tracker() {
+    static auto* tracker = new WorkingSetTracker();
+    return *tracker;
+}
+
+void append_locked_range(LockResult& r, uintptr_t lo, uint64_t len) {
+    if (len == 0) return;
+    if (!r.locked_ranges.empty()) {
+        auto& last = r.locked_ranges.back();
+        if ((uintptr_t) last.first + (uintptr_t) last.second == lo) {
+            last.second += len;
+            return;
+        }
+    }
+    r.locked_ranges.emplace_back((void*) lo, len);
+}
+
+void add_locked_overlap(LockResult& r, uintptr_t chunk_lo, uint64_t chunk_len, uintptr_t req_lo, uintptr_t req_hi) {
+    const uintptr_t chunk_hi = chunk_lo + (uintptr_t) chunk_len;
+    const uintptr_t ov_lo = std::max(chunk_lo, req_lo);
+    const uintptr_t ov_hi = std::min(chunk_hi, req_hi);
+    if (ov_hi > ov_lo) r.locked_bytes += (uint64_t) (ov_hi - ov_lo);
+}
+
+bool lock_region_chunked(uint8_t* base, uint64_t bytes, uint64_t total_bytes, LockResult& r,
+                         const std::string& ws_note) {
+    constexpr uint64_t kChunk = 64ull << 20;
+    constexpr uint64_t kFallbackChunk = 4ull << 20;
+    const uint64_t pg = win32_page_size();
+    const auto [aligned_lo, aligned_bytes] = page_align_range(base, bytes, pg);
+    if (aligned_bytes == 0) return true;
+    const uintptr_t req_lo = (uintptr_t) base;
+    const uintptr_t req_hi = req_lo + (uintptr_t) bytes;
+
+    for (uint64_t off = 0; off < aligned_bytes;) {
+        const uint64_t n = aligned_bytes - off < kChunk ? aligned_bytes - off : kChunk;
+        const uintptr_t chunk_lo = aligned_lo + (uintptr_t) off;
+        if (VirtualLock((void*) chunk_lo, (SIZE_T) n)) {
+            append_locked_range(r, chunk_lo, n);
+            add_locked_overlap(r, chunk_lo, n, req_lo, req_hi);
+            off += n;
+            continue;
+        }
+        // Retry remaining bytes at finer 4 MiB granularity on first failure to retain partial headroom.
+        for (uint64_t sub = off; sub < aligned_bytes;) {
+            const uint64_t sn = aligned_bytes - sub < kFallbackChunk ? aligned_bytes - sub : kFallbackChunk;
+            const uintptr_t sub_lo = aligned_lo + (uintptr_t) sub;
+            if (!VirtualLock((void*) sub_lo, (SIZE_T) sn)) {
+                const DWORD err = GetLastError();
+                r.note = "VirtualLock stopped after " + std::to_string((unsigned long long) (r.locked_bytes >> 20)) +
+                         " of " + std::to_string((unsigned long long) (total_bytes >> 20)) + " MiB (error " +
+                         std::to_string(err) + ")";
+                if (!ws_note.empty()) r.note += "; " + ws_note;
+                r.ok = r.locked_bytes > 0;
+                return false;
+            }
+            append_locked_range(r, sub_lo, sn);
+            add_locked_overlap(r, sub_lo, sn, req_lo, req_hi);
+            sub += sn;
+        }
+        break;
+    }
+    return true;
+}
+
+}  // namespace
+
 LockResult lock_resident(void* p, uint64_t bytes) {
     LockResult r;
     if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
-    HANDLE self = GetCurrentProcess();
-    SIZE_T min_ws = 0, max_ws = 0;
-    DWORD flags = 0;
-    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
-    }
-    // Locked pages count against the minimum working set, so it must grow by the region plus headroom for the
-    // rest of the process. Soft limits: the maximum is not enforced, only the minimum is raised.
-    const SIZE_T margin = (SIZE_T) 512 << 20;
-    const SIZE_T new_min = min_ws + (SIZE_T) bytes + margin;
-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
-    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
-    }
-    const uint64_t chunk = 1ull << 30;
-    uint8_t* base = (uint8_t*) p;
-    for (uint64_t off = 0; off < bytes; off += chunk) {
-        const uint64_t n = bytes - off < chunk ? bytes - off : chunk;
-        if (!VirtualLock(base + off, (SIZE_T) n)) {
-            r.note = "VirtualLock stopped at " + std::to_string((unsigned long long) (off >> 20)) + " of " +
-                     std::to_string((unsigned long long) (bytes >> 20)) + " MiB (error " +
-                     std::to_string(GetLastError()) + ")";
-            r.ok = off > 0;
-            return r;
-        }
-        r.locked_bytes = off + n;
-    }
+    const HANDLE self = GetCurrentProcess();
+    std::string ws_note;
+    ws_tracker().prepare_for_lock(self, bytes, ws_note);
+    const bool all_ok = lock_region_chunked((uint8_t*) p, bytes, bytes, r, ws_note);
+    ws_tracker().finish_lock(self, bytes, r);
+    if (!all_ok) return r;
     r.ok = true;
     r.note = "locked " + std::to_string((unsigned long long) (bytes >> 20)) + " MiB via working-set minimum + VirtualLock";
+    if (!ws_note.empty()) r.note += " (" + ws_note + ")";
     return r;
 }
 
 LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& regions) {
     LockResult r;
     uint64_t total = 0;
-    for (const auto& g : regions) total += g.second;
-    if (total == 0) { r.note = "nothing to lock"; return r; }
-    HANDLE self = GetCurrentProcess();
-    SIZE_T min_ws = 0, max_ws = 0;
-    DWORD flags = 0;
-    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
-    }
-    // same growth as lock_resident, but for the sum of the regions and with ONE margin
-    const SIZE_T margin = (SIZE_T) 512 << 20;
-    const SIZE_T new_min = min_ws + (SIZE_T) total + margin;
-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
-    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
-    }
-    const uint64_t chunk = 1ull << 30;
+    size_t valid_regions = 0;
     for (const auto& g : regions) {
-        uint8_t* base = (uint8_t*) g.first;
-        for (uint64_t off = 0; off < g.second; off += chunk) {
-            const uint64_t n = g.second - off < chunk ? g.second - off : chunk;
-            if (!VirtualLock(base + off, (SIZE_T) n)) {
-                r.note = "VirtualLock stopped after " + std::to_string((unsigned long long) (r.locked_bytes >> 20)) +
-                         " of " + std::to_string((unsigned long long) (total >> 20)) + " MiB (error " +
-                         std::to_string(GetLastError()) + ")";
-                r.ok = r.locked_bytes > 0;
-                return r;
-            }
-            r.locked_bytes += n;
+        if (g.first == nullptr || g.second == 0) continue;
+        total += g.second;
+        ++valid_regions;
+    }
+    if (total == 0) { r.note = "nothing to lock"; return r; }
+    const HANDLE self = GetCurrentProcess();
+    std::string ws_note;
+    ws_tracker().prepare_for_lock(self, total, ws_note);
+    bool all_ok = true;
+    for (const auto& g : regions) {
+        if (g.first == nullptr || g.second == 0) continue;
+        if (!lock_region_chunked((uint8_t*) g.first, g.second, total, r, ws_note)) {
+            all_ok = false;
+            break;
         }
     }
-    r.ok = true;
+    ws_tracker().finish_lock(self, total, r);
+    if (!all_ok) return r;
+    r.ok = r.locked_bytes > 0;
     r.note = "locked " + std::to_string((unsigned long long) (total >> 20)) + " MiB in " +
-             std::to_string(regions.size()) + " regions via working-set minimum + VirtualLock";
+             std::to_string(valid_regions) + " regions via working-set minimum + VirtualLock";
+    if (!ws_note.empty()) r.note += " (" + ws_note + ")";
     return r;
 }
 
 void unlock_resident(void* p, uint64_t bytes) {
     if (p == nullptr || bytes == 0) return;
-    const uint64_t chunk = 1ull << 30;
-    for (uint64_t off = 0; off < bytes; off += chunk)
-        VirtualUnlock((uint8_t*) p + off, (SIZE_T) (bytes - off < chunk ? bytes - off : chunk));
+    const uint64_t pg = win32_page_size();
+    const auto [aligned_lo, aligned_bytes] = page_align_range(p, bytes, pg);
+    if (aligned_bytes == 0) return;
+
+    constexpr uint64_t kChunk = 64ull << 20;
+    constexpr uint64_t kFallbackChunk = 4ull << 20;
+    for (uint64_t off = 0; off < aligned_bytes;) {
+        const uint64_t n = aligned_bytes - off < kChunk ? aligned_bytes - off : kChunk;
+        const uintptr_t chunk_lo = aligned_lo + (uintptr_t) off;
+        if (!VirtualUnlock((void*) chunk_lo, (SIZE_T) n) && GetLastError() == ERROR_NOT_LOCKED) {
+            for (uint64_t sub = 0; sub < n;) {
+                const uint64_t sn = n - sub < kFallbackChunk ? n - sub : kFallbackChunk;
+                const uintptr_t sub_lo = chunk_lo + (uintptr_t) sub;
+                if (!VirtualUnlock((void*) sub_lo, (SIZE_T) sn) && GetLastError() == ERROR_NOT_LOCKED) {
+                    if (sn < kFallbackChunk || ws_tracker().has_overlap(sub_lo, sub_lo + (uintptr_t) sn)) {
+                        for (uint64_t pg_off = 0; pg_off < sn; pg_off += pg) {
+                            (void) VirtualUnlock((void*) (sub_lo + (uintptr_t) pg_off), (SIZE_T) pg);
+                        }
+                    }
+                }
+                sub += sn;
+            }
+        }
+        off += n;
+    }
+    ws_tracker().finish_unlock(GetCurrentProcess(), aligned_lo, aligned_lo + (uintptr_t) aligned_bytes);
 }
+
+namespace {
+
+struct DxgiAdapterEntry {
+    uint8_t luid[8] = {};
+    IDXGIAdapter3* adapter = nullptr;
+};
+
+struct DxgiCache {
+    std::mutex mu;
+    HMODULE dxgi = nullptr;
+    IDXGIFactory1* factory = nullptr;
+    std::vector<DxgiAdapterEntry> adapters;
+
+    void clear_adapters_locked() {
+        for (DxgiAdapterEntry& e : adapters) {
+            if (e.adapter != nullptr) e.adapter->Release();
+        }
+        adapters.clear();
+        if (factory != nullptr) {
+            factory->Release();
+            factory = nullptr;
+        }
+    }
+
+    bool ensure_factory_locked(std::string& why) {
+        if (factory != nullptr && !factory->IsCurrent()) {
+            clear_adapters_locked();
+        }
+        if (factory != nullptr) return true;
+        if (dxgi == nullptr) {
+            dxgi = LoadLibraryA("dxgi.dll");
+            if (dxgi == nullptr) {
+                why = "dxgi.dll not found";
+                return false;
+            }
+        }
+        using CreateFactory = HRESULT(WINAPI*)(REFIID, void**);
+        const auto create = (CreateFactory) (void*) GetProcAddress(dxgi, "CreateDXGIFactory1");
+        if (create == nullptr || FAILED(create(__uuidof(IDXGIFactory1), (void**) &factory)) || factory == nullptr) {
+            factory = nullptr;
+            why = "CreateDXGIFactory1 failed";
+            return false;
+        }
+        return true;
+    }
+
+    IDXGIAdapter3* find_adapter_locked(const void* luid, bool force_refresh, std::string& why) {
+        if (luid == nullptr) {
+            why = "no CUDA device LUID";
+            return nullptr;
+        }
+        if (force_refresh) clear_adapters_locked();
+        if (!ensure_factory_locked(why)) return nullptr;
+
+        for (const DxgiAdapterEntry& e : adapters) {
+            if (std::memcmp(e.luid, luid, sizeof e.luid) == 0) return e.adapter;
+        }
+
+        why = "no DXGI adapter has the CUDA device's LUID";
+        for (UINT i = 0;; ++i) {
+            IDXGIAdapter1* a = nullptr;
+            if (factory->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND || a == nullptr) break;
+            DXGI_ADAPTER_DESC1 d{};
+            if (SUCCEEDED(a->GetDesc1(&d)) && std::memcmp(&d.AdapterLuid, luid, sizeof d.AdapterLuid) == 0) {
+                IDXGIAdapter3* a3 = nullptr;
+                if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**) &a3)) && a3 != nullptr) {
+                    DxgiAdapterEntry entry{};
+                    std::memcpy(entry.luid, &d.AdapterLuid, sizeof entry.luid);
+                    entry.adapter = a3;
+                    adapters.push_back(entry);
+                    a->Release();
+                    return a3;
+                }
+                why = "QueryInterface(IDXGIAdapter3) failed";
+                a->Release();
+                return nullptr;
+            }
+            a->Release();
+        }
+        return nullptr;
+    }
+};
+
+DxgiCache& dxgi_cache() {
+    // Process-lifetime singleton avoids COM Release() under loader lock during ExitProcess.
+    static auto* cache = new DxgiCache();
+    return *cache;
+}
+
+}  // namespace
 
 static bool gpu_memory_budget(const void* luid, DXGI_MEMORY_SEGMENT_GROUP segment, uint64_t& budget, uint64_t& usage,
                               std::string& why) {
     budget = usage = 0;
-    // dxgi.dll is loaded when asked, not linked: a start that never needs this keeps the imports it had
-    HMODULE dxgi = LoadLibraryA("dxgi.dll");
-    if (dxgi == nullptr) { why = "dxgi.dll not found"; return false; }
-    using CreateFactory = HRESULT(WINAPI*)(REFIID, void**);
-    const auto create = (CreateFactory) (void*) GetProcAddress(dxgi, "CreateDXGIFactory1");
-    IDXGIFactory1* factory = nullptr;
-    if (create == nullptr || FAILED(create(__uuidof(IDXGIFactory1), (void**) &factory)) || factory == nullptr) {
-        why = "CreateDXGIFactory1 failed";
-        FreeLibrary(dxgi);
-        return false;
-    }
-    bool ok = false;
-    why = "no DXGI adapter has the CUDA device's LUID";
-    for (UINT i = 0; !ok; ++i) {
-        IDXGIAdapter1* a = nullptr;
-        if (factory->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND || a == nullptr) break;
-        DXGI_ADAPTER_DESC1 d{};
-        if (SUCCEEDED(a->GetDesc1(&d)) && std::memcmp(&d.AdapterLuid, luid, sizeof d.AdapterLuid) == 0) {
-            IDXGIAdapter3* a3 = nullptr;
-            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-            if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**) &a3)) && a3 != nullptr &&
-                SUCCEEDED(a3->QueryVideoMemoryInfo(0, segment, &info))) {
-                budget = info.Budget;
-                usage = info.CurrentUsage;
-                ok = budget > 0;
-                why = ok ? "" : "the adapter reports no shared-memory budget";
-            } else {
-                why = "QueryVideoMemoryInfo failed";
-            }
-            if (a3 != nullptr) a3->Release();
-            a->Release();
-            break;
+    DxgiCache& cache = dxgi_cache();
+    std::lock_guard<std::mutex> lk(cache.mu);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        IDXGIAdapter3* a3 = cache.find_adapter_locked(luid, attempt > 0, why);
+        if (a3 == nullptr) return false;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        const HRESULT hr = a3->QueryVideoMemoryInfo(0, segment, &info);
+        if (SUCCEEDED(hr)) {
+            budget = info.Budget;
+            usage = info.CurrentUsage;
+            const bool ok = budget > 0;
+            why = ok ? ""
+                     : (segment == DXGI_MEMORY_SEGMENT_GROUP_LOCAL ? "the adapter reports no local-memory budget"
+                                                                  : "the adapter reports no shared-memory budget");
+            return ok;
         }
-        a->Release();
+        why = "QueryVideoMemoryInfo failed";
+        if (attempt == 0) continue;
     }
-    factory->Release();
-    FreeLibrary(dxgi);
-    return ok;
+    return false;
 }
 
 bool gpu_shared_memory_budget(const void* luid, uint64_t& budget, uint64_t& usage, std::string& why) {
@@ -170,12 +491,37 @@ bool read_ahead_enabled() { return false; }
 void advise_willneed(const void*, uint64_t) {}
 void advise_willneed(int, uint64_t, uint64_t) {}
 #else
+namespace {
+
+std::pair<void*, size_t> posix_page_aligned(const void* p, uint64_t bytes) {
+    const long ps = sysconf(_SC_PAGESIZE);
+    const uint64_t page = ps > 0 ? (uint64_t) ps : 4096;
+    const auto [lo, len] = page_align_range(p, bytes, page);
+    return {(void*) lo, (size_t) len};
+}
+
+void append_posix_locked_range(LockResult& r, void* ap, uint64_t alen) {
+    if (ap == nullptr || alen == 0) return;
+    if (!r.locked_ranges.empty()) {
+        auto& last = r.locked_ranges.back();
+        if ((uintptr_t) last.first + (uintptr_t) last.second == (uintptr_t) ap) {
+            last.second += alen;
+            return;
+        }
+    }
+    r.locked_ranges.emplace_back(ap, alen);
+}
+
+}  // namespace
+
 LockResult lock_resident(void* p, uint64_t bytes) {
     LockResult r;
     if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
-    if (mlock(p, bytes) != 0) { r.note = "mlock failed (raise ulimit -l)"; return r; }
+    const auto [ap, alen] = posix_page_aligned(p, bytes);
+    if (alen == 0 || mlock(ap, alen) != 0) { r.note = "mlock failed (raise ulimit -l)"; return r; }
     r.ok = true;
     r.locked_bytes = bytes;
+    append_posix_locked_range(r, ap, (uint64_t) alen);
     r.note = "mlock";
     return r;
 }
@@ -184,8 +530,14 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
     LockResult r;
     for (const auto& g : regions) {
         if (g.first == nullptr || g.second == 0) continue;
-        if (mlock(g.first, g.second) != 0) { r.note = "mlock failed (raise ulimit -l)"; r.ok = r.locked_bytes > 0; return r; }
+        const auto [ap, alen] = posix_page_aligned(g.first, g.second);
+        if (alen == 0 || mlock(ap, alen) != 0) {
+            r.note = "mlock failed (raise ulimit -l)";
+            r.ok = r.locked_bytes > 0;
+            return r;
+        }
         r.locked_bytes += g.second;
+        append_posix_locked_range(r, ap, (uint64_t) alen);
     }
     r.ok = r.locked_bytes > 0;
     r.note = r.ok ? "mlock of " + std::to_string(regions.size()) + " regions" : "nothing to lock";
@@ -193,7 +545,9 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
 }
 
 void unlock_resident(void* p, uint64_t bytes) {
-    if (p != nullptr && bytes != 0) munlock(p, bytes);
+    if (p == nullptr || bytes == 0) return;
+    const auto [ap, alen] = posix_page_aligned(p, bytes);
+    if (alen > 0) munlock(ap, alen);
 }
 
 bool gpu_shared_memory_budget(const void*, uint64_t& budget, uint64_t& usage, std::string& why) {

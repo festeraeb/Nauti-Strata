@@ -4,6 +4,7 @@
 //   g++ -std=c++20 src/poly/conversations_test.cpp src/poly/spill.cpp -o conversations_test && ./conversations_test
 #include "conversations.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -484,6 +485,136 @@ void resident_pin_skips_spill_and_respects_budget() {
           "LRU pin evicted cleanly while newest pin kept");
 }
 
+void evict_to_ram_budget_cases() {
+    constexpr uint64_t MiB = uint64_t(1) << 20;
+    uint64_t sim_avail = 4096 * MiB;
+    bool return_unknown = false;
+
+    CacheOptions o = options(64, 4);
+    o.available = [&]() -> std::optional<uint64_t> {
+        if (return_unknown) return std::nullopt;
+        return sim_avail;
+    };
+
+    Chat maker(options(0));
+    std::vector<int32_t> pin_ids = text(77, 1500);
+    maker.ask(pin_ids, 0);
+    const std::vector<uint8_t> pin_bin = saved(maker);
+
+    Chat c(o);
+    check(pinned(c, pin_bin) == Restored::ok && c.kept.pinned_count() == 1, "pinned entry present before RAM pressure");
+
+    std::vector<int32_t> p1 = text(1, 2200), p2 = text(2, 2200), p3 = text(3, 2200), cur_p = text(4, 2200);
+    c.ask(p1);
+    c.ask(p2);
+    c.ask(p3);
+    c.ask(cur_p);   // cur_p is cur_; p1, p2, p3 are parked in LRU order (p1 oldest)
+    check(c.kept.parked() == 3, "three conversations parked before pressure");
+
+    // Above floor: 0 evictions.
+    check(c.kept.evict_to_ram_budget(3072 * MiB) == 0 && c.kept.parked() == 3, "above floor evicts nothing");
+
+    // Unknown reading: fail-safe, 0 evictions.
+    return_unknown = true;
+    check(c.kept.evict_to_ram_budget(3072 * MiB) == 0 && c.kept.parked() == 3, "nullopt available evicts nothing");
+    return_unknown = false;
+
+    // Unset available callback: 0 evictions.
+    Chat no_cb(options(64, 4));
+    std::vector<int32_t> u1 = text(51, 2200), u2 = text(52, 2200);
+    no_cb.ask(u1);
+    no_cb.ask(u2);
+    check(no_cb.kept.evict_to_ram_budget(uint64_t(1) << 40) == 0 && no_cb.kept.parked() == 1,
+          "unset available callback evicts nothing");
+
+    // Gradual recovery simulation: each evicted parked slot raises simulated avail by 200 MiB.
+    uint64_t base_free = 2800 * MiB;
+    CacheOptions o3 = options(64, 4);
+    std::unique_ptr<Chat> dyn;
+    o3.available = [&]() -> std::optional<uint64_t> {
+        const size_t cur_parked = dyn ? dyn->kept.parked() : 3;
+        const size_t evicted_so_far = 3 > cur_parked ? (3 - cur_parked) : 0;
+        return base_free + evicted_so_far * 200 * MiB;
+    };
+    dyn = std::make_unique<Chat>(o3);
+    check(pinned(*dyn, pin_bin) == Restored::ok, "pinned entry loaded");
+    std::vector<int32_t> q1 = text(11, 2200), q2 = text(12, 2200), q3 = text(13, 2200), qcur = text(14, 2200);
+    dyn->ask(q1);
+    dyn->ask(q2);
+    dyn->ask(q3);
+    dyn->ask(qcur);
+    check(dyn->kept.parked() == 3 && dyn->kept.parked_bytes() > 0, "3 parked with nonzero bytes before pressure");
+
+    // Floor = 3072 MiB, base_free = 2800 MiB -> shortfall 272 MiB -> 2 LRU evictions (q1, q2) reach 3200 MiB!
+    const size_t ev = dyn->kept.evict_to_ram_budget(3072 * MiB);
+    check(ev == 2 && dyn->kept.parked() == 1 && dyn->kept.evictions() == 2,
+          "evict_to_ram_budget stops once avail recovers past floor");
+    check(dyn->kept.pinned_tokens() == 1500 && dyn->kept.seq() == qcur, "pinned and cur_ preserved");
+
+    // Verify q1 (LRU) was evicted while q3 (MRU) stayed parked!
+    std::vector<int32_t> q1_next = q1 + text(15, 5);
+    check(dyn->ask(q1_next) == 0, "oldest parked q1 was evicted");
+    std::vector<int32_t> q3_next = q3 + text(16, 5);
+    check(dyn->ask(q3_next) > 2000, "most recent parked q3 remained cached");
+
+    // Concurrent reader/evictor thread safety check.
+    base_free = 1000 * MiB;
+    std::atomic<bool> stop_threads{false};
+    std::thread reader([&] {
+        while (!stop_threads.load()) {
+            (void) dyn->kept.parked();
+            (void) dyn->kept.parked_bytes();
+            (void) dyn->kept.evictions();
+            (void) dyn->kept.seq();
+            (void) dyn->kept.pinned_tokens();
+        }
+    });
+    for (int k = 0; k < 50; ++k) (void) dyn->kept.evict_to_ram_budget(3072 * MiB);
+    stop_threads.store(true);
+    reader.join();
+    check(dyn->kept.parked() == 0 && dyn->kept.pinned_tokens() == 1500,
+          "concurrent evict_to_ram_budget drains parked slots safely without touching pinned");
+
+    // Verify eviction log deduplicates shared pinned_ blobs (reports 0 MiB freed instead of counting shared pin).
+    std::FILE* log_f = std::tmpfile();
+    if (log_f) {
+        CacheOptions maker_shared_opts = options(0);
+        maker_shared_opts.every = 100;
+        maker_shared_opts.checkpoints = 32;
+        CacheOptions lo = options(256, 4);
+        lo.every = 100;
+        lo.checkpoints = 32;
+        lo.log = log_f;
+        uint64_t fake_avail = 2000 * MiB;
+        lo.available = [&]() -> std::optional<uint64_t> { return fake_avail; };
+        auto maker_shared = std::make_unique<Chat>(maker_shared_opts);
+        maker_shared->e.state = 64 * 1024;   // 64 KiB * 24 marks = 1.5 MiB shared by pinned_
+        std::vector<int32_t> pin_seq = text(77, 2500);
+        maker_shared->ask(pin_seq, 0);
+        const std::vector<uint8_t> pin_bytes = saved(*maker_shared);
+
+        Chat shared_chat(lo);
+        shared_chat.e.state = 64 * 1024;
+        check(pinned(shared_chat, pin_bytes) == Restored::ok, "shared pinned loaded");
+        std::vector<int32_t> s1 = pin_seq + text(78, 10);
+        std::vector<int32_t> s2 = pin_seq + text(79, 10);
+        shared_chat.ask(s1, 2);
+        shared_chat.ask(s2, 2);
+        check(shared_chat.kept.parked() == 1 && shared_chat.kept.parked_bytes() < 1 * MiB,
+              "parked slot sharing pinned blob excludes pinned bytes from held");
+        fake_avail = 1000 * MiB;
+        check(shared_chat.kept.evict_to_ram_budget(3072 * MiB) == 1, "shared parked slot evicted");
+        std::fflush(log_f);
+        std::rewind(log_f);
+        char buf[1024] = {};
+        const size_t nread = std::fread(buf, 1, sizeof(buf) - 1, log_f);
+        buf[nread] = '\0';
+        std::fclose(log_f);
+        check(std::strstr(buf, "(0 MiB)") != nullptr,
+              "evict_to_ram_budget log reports 0 MiB freed rather than counting shared pinned blob");
+    }
+}
+
 // Any order of prompts over conversations that share starts, under any options: the engine always ends up
 // holding the prompt.  Now and then the conversation is saved as a session file, and one saved earlier comes back.
 // Half the rounds have a pinned conversation, which some prompts start with.
@@ -601,6 +732,7 @@ int main() {
     pinned_prompt();
     multi_slot_host_ram_pins();
     resident_pin_skips_spill_and_respects_budget();
+    evict_to_ram_budget_cases();
     quits = 3;   // with reads given up, the places a prompt is taken up from are others: any order, any options
     for (const int64_t f : {6000, 700}) {
         far = f;
