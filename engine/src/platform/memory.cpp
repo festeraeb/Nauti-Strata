@@ -20,42 +20,77 @@
 namespace strata::platform {
 
 #if defined(_WIN32)
-LockResult lock_resident(void* p, uint64_t bytes) {
-    LockResult r;
-    if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
-    HANDLE self = GetCurrentProcess();
+namespace {
+
+bool raise_working_set_with_backoff(HANDLE self, uint64_t bytes, std::string& note_out) {
     SIZE_T min_ws = 0, max_ws = 0;
     DWORD flags = 0;
     if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
+        note_out = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
+        return false;
     }
-    // Locked pages count against the minimum working set, so it must grow by the region plus headroom for the
-    // rest of the process. Soft limits: the maximum is not enforced, only the minimum is raised.
-    const SIZE_T margin = (SIZE_T) 512 << 20;
-    const SIZE_T new_min = min_ws + (SIZE_T) bytes + margin;
-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
-    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
-    }
-    const uint64_t chunk = 1ull << 30;
-    uint8_t* base = (uint8_t*) p;
-    for (uint64_t off = 0; off < bytes; off += chunk) {
-        const uint64_t n = bytes - off < chunk ? bytes - off : chunk;
-        if (!VirtualLock(base + off, (SIZE_T) n)) {
-            r.note = "VirtualLock stopped at " + std::to_string((unsigned long long) (off >> 20)) + " of " +
-                     std::to_string((unsigned long long) (bytes >> 20)) + " MiB (error " +
-                     std::to_string(GetLastError()) + ")";
-            r.ok = off > 0;
-            return r;
+    // Locked pages count against the minimum working set, so raise it once for the requested bytes plus a margin.
+    // Back off the margin gracefully under tight commit/WS quotas before falling back to best-effort VirtualLock.
+    const SIZE_T margins[] = {(SIZE_T) 512 << 20, (SIZE_T) 128 << 20, (SIZE_T) 16 << 20};
+    DWORD last_err = 0;
+    SIZE_T last_min = 0;
+    for (const SIZE_T margin : margins) {
+        const SIZE_T new_min = min_ws + (SIZE_T) bytes + margin;
+        const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
+        if (SetProcessWorkingSetSizeEx(self, new_min, new_max,
+                                       QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
+            return true;
         }
-        r.locked_bytes = off + n;
+        last_err = GetLastError();
+        last_min = new_min;
     }
+    note_out = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (last_min >> 20)) +
+               " MiB) failed (error " + std::to_string(last_err) + "), trying best-effort VirtualLock";
+    return false;
+}
+
+bool lock_region_chunked(uint8_t* base, uint64_t bytes, uint64_t total_bytes, LockResult& r,
+                         const std::string& ws_note) {
+    constexpr uint64_t kChunk = 64ull << 20;
+    constexpr uint64_t kFallbackChunk = 4ull << 20;
+    for (uint64_t off = 0; off < bytes;) {
+        const uint64_t n = bytes - off < kChunk ? bytes - off : kChunk;
+        if (VirtualLock(base + off, (SIZE_T) n)) {
+            r.locked_bytes += n;
+            off += n;
+            continue;
+        }
+        // Retry remaining bytes at finer 4 MiB granularity on first failure to retain partial headroom.
+        for (uint64_t sub = off; sub < bytes;) {
+            const uint64_t sn = bytes - sub < kFallbackChunk ? bytes - sub : kFallbackChunk;
+            if (!VirtualLock(base + sub, (SIZE_T) sn)) {
+                const DWORD err = GetLastError();
+                r.note = "VirtualLock stopped after " + std::to_string((unsigned long long) (r.locked_bytes >> 20)) +
+                         " of " + std::to_string((unsigned long long) (total_bytes >> 20)) + " MiB (error " +
+                         std::to_string(err) + ")";
+                if (!ws_note.empty()) r.note += "; " + ws_note;
+                r.ok = r.locked_bytes > 0;
+                return false;
+            }
+            r.locked_bytes += sn;
+            sub += sn;
+        }
+        break;
+    }
+    return true;
+}
+
+}  // namespace
+
+LockResult lock_resident(void* p, uint64_t bytes) {
+    LockResult r;
+    if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
+    std::string ws_note;
+    raise_working_set_with_backoff(GetCurrentProcess(), bytes, ws_note);
+    if (!lock_region_chunked((uint8_t*) p, bytes, bytes, r, ws_note)) return r;
     r.ok = true;
     r.note = "locked " + std::to_string((unsigned long long) (bytes >> 20)) + " MiB via working-set minimum + VirtualLock";
+    if (!ws_note.empty()) r.note += " (" + ws_note + ")";
     return r;
 }
 
@@ -64,47 +99,22 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
     uint64_t total = 0;
     for (const auto& g : regions) total += g.second;
     if (total == 0) { r.note = "nothing to lock"; return r; }
-    HANDLE self = GetCurrentProcess();
-    SIZE_T min_ws = 0, max_ws = 0;
-    DWORD flags = 0;
-    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
-    }
-    // same growth as lock_resident, but for the sum of the regions and with ONE margin
-    const SIZE_T margin = (SIZE_T) 512 << 20;
-    const SIZE_T new_min = min_ws + (SIZE_T) total + margin;
-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
-    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
-        return r;
-    }
-    const uint64_t chunk = 1ull << 30;
+    std::string ws_note;
+    raise_working_set_with_backoff(GetCurrentProcess(), total, ws_note);
     for (const auto& g : regions) {
-        uint8_t* base = (uint8_t*) g.first;
-        for (uint64_t off = 0; off < g.second; off += chunk) {
-            const uint64_t n = g.second - off < chunk ? g.second - off : chunk;
-            if (!VirtualLock(base + off, (SIZE_T) n)) {
-                r.note = "VirtualLock stopped after " + std::to_string((unsigned long long) (r.locked_bytes >> 20)) +
-                         " of " + std::to_string((unsigned long long) (total >> 20)) + " MiB (error " +
-                         std::to_string(GetLastError()) + ")";
-                r.ok = r.locked_bytes > 0;
-                return r;
-            }
-            r.locked_bytes += n;
-        }
+        if (g.first == nullptr || g.second == 0) continue;
+        if (!lock_region_chunked((uint8_t*) g.first, g.second, total, r, ws_note)) return r;
     }
     r.ok = true;
     r.note = "locked " + std::to_string((unsigned long long) (total >> 20)) + " MiB in " +
              std::to_string(regions.size()) + " regions via working-set minimum + VirtualLock";
+    if (!ws_note.empty()) r.note += " (" + ws_note + ")";
     return r;
 }
 
 void unlock_resident(void* p, uint64_t bytes) {
     if (p == nullptr || bytes == 0) return;
-    const uint64_t chunk = 1ull << 30;
+    const uint64_t chunk = 64ull << 20;
     for (uint64_t off = 0; off < bytes; off += chunk)
         VirtualUnlock((uint8_t*) p + off, (SIZE_T) (bytes - off < chunk ? bytes - off : chunk));
 }
@@ -170,10 +180,22 @@ bool read_ahead_enabled() { return false; }
 void advise_willneed(const void*, uint64_t) {}
 void advise_willneed(int, uint64_t, uint64_t) {}
 #else
+namespace {
+
+std::pair<void*, size_t> posix_page_aligned(const void* p, uint64_t bytes) {
+    const long ps = sysconf(_SC_PAGESIZE);
+    const uint64_t page = ps > 0 ? (uint64_t) ps : 4096;
+    const auto [lo, len] = page_align_range(p, bytes, page);
+    return {(void*) lo, (size_t) len};
+}
+
+}  // namespace
+
 LockResult lock_resident(void* p, uint64_t bytes) {
     LockResult r;
     if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
-    if (mlock(p, bytes) != 0) { r.note = "mlock failed (raise ulimit -l)"; return r; }
+    const auto [ap, alen] = posix_page_aligned(p, bytes);
+    if (alen == 0 || mlock(ap, alen) != 0) { r.note = "mlock failed (raise ulimit -l)"; return r; }
     r.ok = true;
     r.locked_bytes = bytes;
     r.note = "mlock";
@@ -184,7 +206,12 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
     LockResult r;
     for (const auto& g : regions) {
         if (g.first == nullptr || g.second == 0) continue;
-        if (mlock(g.first, g.second) != 0) { r.note = "mlock failed (raise ulimit -l)"; r.ok = r.locked_bytes > 0; return r; }
+        const auto [ap, alen] = posix_page_aligned(g.first, g.second);
+        if (alen == 0 || mlock(ap, alen) != 0) {
+            r.note = "mlock failed (raise ulimit -l)";
+            r.ok = r.locked_bytes > 0;
+            return r;
+        }
         r.locked_bytes += g.second;
     }
     r.ok = r.locked_bytes > 0;
@@ -193,7 +220,9 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
 }
 
 void unlock_resident(void* p, uint64_t bytes) {
-    if (p != nullptr && bytes != 0) munlock(p, bytes);
+    if (p == nullptr || bytes == 0) return;
+    const auto [ap, alen] = posix_page_aligned(p, bytes);
+    if (alen > 0) munlock(ap, alen);
 }
 
 bool gpu_shared_memory_budget(const void*, uint64_t& budget, uint64_t& usage, std::string& why) {

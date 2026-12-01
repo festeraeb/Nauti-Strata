@@ -17,6 +17,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(poly_guesses_test src/poly/guesses_test.cpp src/spec/draft_policy.cpp)
   target_include_directories(poly_guesses_test PRIVATE include)
   add_test(NAME poly_guesses_test COMMAND poly_guesses_test)
+  add_executable(poly_cold_budget_test src/poly/cold_budget_test.cpp)
+  target_include_directories(poly_cold_budget_test PRIVATE include)
+  add_test(NAME poly_cold_budget_test COMMAND poly_cold_budget_test)
 
 endif()
 

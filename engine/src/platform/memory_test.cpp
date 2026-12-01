@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -101,8 +103,76 @@ int file_tier_prefers_direct_cases() {
     return fail;
 }
 
+int page_align_range_cases() {
+    using strata::platform::page_align_range;
+    int fail = 0;
+    const auto z = page_align_range(nullptr, 4096, 4096);
+    fail |= z.first != 0 || z.second != 0;
+    const auto z2 = page_align_range((const void*) 0x1000, 0, 4096);
+    fail |= z2.first != 0 || z2.second != 0;
+
+    // Non-page-aligned start & length spans outward to page boundaries on both 4 KiB and 16 KiB pages.
+    const auto r4 = page_align_range((const void*) uintptr_t(0x1000 + 13), 4096, 4096);
+    fail |= r4.first != uintptr_t(0x1000) || r4.second != 8192;
+    const auto r16 = page_align_range((const void*) uintptr_t(0x4000 + 1), 16384 - 1, 16384);
+    fail |= r16.first != uintptr_t(0x4000) || r16.second != 16384;
+    std::printf("page_align_range_cases: %s\n", fail ? "FAILED" : "OK");
+    return fail;
+}
+
+int lock_resident_ranges_cases() {
+    const uint64_t b1 = 128ull << 10;
+    const uint64_t b2 = 1ull << 20;
+    void* p1 = std::malloc(b1);
+    void* p2 = std::malloc(b2);
+    if (!p1 || !p2) {
+        std::free(p1);
+        std::free(p2);
+        return 1;
+    }
+    std::memset(p1, 2, b1);
+    std::memset(p2, 3, b2);
+    const std::vector<std::pair<void*, uint64_t>> ranges = {
+        {(uint8_t*) p1 + 17, b1 - 17},
+        {p2, b2},
+    };
+    const uint64_t expected = (b1 - 17) + b2;
+    const strata::platform::LockResult r = strata::platform::lock_resident_ranges(ranges);
+    std::printf("lock_resident_ranges: ok=%d locked=%llu (%s)\n", (int) r.ok,
+                (unsigned long long) r.locked_bytes, r.note.c_str());
+    int fail = 0;
+    if (r.ok || r.locked_bytes > 0) {
+        fail |= !(r.ok && r.locked_bytes == expected);
+        strata::platform::unlock_resident(ranges[0].first, ranges[0].second);
+        strata::platform::unlock_resident(ranges[1].first, ranges[1].second);
+    }
+#if defined(_WIN32)
+    // Partial failure test: valid 64 KiB region followed by uncommitted MEM_RESERVE region.
+    void* valid = VirtualAlloc(nullptr, 64ull << 10, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    void* reserved_only = VirtualAlloc(nullptr, 64ull << 10, MEM_RESERVE, PAGE_NOACCESS);
+    if (valid && reserved_only) {
+        std::memset(valid, 5, 64ull << 10);
+        const std::vector<std::pair<void*, uint64_t>> partial = {
+            {valid, 64ull << 10},
+            {reserved_only, 64ull << 10},
+        };
+        const strata::platform::LockResult pr = strata::platform::lock_resident_ranges(partial);
+        std::printf("lock_resident_ranges (partial): ok=%d locked=%llu (%s)\n", (int) pr.ok,
+                    (unsigned long long) pr.locked_bytes, pr.note.c_str());
+        fail |= !(pr.ok && pr.locked_bytes == (64ull << 10));
+        strata::platform::unlock_resident(valid, 64ull << 10);
+    }
+    if (valid) VirtualFree(valid, 0, MEM_RELEASE);
+    if (reserved_only) VirtualFree(reserved_only, 0, MEM_RELEASE);
+#endif
+    std::free(p1);
+    std::free(p2);
+    return fail;
+}
+
 int main() {
-    int fail_keeps = file_cache_keeps_cases() | file_tier_prefers_direct_cases();
+    int fail_keeps = file_cache_keeps_cases() | file_tier_prefers_direct_cases() | page_align_range_cases() |
+                     lock_resident_ranges_cases();
     const uint64_t bytes = 256ull << 20;
     void* p = std::malloc(bytes);
     if (p == nullptr) return 2;

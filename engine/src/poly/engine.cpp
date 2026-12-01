@@ -19,6 +19,7 @@
 #include "qwen35.hpp"
 #include "runtime.hpp"
 #include "split_plan.hpp"
+#include "strata/poly/cold_budget.hpp"
 #include "strata/poly/kernels.hpp"
 #if defined(STRATA_GPU_METAL)
 #include "strata/core/conversation_memory.hpp"
@@ -932,6 +933,9 @@ Engine::~Engine() {
 #endif
     free_pieces(mirror_blocks_);
     free_pieces(lock_blocks_);
+    for (const auto& r : pinned_host_ranges_)
+        strata::platform::unlock_resident(r.first, r.second);
+    pinned_host_ranges_.clear();
     for (void* e : gather_ev_)
         if (e) cudaEventDestroy((cudaEvent_t) e);
     for (void* p : dev_allocs_) cudaFree(p);
@@ -3402,7 +3406,8 @@ void Engine::follow(int written) {
                 s.from = -1;
                 // the expert the cache gave up for it, if it is still the CPU's and of the slot's size
                 const int64_t g = s.gets;
-                if (g >= 0 && pool_of_[(size_t) g] < 0 && !kept_[(size_t) g] &&
+                if (g >= 0 && pool_of_[(size_t) g] < 0 && (kept_.empty() || !kept_[(size_t) g]) &&
+                    !has_cold_lut((int) ((size_t) g / ne), (int) ((size_t) g % ne)) &&
                     !layers_[(size_t) g / ne].slot[(size_t) g % ne] &&
                     pool_size_of_[(size_t) g / ne] == pool_size_of_[(size_t) s.il]) {
                     pool_who_[v] = g;
@@ -3445,7 +3450,8 @@ void Engine::follow(int written) {
         s.adds = true;
         from_pool(s);
         s.mirror = mirror(s.il, s.e);
-        s.mapped = !pool_ || kept_[(size_t) s.il * ne + (size_t) s.e];
+        s.mapped = ((!pool_ && opt_.ram_experts_mib < 0) || (!kept_.empty() && kept_[(size_t) s.il * ne + (size_t) s.e])) &&
+                   !has_cold_lut(s.il, s.e);
         s.takes = -1;
         s.at.store(Swap::kAsked);
         asked = true;
@@ -3553,14 +3559,14 @@ void Engine::follow(int written) {
         // the cache gave up was read from the files by the call that met it: the first answer after the load missed
         // 194 experts with every other one in RAM.
         const size_t xi = (size_t) in.il * ne + (size_t) in.e, xo = (size_t) out.il * ne + (size_t) out.e;
-        s->mapped = (!pool_ || kept_[xi]) && !has_cold_lut(in.il, in.e);
+        s->mapped = ((!pool_ && opt_.ram_experts_mib < 0) || (!kept_.empty() && kept_[xi])) && !has_cold_lut(in.il, in.e);
         s->takes = -1;
         s->gets = -1;
         // One that comes from a slot leaves it to the outgoing one, read into it once the upload has arrived.  With
         // only kept_ handed over, the experts the cache gave up for slotted ones were 28% of a short chat's misses
         // after a 32K prompt on lab-pro6000.
-        if (pool_ && s->from >= 0 && !kept_[xo]) s->gets = (int64_t) xo;
-        if (pool_ && kept_[xi]) {
+        if (pool_ && s->from >= 0 && (kept_.empty() || !kept_[xo])) s->gets = (int64_t) xo;
+        if (pool_ && !kept_.empty() && kept_[xi]) {
             kept_[xi] = 0;
             kept_[xo] = 1;
             s->takes = (int64_t) xo;
@@ -3591,9 +3597,6 @@ void Engine::load(const Options& o) {
         throw std::runtime_error("0 to 256 experts can be on their way into the cache at a time (-1: the default)");
     if (opt_.window < 0 || opt_.window > 8)
         throw std::runtime_error("a window is 1 to 8 tokens, or 0 for the model's own");
-    if (opt_.lock_experts && opt_.ram_experts_mib >= 0)
-        throw std::runtime_error("--lock-experts locks every expert outside VRAM in RAM, so it does not go with "
-                                 "--ram-experts-mib");
     if (opt_.tail_skip < 0) throw std::runtime_error("--tail-skip (STRATA_ROUTE_TAIL_SKIP) cannot be negative");
     if (opt_.defer_rank < -1)
         throw std::runtime_error("--defer-rank (STRATA_DEFER_RANK) must be -1 (off) or non-negative");
@@ -3914,10 +3917,20 @@ void Engine::load(const Options& o) {
     // 100 and 137, at 2.9 GB 42 and 78.  In unified memory a swap is a copy within RAM: on the M5 Ultra held to 6-7
     // GiB, 64 of them wrote 3-5% faster.
     if (opt_.expert_swaps < 0) opt_.expert_swaps = default_swaps();
+    bounded_pinned_ = opt_.lock_experts && opt_.ram_experts_mib >= 0;
+#ifdef _WIN32
+    constexpr bool kIsWindows = true;
+#else
+    constexpr bool kIsWindows = false;
+#endif
+    size_t lut_budget_bytes = SIZE_MAX;
+    bool have_selected_lut = false;
+    std::vector<std::pair<int, int>> selected_lut_experts;
     if (opt_.ram_experts_mib >= 0) {
         // each size of slot takes the share of the budget its experts outside VRAM have of all of those
         pool_size_of_.assign(layers_.size(), 0);
-        std::vector<size_t> outside;   // by size
+        std::vector<size_t> outside_bytes_cls;   // by size
+        std::vector<size_t> outside_cnt_cls;     // by size
         for (size_t il = 0; il < layers_.size(); ++il) {
             const Layer& L = layers_[il];
             if (!L.moe) continue;
@@ -3926,59 +3939,131 @@ void Engine::load(const Options& o) {
             while (c < pool_sizes_.size() && pool_sizes_[c].bytes != b) ++c;
             if (c == pool_sizes_.size()) {
                 pool_sizes_.push_back({b, 0, 0, 0, 0, 0, 0});
-                outside.push_back(0);
+                outside_bytes_cls.push_back(0);
+                outside_cnt_cls.push_back(0);
             }
             pool_size_of_[il] = (uint8_t) c;
-            for (int e = 0; e < n_expert_; ++e) outside[c] += L.slot[(size_t) e] ? 0 : b;
+            for (int e = 0; e < n_expert_; ++e) {
+                if (!L.slot[(size_t) e]) {
+                    outside_bytes_cls[c] += b;
+                    ++outside_cnt_cls[c];
+                }
+            }
         }
-        // Under a cgroup's limit (pool_uncached_) the whole budget, so that kept_ (ram_keep()) has none of it: an
-        // expert kept in the mapping is a page of the file cache, which the limit counts and the system takes back
-        // when it is reached, and the CPU then faults it in a few pages at a time.  pool_'s slots are the process's
-        // own memory and stay.  Elsewhere a quarter, and kept_ the rest: no limit charges the file cache, and pool_
-        // is memory the process holds for the run where kept_'s pages are the file cache's.  With the whole budget in
-        // pool_ the RTX 4070 laptop's engine and server committed 11,678 MiB where poly.10's 9,476, at the same
-        // 3,072 MiB, and on the Mac held to 16 GB Qwen3.6 UD-Q2_K_XL's footprint had 1.1 GB more of it.
-        size_t want = (size_t) opt_.ram_experts_mib << 20;
-        if (!pool_uncached_) want /= 4;
-        size_t all = 0, slots = 0;
-        for (size_t b : outside) all += b;
-        for (size_t c = 0; c < pool_sizes_.size(); ++c) {
-            // a call's experts are of one layer, so one size; one that finds every slot of its size held by this
-            // call and the next goes through the mapping (pool_take())
-            PoolSize& z = pool_sizes_[c];
-            const double part = all ? (double) outside[c] / (double) all : 0.0;
-            z.n = std::max<size_t>((size_t) ((double) want * part) / z.bytes, 64);
-            const size_t turn = std::min(z.n, (size_t) 2 * kCpuRows * kMaxUsed);   // a call's and the next one's
-            z.prot_max = z.n - std::max(turn, z.n / 4);
-            z.first = slots;
-            z.at = pool_bytes_;
-            slots += z.n;
-            pool_bytes_ += z.n * z.bytes;
+        size_t slots = 0;
+        if (bounded_pinned_) {
+            std::vector<PoolClassSpec> specs;
+            specs.reserve(pool_sizes_.size());
+            for (size_t c = 0; c < pool_sizes_.size(); ++c) {
+                specs.push_back({pool_sizes_[c].bytes, outside_cnt_cls[c]});
+            }
+            const bool want_lut = opt_.cold_lut || opt_.cold_q2_lut;
+            const bool force_q2 = opt_.cold_q2_lut;
+            auto align64 = [](size_t n) { return (n + 63u) & ~size_t(63); };
+            std::vector<ColdExpertCand> cands;
+            for (int il = 0; il < (int) layers_.size(); ++il) {
+                const Layer& L = layers_[(size_t) il];
+                if (!L.moe) continue;
+                size_t expert_lut_bytes = 0;
+                if (want_lut) {
+                    const auto g_fmt = strata::quant::tmac_format_for((strata::quant::Type) L.gu_type, force_q2);
+                    const auto u_fmt = strata::quant::tmac_format_for((strata::quant::Type) L.u_type, force_q2);
+                    const auto d_fmt = strata::quant::tmac_format_for((strata::quant::Type) L.d_type, force_q2);
+                    const size_t gb = strata::quant::tmac_packed_bytes(n_ff_exp_, n_embd_, g_fmt);
+                    const size_t ub = strata::quant::tmac_packed_bytes(n_ff_exp_, n_embd_, u_fmt);
+                    const size_t db = strata::quant::tmac_packed_bytes(n_embd_, n_ff_exp_, d_fmt);
+                    if (gb > 0 && ub > 0 && db > 0) expert_lut_bytes = align64(gb) + align64(ub) + align64(db);
+                }
+                for (int e = 0; e < n_expert_; ++e) {
+                    if (L.slot[(size_t) e]) continue;
+                    const size_t x = (size_t) il * (size_t) n_expert_ + (size_t) e;
+                    ColdExpertCand cand{};
+                    cand.layer = il;
+                    cand.expert = e;
+                    cand.raw_bytes = L.gu2() + L.d_bytes;
+                    cand.lut_bytes = expert_lut_bytes;
+                    cand.recent = recent_.empty() ? 0.0f : recent_[x];
+                    cand.used = (prior_.empty() ? 0 : prior_[x]) + use_[x];
+                    cands.push_back(cand);
+                }
+            }
+            const size_t asked_bytes = (size_t) opt_.ram_experts_mib << 20;
+            const PinnedRamBudget ram_b =
+                compute_pinned_ram_budget(asked_bytes, ram_available(), cached_file_bytes(), kIsWindows);
+            const BoundedPinnedPlan plan = compute_bounded_pinned_plan(
+                ram_b.budget_bytes, want_lut, specs, cands, (size_t) 2 * kCpuRows * kMaxUsed);
+            for (size_t c = 0; c < pool_sizes_.size() && c < plan.pool_classes.size(); ++c) {
+                pool_sizes_[c].n = plan.pool_classes[c].slots;
+                pool_sizes_[c].prot_max = plan.pool_classes[c].prot_max;
+                pool_sizes_[c].first = plan.pool_classes[c].first_slot;
+                pool_sizes_[c].at = plan.pool_classes[c].byte_offset;
+            }
+            slots = plan.pool_total_slots;
+            pool_bytes_ = plan.pool_alloc_bytes;
+            lut_budget_bytes = plan.cold_lut_budget_bytes;
+            have_selected_lut = want_lut;
+            selected_lut_experts.reserve(plan.selected_lut_indices.size());
+            for (const size_t idx : plan.selected_lut_indices) {
+                selected_lut_experts.emplace_back(cands[idx].layer, cands[idx].expert);
+            }
+            std::fprintf(stderr,
+                         "strata-poly: bounded pinned RAM: asked=%lld MiB, safe_avail=%zu MiB, budget=%zu MiB%s -> "
+                         "pool=%zu MiB (%zu slots), cold_lut=%zu MiB (%zu/%zu experts), kept=0 MiB\n",
+                         (long long) opt_.ram_experts_mib, ram_b.safe_avail_phys_bytes >> 20,
+                         plan.pinned_budget_bytes >> 20, ram_b.clamped ? " (clamped)" : "",
+                         plan.pool_alloc_bytes >> 20, plan.pool_total_slots,
+                         plan.cold_lut_alloc_bytes >> 20, selected_lut_experts.size(), cands.size());
+        } else {
+            // Under a cgroup's limit (pool_uncached_) the whole budget, so that kept_ (ram_keep()) has none of it.
+            // Elsewhere a quarter, and kept_ the rest.
+            size_t want = (size_t) opt_.ram_experts_mib << 20;
+            if (!pool_uncached_) want /= 4;
+            size_t all = 0;
+            for (size_t b : outside_bytes_cls) all += b;
+            for (size_t c = 0; c < pool_sizes_.size(); ++c) {
+                PoolSize& z = pool_sizes_[c];
+                const double part = all ? (double) outside_bytes_cls[c] / (double) all : 0.0;
+                z.n = std::max<size_t>((size_t) ((double) want * part) / z.bytes, 64);
+                const size_t turn = std::min(z.n, (size_t) 2 * kCpuRows * kMaxUsed);
+                z.prot_max = z.n - std::max(turn, z.n / 4);
+                z.first = slots;
+                z.at = pool_bytes_;
+                slots += z.n;
+                pool_bytes_ += z.n * z.bytes;
+            }
+            if (opt_.lock_experts) {
+                lut_budget_bytes = compute_unbounded_lock_cap(ram_available(), cached_file_bytes(), kIsWindows);
+            }
         }
-        pool_.reset(new uint8_t[pool_bytes_]);
-        pool_of_.assign(layers_.size() * (size_t) n_expert_, -1);
-        pool_who_.assign(slots, -1);
-        pool_tick_.assign(slots, 0);
-        pool_ref_.assign(slots, 0);
-        pool_prot_.assign(slots, 0);
-        pool_pin_.assign(slots, 0);
-        prompt_use_.assign(layers_.size() * (size_t) n_expert_, 0.f);
-        pool_pending_.reset(new std::atomic<int>[slots]);
-        pool_failed_.reset(new std::atomic<uint8_t>[slots]);
-        for (size_t v = 0; v < slots; ++v) pool_pending_[v].store(0), pool_failed_[v].store(0);
-        // 8: on the laptop 4 left a call waiting for its reads 8% longer; 12 were no better than 8
-        for (int t = 0; t < 8; ++t) pool_threads_.emplace_back([this] { pool_loop(); });
-        pool_state_.reset(new std::atomic<uint8_t>[slots]);
-        for (size_t s = 0; s < slots; ++s) pool_state_[s].store(0);
-        // the next layer's top 8: the best of 0, 8, 12 and 16, and of 8 with the layer after's top 8 as well
-        prefetch_k_ = 8;
-        const size_t part = 16 * (size_t) n_expert_;   // a part's rows: up to 16
-        if (!ahead_dev_) {
-            ahead_dev_ = (float*) dmalloc(8 * part * sizeof(float), "scratch");
-            h_ahead_ = (float*) hmalloc(8 * part * sizeof(float), "pinned memory");
+        if (slots > 0 && pool_bytes_ > 0) {
+            pool_.reset(new uint8_t[pool_bytes_]);
+            pool_of_.assign(layers_.size() * (size_t) n_expert_, -1);
+            pool_who_.assign(slots, -1);
+            pool_tick_.assign(slots, 0);
+            pool_ref_.assign(slots, 0);
+            pool_prot_.assign(slots, 0);
+            pool_pin_.assign(slots, 0);
+            prompt_use_.assign(layers_.size() * (size_t) n_expert_, 0.f);
+            pool_pending_.reset(new std::atomic<int>[slots]);
+            pool_failed_.reset(new std::atomic<uint8_t>[slots]);
+            for (size_t v = 0; v < slots; ++v) pool_pending_[v].store(0), pool_failed_[v].store(0);
+            // 8: on the laptop 4 left a call waiting for its reads 8% longer; 12 were no better than 8
+            for (int t = 0; t < 8; ++t) pool_threads_.emplace_back([this] { pool_loop(); });
+            pool_state_.reset(new std::atomic<uint8_t>[slots]);
+            for (size_t s = 0; s < slots; ++s) pool_state_[s].store(0);
+            // the next layer's top 8: the best of 0, 8, 12 and 16, and of 8 with the layer after's top 8 as well
+            prefetch_k_ = 8;
+            const size_t part = 16 * (size_t) n_expert_;   // a part's rows: up to 16
+            if (!ahead_dev_) {
+                ahead_dev_ = (float*) dmalloc(8 * part * sizeof(float), "scratch");
+                h_ahead_ = (float*) hmalloc(8 * part * sizeof(float), "pinned memory");
+            }
         }
+    } else if (opt_.lock_experts) {
+        lut_budget_bytes = compute_unbounded_lock_cap(ram_available(), cached_file_bytes(), kIsWindows);
     }
-    const std::vector<uint8_t> keep = ram_keep();
+    const std::vector<uint8_t> keep =
+        bounded_pinned_ ? std::vector<uint8_t>(layers_.size() * (size_t) n_expert_, 0) : ram_keep();
     if (opt_.ram_experts_mib >= 0) {
         kept_ = keep;
         for (const Shards* sh : {gg_.get(), dg_.get()}) {
@@ -4018,17 +4103,35 @@ void Engine::load(const Options& o) {
     if (opt_.cache_bias > 0.f) bias_rl_.assign((size_t) n_expert_, 0.f);
     start_swaps();
     reset();
-    build_cold_lut();
+    build_cold_lut(lut_budget_bytes, have_selected_lut ? &selected_lut_experts : nullptr);
+    if (opt_.lock_experts) {
+        std::vector<std::pair<void*, uint64_t>> lock_regions;
+        if (cold_lut_buf_ && cold_lut_bytes_ > 0) {
+            lock_regions.emplace_back(cold_lut_buf_.get(), (uint64_t) (cold_lut_bytes_ + 64u));
+        }
+        if (pool_ && pool_bytes_ > 0) {
+            lock_regions.emplace_back(pool_.get(), (uint64_t) pool_bytes_);
+        }
+        if (!lock_regions.empty()) {
+            uint64_t req_bytes = 0;
+            for (const auto& rg : lock_regions) req_bytes += rg.second;
+            const auto lr = strata::platform::lock_resident_ranges(lock_regions);
+            pinned_host_ranges_ = std::move(lock_regions);
+            std::fprintf(stderr, "strata-poly: pinned host cold buffers: %llu / %llu MiB (%s)\n",
+                         (unsigned long long) (lr.locked_bytes >> 20), (unsigned long long) (req_bytes >> 20),
+                         lr.note.c_str());
+        }
+    }
     build_mirror();
     std::vector<std::pair<int, int>> outside;
-    if (opt_.lock_experts && mirror_of_.empty()) {   // the mirror's pages are pinned already
+    if (opt_.lock_experts && !bounded_pinned_ && mirror_of_.empty()) {   // the mirror's pages are pinned already
         locked_.assign(layers_.size() * (size_t) n_expert_, 0);
         for (size_t il = 0; il < layers_.size(); ++il)
             for (int e = 0; layers_[il].moe && e < n_expert_; ++e)
-                if (!layers_[il].slot[(size_t) e]) outside.emplace_back((int) il, e);
+                if (!layers_[il].slot[(size_t) e] && !has_cold_lut((int) il, e)) outside.emplace_back((int) il, e);
     }
-    // nothing is read from the files when every expert is in VRAM, nor through the mapping for the mirror or cold LUT
-    if (!all_cached() && mirror_of_.empty() && (!cold_lut_active() || !outside.empty())) {
+    // nothing is read from the files when every expert is in VRAM, nor through the mapping for the mirror, bounded pinned, or cold LUT
+    if (!all_cached() && mirror_of_.empty() && !bounded_pinned_ && (!cold_lut_active() || !outside.empty())) {
 #if defined(STRATA_GPU_METAL)
         if (opt_.metal_balanced) {
             if (metal_warm_bytes_ > 0) {
@@ -4562,7 +4665,10 @@ void Engine::mark_buffers() {
     }
     if (h_marks_.size() >= marks_wanted_) return;
     OnCard here(device_, split_);
-    while (h_marks_.size() < marks_wanted_ && ram_available() >= (2 * (marks_wanted_ - h_marks_.size()) + 2) * bytes) {
+    while (h_marks_.size() < marks_wanted_) {
+        const size_t avail = ram_available();
+        const size_t need = (2 * (marks_wanted_ - h_marks_.size()) + 2) * bytes;
+        if (avail <= host_min_free_bytes_ || (avail - host_min_free_bytes_) < need) break;
         void* p = nullptr;
         if (cudaMallocHost(&p, bytes) != cudaSuccess) {
             cudaGetLastError();
@@ -4640,21 +4746,57 @@ void Engine::load_rows(const uint8_t* src, int64_t from, int64_t count, int64_t 
 // one so that relock() knows which are.  Windows locks no more pages than the working-set minimum leaves room
 // for, so it is raised once, by those experts and 512 MiB for the rest of the process.  It says what it got.
 void Engine::lock_outside(const std::vector<std::pair<int, int>>& outside) {
+    if (bounded_pinned_) {
+        locks_ready_.store(true, std::memory_order_release);
+        return;
+    }
+    std::vector<ColdExpertCand> sorted;
+    sorted.reserve(outside.size());
+    for (const auto& [il, e] : outside) {
+        if (has_cold_lut(il, e)) continue;
+        size_t b = 0;
+        expert_bytes(layers_[(size_t) il], e, e + 1, [&](const uint8_t*, size_t n) { b += n; });
+        const size_t x = (size_t) il * (size_t) n_expert_ + (size_t) e;
+        sorted.push_back({il, e, b, 0, recent_.empty() ? 0.0f : recent_[x], (prior_.empty() ? 0 : prior_[x]) + use_[x]});
+    }
+    sort_cold_experts_by_hotness(sorted);
+#ifdef _WIN32
+    constexpr bool kIsWin = true;
+#else
+    constexpr bool kIsWin = false;
+#endif
+    size_t cap = compute_unbounded_lock_cap(ram_available(), cached_file_bytes(), kIsWin);
+    size_t already_pinned = 0;
+    for (const auto& rg : pinned_host_ranges_) already_pinned += rg.second;
+    if (cap != SIZE_MAX) cap = cap > already_pinned ? (cap - already_pinned) : 0;
+
     size_t want = 0, got = 0;
-    for (const auto& [il, e] : outside)
-        expert_bytes(layers_[(size_t) il], e, e + 1, [&](const uint8_t*, size_t n) { want += n; });
+    std::vector<std::pair<int, int>> target;
+    target.reserve(sorted.size());
+    for (const ColdExpertCand& c : sorted) {
+        if (cap != SIZE_MAX && want + c.raw_bytes > cap) break;
+        want += c.raw_bytes;
+        target.emplace_back(c.layer, c.expert);
+    }
+    if (target.empty()) {
+        locks_ready_.store(true, std::memory_order_release);
+        return;
+    }
 #ifdef _WIN32
     const HANDLE self = GetCurrentProcess();
     SIZE_T lo = 0, hi = 0;
     DWORD flags = 0;
     if (GetProcessWorkingSetSizeEx(self, &lo, &hi, &flags)) {
-        const SIZE_T min = lo + want + ((SIZE_T) 512 << 20);
-        SetProcessWorkingSetSizeEx(self, min, std::max(hi, min + ((SIZE_T) 512 << 20)),
-                                   QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+        for (const SIZE_T margin : {(SIZE_T) 512 << 20, (SIZE_T) 128 << 20, (SIZE_T) 16 << 20}) {
+            const SIZE_T min = lo + want + margin;
+            if (SetProcessWorkingSetSizeEx(self, min, std::max(hi, min + margin),
+                                           QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE))
+                break;
+        }
     }
 #endif
     bool refused = false;
-    for (const auto& [il, e] : outside) {
+    for (const auto& [il, e] : target) {
         if (map_quit_.load(std::memory_order_relaxed)) return;
         bool ok = true;
         size_t n = 0;
@@ -4696,14 +4838,14 @@ void Engine::lock_outside(const std::vector<std::pair<int, int>>& outside) {
 // the cache is cut or sized again; this keeps the locked ones the CPU's without a lock at each of those.  Nothing
 // before lock_outside() is done.
 void Engine::relock() {
-    if (!opt_.lock_experts || !locks_ready_.load(std::memory_order_acquire)) return;
+    if (!opt_.lock_experts || bounded_pinned_ || !locks_ready_.load(std::memory_order_acquire)) return;
     for (int pass = 0; pass < 2; ++pass)
         for (size_t il = 0; il < layers_.size(); ++il) {
             const Layer& L = layers_[il];
             if (!L.moe) continue;
             for (int e = 0; e < n_expert_; ++e) {
                 uint8_t& k = locked_[il * (size_t) n_expert_ + e];
-                const bool outside = !L.slot[(size_t) e];
+                const bool outside = !L.slot[(size_t) e] && !has_cold_lut((int) il, e);
                 if (pass == 0 && k && !outside) {
                     expert_bytes(L, e, e + 1, [](const uint8_t* p, size_t n) { lock_pages(p, n, false); });
                     k = 0;
@@ -4773,16 +4915,23 @@ void Engine::trim() {
                     held.push_back({recent_.empty() ? 0.f : recent_[i], (prior_.empty() ? 0 : prior_[i]) + use_[i],
                                     il, e});
                 }
-    const size_t n = pool_ ? held.size() : held.size() / 2;
+    const size_t n = (pool_ || opt_.ram_experts_mib >= 0) ? held.size() : held.size() / 2;
     std::partial_sort(held.begin(), held.begin() + (ptrdiff_t) n, held.end(), [](const Held& a, const Held& b) {
         return a.recent != b.recent ? a.recent > b.recent : a.used > b.used;
     });
     for (size_t i = 0; i < n; ++i) expert_bytes(layers_[(size_t) held[i].il], held[i].e, held[i].e + 1, drop_pages);
-    if (pool_)   // and the CPU's outside kept_, which come from pool_; kept_'s stay for the next answer
+    if (pool_ && !kept_.empty())   // and the CPU's outside kept_, which come from pool_; kept_'s stay for the next answer
         for (size_t il = 0; il < layers_.size(); ++il) {
             const Layer& L = layers_[il];
             const uint8_t* k = kept_.data() + il * (size_t) n_expert_;
-            if (L.moe) expert_runs(L, n_expert_, [&](int e) { return !L.slot[(size_t) e] && !k[e]; }, drop_pages);
+            if (L.moe)
+                expert_runs(
+                    L, n_expert_,
+                    [&](int e) {
+                        const size_t x = il * (size_t) n_expert_ + (size_t) e;
+                        return !L.slot[(size_t) e] && !k[e] && (locked_.empty() || !locked_[x]);
+                    },
+                    drop_pages);
         }
     hfree(h_res_);
     h_res_ = nullptr;
@@ -4812,6 +4961,70 @@ void Engine::trim() {
     }
     if (next_) next_->trim();
     else drop_images();   // once, by the last card's engine
+}
+
+void Engine::set_host_min_free_bytes(uint64_t bytes) {
+    host_min_free_bytes_ = bytes;
+    if (next_) next_->set_host_min_free_bytes(bytes);
+}
+
+size_t Engine::shrink_host_ram() {
+    size_t freed = 0;
+    if (!in_read_) {
+        OnCard here(device_, split_);
+        for (uint8_t* p : h_marks_) {
+            freed += h_mark_bytes_;
+            hfree(p);
+        }
+        h_marks_.clear();
+        marks_wanted_ = 0;
+        if (h_res_) {
+            freed += (size_t) h_res_rows_ * (size_t) streams() * (size_t) n_embd_ * sizeof(float);
+            hfree(h_res_);
+            h_res_ = nullptr;
+            h_res_rows_ = 0;
+        }
+    }
+    const size_t ne = (size_t) n_expert_;
+    if (!kept_.empty()) {
+        std::lock_guard<std::mutex> l(swap_m_);
+        for (size_t il = 0; il < layers_.size(); ++il) {
+            const Layer& L = layers_[il];
+            if (!L.moe) continue;
+            for (int e = 0; e < n_expert_; ++e) {
+                const size_t x = il * ne + (size_t) e;
+                if (L.slot[(size_t) e] || !kept_[x]) continue;
+                if (!locked_.empty() && locked_[x]) continue;
+                if (has_cold_lut((int) il, e)) continue;
+                expert_bytes(L, e, e + 1, [&](const uint8_t* p, size_t n) {
+                    drop_pages(p, n);
+                    freed += n;
+                });
+                if (pool_) kept_[x] = 0;
+            }
+        }
+    } else if (!bounded_pinned_) {
+        for (size_t il = 0; il < layers_.size(); ++il) {
+            const Layer& L = layers_[il];
+            if (!L.moe) continue;
+            for (int e = 0; e < n_expert_; ++e) {
+                const size_t x = il * ne + (size_t) e;
+                if (L.slot[(size_t) e]) continue;
+                if (!locked_.empty() && locked_[x]) continue;
+                if (has_cold_lut((int) il, e)) continue;
+                expert_bytes(L, e, e + 1, [&](const uint8_t* p, size_t n) {
+                    drop_pages(p, n);
+                    freed += n;
+                });
+            }
+        }
+    }
+    if (next_) {
+        freed += next_->shrink_host_ram();
+    } else {
+        drop_images();
+    }
+    return freed;
 }
 
 // n bytes of the mapped files from src into dst, read through the file cache instead of the mapping, so that the
@@ -5129,7 +5342,7 @@ void Engine::pool_ahead(int j, int n, size_t part, int k) {
         for (int r = 0; r < n; ++r) {
             if (q >= m[r]) continue;
             const size_t e = (size_t) top[r][q], x = (size_t) j * ne + e;
-            if (L.slot[e] || kept_[x] || pool_of_[x] >= 0) continue;
+            if (L.slot[e] || (!kept_.empty() && kept_[x]) || has_cold_lut(j, (int) e) || pool_of_[x] >= 0) continue;
             const size_t v = pool_victim(j);
             if (v == SIZE_MAX) return;   // no slot to spare; what was queued is still read
             if (pool_who_[v] >= 0) pool_of_[(size_t) pool_who_[v]] = -1;
@@ -5279,6 +5492,14 @@ std::vector<uint8_t> Engine::ram_keep(const std::vector<float>* lately) const {
 // After a long prompt (with pool_reseed()): kept_ by the prompt's own uses, then the counts.  The pages of the
 // experts that leave it go, and those that come in are read into the working set, by the read threads.
 void Engine::rekeep() {
+    if (bounded_pinned_ || opt_.lock_experts || (opt_.ram_experts_mib >= 0 && !pool_)) return;
+    if (host_min_free_bytes_ > 0) {
+        const size_t avail = ram_available();
+        if (avail > 0 && avail < host_min_free_bytes_) {
+            shrink_host_ram();
+            return;
+        }
+    }
     std::vector<uint8_t> was = ram_keep(&prompt_use_);
     {
         std::lock_guard<std::mutex> l(swap_m_);   // the follower looks at it (follow_loop())
@@ -5317,7 +5538,8 @@ void Engine::pool_fill() {
     for (size_t il = 0; il < layers_.size(); ++il)
         if (layers_[il].moe)
             for (size_t e = 0; e < ne; ++e)
-                if (!layers_[il].slot[e] && !kept_[il * ne + e])
+                if (!layers_[il].slot[e] && (kept_.empty() || !kept_[il * ne + e]) &&
+                    !has_cold_lut((int) il, (int) e))
                     cands.push_back({prior_.empty() ? 0 : prior_[il * ne + e], il * ne + e});
     std::sort(cands.rbegin(), cands.rend());
     struct Fill {
@@ -5361,7 +5583,8 @@ void Engine::pool_reseed() {
     for (size_t il = 0; il < layers_.size(); ++il)
         if (layers_[il].moe)
             for (size_t e = 0; e < ne; ++e)
-                if (!layers_[il].slot[e] && !kept_[il * ne + e] && prompt_use_[il * ne + e] > 0.f)
+                if (!layers_[il].slot[e] && (kept_.empty() || !kept_[il * ne + e]) &&
+                    !has_cold_lut((int) il, (int) e) && prompt_use_[il * ne + e] > 0.f)
                     cands.push_back({prompt_use_[il * ne + e], il * ne + e});
     std::fill(prompt_use_.begin(), prompt_use_.end(), 0.f);
     size_t held = 0;
@@ -5553,7 +5776,7 @@ void Engine::pool_take(const Layer& L, int il, CpuExpert* host, int n) {
     for (int i = 0; i < n; ++i) {
         if (host[i].tmac_gate) continue;   // computed from the T-MAC cold LUT buffer, not pool_ or mmap
         const size_t e = (size_t) (host[i].gate - L.exp_gate) / L.gu_stride;
-        if (kept_[(size_t) il * ne + e]) continue;   // through the mapping
+        if (!kept_.empty() && kept_[(size_t) il * ne + e]) continue;   // through the mapping
         int32_t& s = pool_of_[(size_t) il * ne + e];
         if (s >= 0 && !pool_prot_[(size_t) s]) {   // used after it was read: held
             pool_prot_[(size_t) s] = 1;
@@ -6838,7 +7061,8 @@ void Engine::stage(const Layer& L, const int32_t* experts, int m, void* stream, 
         const auto copy = [&](int i) {
             const size_t j = (size_t) i / 3, e = (size_t) experts[(size_t) j0 + j];
             const uint8_t* in = pool_has(il, (int) e);
-            const bool mapped = !pool_ || kept_[(size_t) il * n_expert_ + e];
+            const bool mapped = (!pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_) ||
+                                (!kept_.empty() && kept_[(size_t) il * n_expert_ + e]);
             const auto get = [&](uint8_t* dst, const uint8_t* src, size_t n, size_t at) {
                 if (in) put(dst, in + at, n);
                 else if (mapped || !read_file(dst, src, n)) put(dst, src, n);
@@ -6933,14 +7157,14 @@ GatherPiece* Engine::gather_slot() {
 // mlock() of the mapping (lock_outside()) from holding anything there (issue #79).  An expert that leaves the card
 // with no spare left is copied into the mirror too, by lock_loop()'s thread, so it comes to stay in RAM as well.
 // Where there is no mirror, the mapping's pages are locked as before.
-void Engine::build_cold_lut() {
+void Engine::build_cold_lut(size_t budget_bytes, const std::vector<std::pair<int, int>>* only_experts) {
     cold_lut_buf_.reset();
     cold_lut_entries_.clear();
     cold_lut_count_ = 0;
     cold_lut_bytes_ = 0;
     cold_lut_orig_bytes_ = 0;
     cold_lut_repack_s_ = 0.0;
-    if ((!opt_.cold_lut && !opt_.cold_q2_lut) || all_cached()) return;
+    if ((!opt_.cold_lut && !opt_.cold_q2_lut) || all_cached() || budget_bytes <= kColdLutAlignBytes) return;
 
     namespace Q = strata::quant;
     const bool force_q2 = opt_.cold_q2_lut;
@@ -6957,6 +7181,46 @@ void Engine::build_cold_lut() {
     size_t total_jobs = 0;
     auto align64 = [](size_t n) { return (n + 63u) & ~size_t(63); };
 
+    std::vector<uint8_t> allowed;
+    if (only_experts) {
+        allowed.assign(layers_.size() * (size_t) n_expert_, 0);
+        for (const auto& [il, e] : *only_experts) {
+            if (il >= 0 && il < (int) layers_.size() && e >= 0 && e < n_expert_) {
+                allowed[(size_t) il * (size_t) n_expert_ + (size_t) e] = 1;
+            }
+        }
+    } else if (budget_bytes < SIZE_MAX) {
+        std::vector<ColdExpertCand> cands;
+        for (int il = 0; il < (int) layers_.size(); ++il) {
+            const Layer& L = layers_[(size_t) il];
+            if (!L.moe) continue;
+            const Q::TmacFormat g_fmt = Q::tmac_format_for((Q::Type) L.gu_type, force_q2);
+            const Q::TmacFormat u_fmt = Q::tmac_format_for((Q::Type) L.u_type, force_q2);
+            const Q::TmacFormat d_fmt = Q::tmac_format_for((Q::Type) L.d_type, force_q2);
+            const size_t gb = Q::tmac_packed_bytes(n_ff_exp_, n_embd_, g_fmt);
+            const size_t ub = Q::tmac_packed_bytes(n_ff_exp_, n_embd_, u_fmt);
+            const size_t db = Q::tmac_packed_bytes(n_embd_, n_ff_exp_, d_fmt);
+            if (gb == 0 || ub == 0 || db == 0) continue;
+            const size_t lb = align64(gb) + align64(ub) + align64(db);
+            for (int e = 0; e < n_expert_; ++e) {
+                if (L.slot[(size_t) e]) continue;
+                const size_t x = (size_t) il * (size_t) n_expert_ + (size_t) e;
+                cands.push_back({il, e, L.gu2() + L.d_bytes, lb, recent_.empty() ? 0.0f : recent_[x],
+                                 (prior_.empty() ? 0 : prior_[x]) + use_[x]});
+            }
+        }
+        sort_cold_experts_by_hotness(cands);
+        allowed.assign(layers_.size() * (size_t) n_expert_, 0);
+        const size_t data_budget = budget_bytes - kColdLutAlignBytes;
+        size_t acc = 0;
+        for (const ColdExpertCand& c : cands) {
+            if (acc + c.lut_bytes > data_budget) break;
+            acc += c.lut_bytes;
+            allowed[(size_t) c.layer * (size_t) n_expert_ + (size_t) c.expert] = 1;
+        }
+    }
+
+    const size_t data_limit = budget_bytes < SIZE_MAX ? (budget_bytes - kColdLutAlignBytes) : SIZE_MAX;
     for (int il = 0; il < (int) layers_.size(); ++il) {
         const Layer& L = layers_[(size_t) il];
         if (!L.moe) continue;
@@ -6967,9 +7231,12 @@ void Engine::build_cold_lut() {
         const size_t ub = Q::tmac_packed_bytes(n_ff_exp_, n_embd_, u_fmt);
         const size_t db = Q::tmac_packed_bytes(n_embd_, n_ff_exp_, d_fmt);
         if (gb == 0 || ub == 0 || db == 0) continue;
+        const size_t expert_lut_bytes = align64(gb) + align64(ub) + align64(db);
         auto& ljobs = layer_jobs[(size_t) il];
         for (int e = 0; e < n_expert_; ++e) {
             if (L.slot[(size_t) e]) continue;
+            if (!allowed.empty() && !allowed[(size_t) il * (size_t) n_expert_ + (size_t) e]) continue;
+            if (total_bytes + expert_lut_bytes > data_limit) continue;
             Job j{};
             j.il = il;
             j.e = e;
@@ -7066,7 +7333,7 @@ void Engine::build_mirror() {
     cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device_);
     if ((asked && asked[0] == '0') || !unified || opt_.ram_experts_mib != -1 || pool_ || !mmq_ || !stage_ ||
         all_cached() || split_ || n_trade_ < 1 || (cold_lut_active() && !(asked && asked[0] == '1') && !opt_.lock_experts)) {
-        if (opt_.lock_experts && !all_cached())
+        if (opt_.lock_experts && !all_cached() && !bounded_pinned_ && !cold_lut_active())
             std::fprintf(stderr, "strata-poly: --lock-experts: no pinned copy of the experts outside VRAM in this setup, "
                                  "so their pages in the model file are locked\n");
         return;
@@ -7689,10 +7956,12 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     on_cpu_.assign((size_t) n_expert_, 0);
     if (spare) {
         spare_.clear();
-        // under the RAM budget, the ones in kept_ or pool_ only: the card gets the others through the staging buffer
+        // under the RAM budget, the ones in kept_, pool_, or cold_lut only: the card gets the others through the staging buffer
         const uint8_t* kept = kept_.empty() ? nullptr : kept_.data() + (size_t) il * n_expert_;
         for (int e = 0; e < n_expert_; ++e)
-            if (count_[(size_t) e] > 0 && !L.slot[(size_t) e] && (!pool_ || kept[e] || pool_has(il, e)))
+            if (count_[(size_t) e] > 0 && !L.slot[(size_t) e] &&
+                ((!pool_ && opt_.ram_experts_mib < 0 && !bounded_pinned_) || (kept && kept[e]) ||
+                 pool_has(il, e) || has_cold_lut(il, e)))
                 spare_.push_back(e);
         std::stable_sort(spare_.begin(), spare_.end(),
                          [&](int32_t a, int32_t b) { return count_[(size_t) a] < count_[(size_t) b]; });
@@ -9611,6 +9880,14 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
 // the layer's state is what save_state() would find there, and it is copied before the next call changes it.
 bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
                   const std::function<bool(int, int)>* turn, const CoRead* co, int n_co) {
+    struct InReadGuard {
+        bool& flag;
+        bool prev;
+        explicit InReadGuard(bool& f) : flag(f), prev(f) { flag = true; }
+        ~InReadGuard() { flag = prev; }
+        InReadGuard(const InReadGuard&) = delete;
+        InReadGuard& operator=(const InReadGuard&) = delete;
+    } in_read_guard(in_read_);
     const int lead = bound_;
     int all = n;   // the rows of the read and its co-reads
     for (int j = 0; j < n_co; ++j) {
@@ -9943,6 +10220,14 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
 // order it would alone, and each run's state takes the group's calls in their order.  A mark's state is copied run
 // by run behind the mark's call (save_run()), as read() copies a layer's.
 bool Engine::read_groups(const Mark* marks, int n_marks, const std::function<bool(int, int)>* turn, int n) {
+    struct InReadGuard {
+        bool& flag;
+        bool prev;
+        explicit InReadGuard(bool& f) : flag(f), prev(f) { flag = true; }
+        ~InReadGuard() { flag = prev; }
+        InReadGuard(const InReadGuard&) = delete;
+        InReadGuard& operator=(const InReadGuard&) = delete;
+    } in_read_guard(in_read_);
     const size_t e_row = (size_t) n_embd_, r_row = (size_t) streams() * e_row;
     const size_t per = (size_t) rows_ * (r_row + (size_t) carry_rows() * e_row);   // a call's floats
     const int n_calls = (int) calls_.size();
