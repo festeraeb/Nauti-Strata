@@ -421,7 +421,7 @@ struct VitGpuImpl {
         d_v16 = d_k16 ? buf(N * D * 2, false, err) : nil;
         if (!d_v16) { cap_patches = 0; return false; }
         // Skip score/probability allocation when FlashAttention handles attention for this tower.
-        if (!use_fa || gemma_qk32) {
+        if (!use_fa || gemma_qk32 || g.head_dim > 128) {
             const size_t sb = f32_scores() ? 4 : 2;
             d_S = buf(sp_elems * sb, false, err);
             if (!d_S && budget != kScoreElems) {      // no room for the large chunk: the default chunk instead, slower, never an error
