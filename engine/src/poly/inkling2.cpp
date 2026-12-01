@@ -1062,23 +1062,15 @@ void Inkling2::ds_load2() {
 void Inkling2::ds_load_single_sync() {
     if (!ds2_) return;   // single-sync GPU accept+propose targets DFlash2's stateless selector
     const char* env = std::getenv("STRATA_SINGLE_SYNC");
-#if defined(STRATA_GPU_METAL)
-    // On Apple Silicon unified memory, host sync is ~50 us and fusing an extra unrecorded accept encoder + separate
-    // Metal command buffer split adds overhead plus an extra GPU embedding copy. Keep opt-in via STRATA_SINGLE_SYNC=1.
-    if (!env || env[0] != '1') return;
-#else
     if (env && env[0] == '0') return;
-#endif
     if (next_ || !tok_embd_ || tok_row_ == 0) return;
     const bool type_ok = tok_type_ == kTypeF32 || tok_type_ == 1u || tok_type_ == kTypeBF16 ||
                          tok_type_ == 8u || tok_type_ == 12u || tok_type_ == 13u;
     if (!type_ok) return;
     const size_t bytes = (size_t) n_unpadded_ * tok_row_;
-#if !defined(STRATA_GPU_METAL)
     const int64_t need_mib = (int64_t) ((bytes + (1ULL << 20) - 1) >> 20);
     const int64_t avail_mib = vram_free_mib() - std::max<int64_t>(0, opt_.vram_reserve_mib);
     if (!every_expert_fits() || avail_mib < need_mib + 1536) return;
-#endif
     void* d = dmalloc(bytes, "single-sync token embeddings");
     ck(cudaMemcpy(d, tok_embd_, bytes, cudaMemcpyHostToDevice), "single-sync token embeddings");
     ds_tok_embd_ = Dev{d, tok_type_, n_embd_, n_unpadded_};

@@ -140,7 +140,11 @@ int main(int argc, char** argv) {
     mtl::Dispatch dscan; dscan.p = &scan;
     dscan.args = {mtl::Arg::B(st), mtl::Arg::B(qn), mtl::Arg::B(kn), mtl::Arg::B(vc), mtl::Arg::B(gb), mtl::Arg::B(kq), mtl::Arg::B(o),
                   mtl::Arg::V(ga)};
-    dscan.grid[0] = HV * 4; dscan.tg[0] = 128;
+    dscan.grid[0] = HV * 4;
+    {
+        const std::string sn(scan_name);
+        dscan.tg[0] = (sn == "gdn_scan_v" || sn.rfind("gdn_scanr_8", 0) == 0) ? 256 : 128;
+    }
     mtl::Dispatch dpost; dpost.p = &post;
     dpost.args = {mtl::Arg::B(o), mtl::Arg::B(z), mtl::Arg::B(gam), mtl::Arg::B(yh), mtl::Arg::B(y32), mtl::Arg::V(ga)};
     dpost.grid[0] = HV; dpost.grid[1] = T; dpost.tg[0] = 128;

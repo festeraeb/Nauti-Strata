@@ -10,9 +10,9 @@ struct Args {
     float scale=0,eps=0;
 };
 static_assert(sizeof(Args)==144);
-void run(const char* name,const Args& a,void* stream,gpu::metal::Grid groups,uint32_t threads=32,size_t shared=0) {
+void run(const char* name,const Args& a,void* stream,gpu::metal::Grid groups,gpu::metal::Resources res={},uint32_t threads=32,size_t shared=0) {
     static const auto source=metal_detail::read_source(STRATA_POLY_ATTENTION_SOURCE);
-    metal_detail::dispatch("poly_attention",source,name,a,stream,groups,threads,{},shared);
+    metal_detail::dispatch("poly_attention",source,name,a,stream,groups,threads,res,shared);
 }
 void store(const float* x,void* cache,void* scales,int n,int64_t pos,const long long* at,int rows,int ring,int kind,void* s) {
     if(n<=0 || rows<=0) return;
@@ -22,7 +22,9 @@ void store(const float* x,void* cache,void* scales,int n,int64_t pos,const long 
         const uint64_t out_b=kind?(uint64_t(n/32)*34ULL*rows):(2ULL*uint64_t(n)*rows);
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::KvCopy,4ULL*uint64_t(n)*rows+out_b,0});
     }
-    run("poly_store",a,s,{uint32_t((uint64_t(n)*rows+31)/32),1,1});
+    const gpu::metal::Access modes[4]={gpu::metal::Access::R,gpu::metal::Access::W,gpu::metal::Access::W,gpu::metal::Access::R};
+    const size_t sizes[4]={4ULL*size_t(n)*size_t(rows),0,0,at?16ULL*size_t(rows):0};
+    run("poly_store",a,s,{uint32_t((uint64_t(n)*rows+31)/32),1,1},{a.p,4,true,nullptr,modes,sizes});
 }
 }
 void head_norm_rope(const float* x,int stride,const float* w,float* y,int dim,int heads,int rot,float theta,
@@ -34,7 +36,13 @@ void head_norm_rope(const float* x,int stride,const float* w,float* y,int dim,in
         const uint64_t elems=uint64_t(dim)*heads*rows;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem,8ULL*elems,4ULL*elems});
     }
-    run("poly_rope",a,s,{uint32_t(rows*heads),1,1});
+    const size_t row_floats=stride?size_t(stride):size_t(heads)*size_t(dim);
+    const size_t x_b=rows>1?4ULL*((size_t(rows-1)*row_floats)+size_t(heads)*size_t(dim)):4ULL*size_t(heads)*size_t(dim);
+    const size_t y_b=4ULL*size_t(rows)*size_t(heads)*size_t(dim);
+    const gpu::metal::Access modes[6]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
+                                       gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R};
+    const size_t sizes[6]={x_b,4ULL*size_t(dim),y_b,0,0,at?16ULL*size_t(rows):0};
+    run("poly_rope",a,s,{uint32_t(rows*heads),1,1},{a.p,6,true,nullptr,modes,sizes});
 }
 void store_f16(const float* x,uint16_t* cache,int n,int64_t pos,int rows,void* s) { store(x,cache,nullptr,n,pos,nullptr,rows,0,0,s); }
 void store_f16_at(const float* x,uint16_t* cache,int n,const long long* at,int rows,int ring,void* s) { store(x,cache,nullptr,n,0,at,rows,ring,0,s); }
@@ -90,9 +98,31 @@ void attend(const float* q,const uint16_t* k,const uint16_t* v,int64_t pos,int r
         const uint64_t b=8ULL*uint64_t(rows)*heads*dim+kv_bytes;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::Attention,b,4ULL*uint64_t(rows)*heads*uint64_t(keys)*dim});
     }
-    run(dim<=256?"poly_attention_256":"poly_attention",a,s,{uint32_t(heads),uint32_t(rows),uint32_t(splits)},
-        uint32_t(32*groups),shared);
-    if(splits>1) run("poly_attention_join",a,s,{uint32_t(heads),uint32_t(rows),1});
+    const size_t q_b=4ULL*size_t(rows)*size_t(heads)*size_t(dim);
+    const size_t at_b=at?16ULL*size_t(rows):0ULL;
+    const size_t scr_b=splits>1?4ULL*size_t(splits)*size_t(rows)*size_t(heads)*size_t(dim+2):0ULL;
+    if(splits>1) {
+        const void* refs1[10]={q,k,v,nullptr,at,kq.codes,kq.scales,vq.codes,vq.scales,scratch};
+        const gpu::metal::Access m1[10]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
+                                          gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
+                                          gpu::metal::Access::R,gpu::metal::Access::W};
+        const size_t s1[10]={q_b,0,0,0,at_b,0,0,0,0,scr_b};
+        run(dim<=256?"poly_attention_256":"poly_attention",a,s,{uint32_t(heads),uint32_t(rows),uint32_t(splits)},
+            {refs1,10,true,nullptr,m1,s1},uint32_t(32*groups),shared);
+        const void* refs2[10]={nullptr,nullptr,nullptr,out,nullptr,nullptr,nullptr,nullptr,nullptr,scratch};
+        const gpu::metal::Access m2[10]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
+                                          gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
+                                          gpu::metal::Access::R,gpu::metal::Access::R};
+        const size_t s2[10]={0,0,0,q_b,0,0,0,0,0,scr_b};
+        run("poly_attention_join",a,s,{uint32_t(heads),uint32_t(rows),1},{refs2,10,true,nullptr,m2,s2});
+    } else {
+        const gpu::metal::Access m1[9]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
+                                         gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
+                                         gpu::metal::Access::R};
+        const size_t s1[9]={q_b,0,0,q_b,at_b,0,0,0,0};
+        run(dim<=256?"poly_attention_256":"poly_attention",a,s,{uint32_t(heads),uint32_t(rows),uint32_t(splits)},
+            {a.p,9,true,nullptr,m1,s1},uint32_t(32*groups),shared);
+    }
 }
 size_t attend_split_floats(int,int,int,int) { return 0; } // online softmax has no score workspace
 // flash.metal on the matrix units (Metal 4's matmul2d) with --metal-optimize, for heads of 64, 128 and 256 values;
@@ -121,6 +151,7 @@ void attend_batch(void*,const float* q,const uint16_t* k,const uint16_t* v,int64
     // into a buffer grown to the largest call and kept (as attend()'s scratch, its address stays)
     const int64_t first=window>0?std::max<int64_t>(0,pos-window+1):0;
     const int64_t keys=pos+rows-first;
+    size_t kv16_half=0;
     if(kq.codes || ring) {
         static void* kv16=nullptr;
         static size_t kv16_bytes=0;
@@ -132,18 +163,30 @@ void attend_batch(void*,const float* q,const uint16_t* k,const uint16_t* v,int64
             kv16_bytes=need;
         }
         a.p[9]=kv16;a.p[4]=static_cast<uint16_t*>(kv16)+n;
+        kv16_half=2ULL*n;
         if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
             const uint64_t rb=kq.codes?(2ULL*uint64_t(n)+uint64_t(n/32)*4ULL):(4ULL*uint64_t(n));
             gpu::metal::prof_push_hint({gpu::metal::ProfCat::KvCopy,rb+4ULL*uint64_t(n),0});
         }
-        metal_detail::dispatch("poly_flash",source,"poly_flash_kv",a,s,{uint32_t((n+255)/256),1,1},256);
+        const void* refs_kv[10]={nullptr,k,v,nullptr,a.p[4],kq.codes,kq.scales,vq.codes,vq.scales,a.p[9]};
+        const gpu::metal::Access mkv[10]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
+                                          gpu::metal::Access::W,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
+                                          gpu::metal::Access::R,gpu::metal::Access::W};
+        const size_t skv[10]={0,0,0,0,kv16_half,0,0,0,0,kv16_half};
+        metal_detail::dispatch("poly_flash",source,"poly_flash_kv",a,s,{uint32_t((n+255)/256),1,1},256,
+                               {refs_kv,10,true,nullptr,mkv,skv});
     }
     const std::string name="poly_flash_"+std::to_string(dim);
     if(__builtin_expect(gpu::metal::prof_level()>0,0)) {
         const uint64_t b=8ULL*uint64_t(rows)*heads*dim+4ULL*uint64_t(keys)*kv*dim;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::Attention,b,4ULL*uint64_t(rows)*heads*uint64_t(keys)*dim});
     }
+    const size_t q_b=4ULL*size_t(rows)*size_t(heads)*size_t(dim);
+    const gpu::metal::Access mf[10]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
+                                     gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
+                                     gpu::metal::Access::R,gpu::metal::Access::R};
+    const size_t sf[10]={q_b,0,0,q_b,kv16_half,0,0,0,0,kv16_half};
     metal_detail::dispatch("poly_flash",source,name.c_str(),a,s,{uint32_t(heads),uint32_t((rows+15)/16),1},
-                           uint32_t(32*(dim/64)));
+                           uint32_t(32*(dim/64)),{a.p,10,true,nullptr,mf,sf});
 }
 }

@@ -9,7 +9,7 @@ struct QArgs {
 };
 static_assert(sizeof(QArgs)==248);
 
-void qrun(const std::string&,const QArgs&,void*,gpu::metal::Grid);
+void qrun(const std::string&,const QArgs&,void*,gpu::metal::Grid,size_t=0);
 const char* quant_name(int);
 /// Mmq::quantize() keeps rows of `cols` values in fp16 and Mmq::mul() multiplies them on the matrix units (mm.metal):
 /// with --metal-optimize, where matmul2d compiles (Metal 4) and cols is whole 64-value steps.  Else q8_1 rows and

@@ -81,12 +81,19 @@ static const char* gdn_scan_name(const std::string& device, int T) {
     static const std::string forced = [] {
         const char* e = std::getenv("STRATA_METAL_GDN_SCAN");
         const std::string s = e ? e : "";
-        return (s == "gdn_scanr_4" || s == "gdn_scanr_4_8" || s == "gdn_scanr_4_4" || s == "gdn_scanr_4_2") ? s : std::string();
+        return (s == "gdn_scanr_4" || s == "gdn_scanr_4_8" || s == "gdn_scanr_4_4" || s == "gdn_scanr_4_2" ||
+                s == "gdn_scan_v" || s == "gdn_scanr_8") ? s : std::string();
     }();
     if (!forced.empty()) return forced.c_str();
     if (device == "Apple M4") return "gdn_scanr_4_8";
     if (device == "Apple M5 Max" && T >= 4096) return "gdn_scanr_4_4";
+    if (device == "Apple M5 Ultra") return "gdn_scan_v";
     return "gdn_scanr_4";
+}
+
+static uint32_t gdn_scan_threads(const char* name) {
+    const std::string s(name ? name : "");
+    return (s == "gdn_scan_v" || s.rfind("gdn_scanr_8", 0) == 0) ? 256u : 128u;
 }
 
 // The M5 family's dense GEMM tiles for the prompt (bit-identical to the 64 x 64 tile: the tile only splits the output; measured on
@@ -3268,9 +3275,10 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
                mtl::Arg::B(p.al), mtl::Arg::B(p.be), mtl::Arg::B(W_, TN(b + "ssm_dt.bias").offset), mtl::Arg::B(W_, TN(b + "ssm_a").offset),
                mtl::Arg::B(p.gqn), mtl::Arg::B(p.gkn), mtl::Arg::B(p.gvc), mtl::Arg::B(p.ggb), mtl::Arg::B(p.gkq),
                mtl::Arg::B(ghist_[1 - hp_][(size_t) gi]), mtl::Arg::V(ga)}, G_HK + G_HV / 2, T, 256);
-            D(PP(p.lgdn, gdn_scan_name(cx_->device_name(), T), mtl::Constants().i(6, 0), gdn_scan_name(cx_->device_name(), T)),
+            const char* scan_k = gdn_scan_name(cx_->device_name(), T);
+            D(PP(p.lgdn, scan_k, mtl::Constants().i(6, 0), scan_k),
               {mtl::Arg::B(gst_[(size_t) gi]), mtl::Arg::B(p.gqn), mtl::Arg::B(p.gkn), mtl::Arg::B(p.gvc), mtl::Arg::B(p.ggb),
-               mtl::Arg::B(p.gkq), mtl::Arg::B(p.go), mtl::Arg::V(ga)}, G_HV * 4, 1, 32 * 4);
+               mtl::Arg::B(p.gkq), mtl::Arg::B(p.go), mtl::Arg::V(ga)}, G_HV * 4, 1, gdn_scan_threads(scan_k));
             D(PP(p.lgdn, "gdn_post"), {mtl::Arg::B(p.go), mtl::Arg::B(p.z), mtl::Arg::B(W_, TN(b + "ssm_norm.weight").offset),
                                        mtl::Arg::B(p.ygh), mtl::Arg::B(p.yg), mtl::Arg::V(ga)}, G_HV, T, 128);
             gemm(p.ygh, p.Wout, p.bo, T, N, G_ZV);

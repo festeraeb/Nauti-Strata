@@ -63,8 +63,13 @@ protected:
 #if !defined(STRATA_GPU_METAL)
     void bell_apply_deferred(int prev_il, int prev_pass, int cur_il, int n) override;
 #endif
+#if defined(STRATA_GPU_METAL)
+    // On Metal with interval hazard tracking & ICB replay, encode all layers in one CB without splitting.
+    int whole_first_layers() const override { return 0; }
+#else
     // a layer is some 20 launches: the card has 4 layers' work while the host launches the other 44
     int whole_first_layers() const override { return 4; }
+#endif
     // its kernels in inkling2.cu wait for the launch before them in pdl_wait()
     bool whole_pdl() const override { return true; }
 #if defined(STRATA_USE_HIP)

@@ -598,7 +598,7 @@ struct Session {
                     if (use_dcut && max_d > 0) {
                         double ask_ms = 0.0;
                         int avail = 0;
-                        if (have_prefetched) {
+                        if (have_prefetched && guesses.has_ask_ms()) {
                             avail = std::min(max_d, engine.block_drafts());
                             for (int i = 0; i < avail; ++i) {
                                 d[i] = engine.block_token(i);
@@ -616,7 +616,7 @@ struct Session {
                         }
                         n_d = guesses.choose_block(dp, avail, ask_ms);
                         dcut_sent = n_d;
-                    } else if (have_prefetched) {
+                    } else if (have_prefetched && guesses.has_ask_ms()) {
                         const int avail = std::min(max_d, engine.block_drafts());
                         for (int i = 0; i < avail && guesses.wants(n_d); ++i) {
                             d[n_d] = engine.block_token(i);

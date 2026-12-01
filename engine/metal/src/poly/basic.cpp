@@ -35,7 +35,7 @@ void launch(const char* name, const Args& input, void* stream, gpu::metal::Grid 
     std::string error;
     auto* pipeline = gpu::metal::pipeline("poly_basic", source.c_str(), name, error);
     if (!pipeline) throw std::runtime_error(error);
-    if constexpr (std::is_same_v<Args, BasicArgs>) resources = {args.p,4,true};
+    if constexpr (std::is_same_v<Args, BasicArgs>) if (!resources.complete) resources = {args.p,4,true};
     auto rc = gpu::metal::dispatch(static_cast<gpu::Stream>(stream), pipeline, &args, sizeof(args), groups,
                                    {threads, 1, 1},0,resources);
     if (rc != gpu::kSuccess) throw std::runtime_error(gpu::error_string(rc));
@@ -46,7 +46,46 @@ void element(const BasicArgs& a, void* stream) {
         const uint64_t mult = (a.kind == 2 || a.kind == 5 || a.kind == 6) ? 12ULL : 8ULL;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, mult * a.count, a.count});
     }
-    launch("poly_elementwise", a, stream, {uint32_t((a.count + 255) / 256), 1, 1}, 256);
+    using A = gpu::metal::Access;
+    A modes[4] = {A::RW, A::RW, A::RW, A::RW};
+    size_t sizes[4] = {};
+    size_t nptrs = 4;
+    if (a.kind == 0) {
+        nptrs = 2; modes[0] = A::R; modes[1] = A::W;
+        sizes[0] = 2ULL * a.count; sizes[1] = 4ULL * a.count;
+    } else if (a.kind == 1) {
+        nptrs = 2; modes[0] = A::R; modes[1] = A::W;
+        sizes[0] = 4ULL * a.count; sizes[1] = 4ULL * a.count;
+    } else if (a.kind == 2) {
+        nptrs = 2; modes[0] = A::R; modes[1] = A::RW;
+        sizes[0] = 4ULL * a.count; sizes[1] = 4ULL * a.count;
+    } else if (a.kind == 3) {
+        nptrs = 1; modes[0] = A::RW;
+        sizes[0] = 4ULL * a.count;
+    } else if (a.kind == 4) {
+        nptrs = 2; modes[0] = A::R; modes[1] = A::RW;
+        sizes[0] = 4ULL * size_t(a.n); sizes[1] = 4ULL * a.count;
+    } else if (a.kind == 5 || a.kind == 6) {
+        nptrs = 3; modes[0] = A::R; modes[1] = A::R; modes[2] = A::W;
+        sizes[0] = a.p[1] ? 4ULL * a.count : 8ULL * a.count;
+        sizes[1] = a.p[1] ? 4ULL * a.count : 0ULL;
+        sizes[2] = 4ULL * a.count;
+    } else if (a.kind == 7) {
+        nptrs = 3; modes[0] = A::R; modes[1] = A::R; modes[2] = A::W;
+        const size_t rows = a.n ? size_t(a.count / uint64_t(a.n)) : 0ULL;
+        sizes[0] = 4ULL * a.count * size_t(a.stride);
+        sizes[1] = 4ULL * rows * size_t(a.stride);
+        sizes[2] = 4ULL * a.count;
+    } else if (a.kind == 8) {
+        nptrs = 2; modes[0] = A::RW; modes[1] = A::R;
+        sizes[0] = 4ULL * a.count;
+    } else if (a.kind == 9) {
+        nptrs = 4; modes[0] = A::R; modes[1] = A::W; modes[2] = A::R; modes[3] = A::W;
+        sizes[0] = 4ULL * size_t(a.n); sizes[1] = 4ULL * size_t(a.n);
+        sizes[2] = 4ULL * (a.count - uint64_t(a.n)); sizes[3] = 4ULL * (a.count - uint64_t(a.n));
+    }
+    launch("poly_elementwise", a, stream, {uint32_t((a.count + 255) / 256), 1, 1}, 256,
+           {a.p, nptrs, true, nullptr, modes, sizes});
 }
 }
 
@@ -62,7 +101,10 @@ void rms_norm(const float* x, const float* w, float* y, int n, int rows, float e
     if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, 8ULL * uint64_t(n) * rows + 4ULL * n, 4ULL * uint64_t(n) * rows});
     }
-    launch("poly_norm", a, stream, {uint32_t(rows), 1, 1}, sum_threads(n));
+    const gpu::metal::Access modes[3] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::W};
+    const size_t sizes[3] = {4ULL * size_t(n) * size_t(rows), 4ULL * size_t(n),
+                             4ULL * size_t(stride ? stride : n) * size_t(rows)};
+    launch("poly_norm", a, stream, {uint32_t(rows), 1, 1}, sum_threads(n), {a.p, 3, true, nullptr, modes, sizes});
 }
 void layer_norm(const float* x, const float* w, const float* b, float* y, int n, int rows, float eps, void* stream) {
     if (n <= 0 || rows <= 0) return;
@@ -71,7 +113,9 @@ void layer_norm(const float* x, const float* w, const float* b, float* y, int n,
     if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, 8ULL * uint64_t(n) * rows + 8ULL * n, 6ULL * uint64_t(n) * rows});
     }
-    launch("poly_norm", a, stream, {uint32_t(rows), 1, 1}, sum_threads(n));
+    const gpu::metal::Access modes[4] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::W, gpu::metal::Access::R};
+    const size_t sizes[4] = {4ULL * size_t(n) * size_t(rows), 4ULL * size_t(n), 4ULL * size_t(n) * size_t(rows), 4ULL * size_t(n)};
+    launch("poly_norm", a, stream, {uint32_t(rows), 1, 1}, sum_threads(n), {a.p, 4, true, nullptr, modes, sizes});
 }
 static void gemv(const void* w, const float* x, float* y, int ni, int no, int group, int rows, int kind, void* stream) {
     if (ni <= 0 || no <= 0 || rows <= 0 || group <= 0 || no % group) throw std::invalid_argument("invalid Metal GEMV shape");
@@ -81,7 +125,11 @@ static void gemv(const void* w, const float* x, float* y, int ni, int no, int gr
         const uint64_t b = (kind ? 2ULL : 4ULL) * uint64_t(ni) * no + 4ULL * uint64_t(ni) * rows + 4ULL * uint64_t(no) * rows;
         gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemvDecode, b, 2ULL * uint64_t(rows) * ni * no});
     }
-    launch("poly_gemv", a, stream, {uint32_t(no), uint32_t(rows), 1}, ni < 128 ? 32 : sum_threads(ni));
+    const gpu::metal::Access modes[3] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::W};
+    const size_t sizes[3] = {(kind ? 2ULL : 4ULL) * size_t(ni) * size_t(no),
+                             4ULL * size_t(ni) * size_t(rows) * size_t(no / group), 4ULL * size_t(no) * size_t(rows)};
+    launch("poly_gemv", a, stream, {uint32_t(no), uint32_t(rows), 1}, ni < 128 ? 32 : sum_threads(ni),
+           {a.p, 3, true, nullptr, modes, sizes});
 }
 void gemv_f32(const float* w, const float* x, float* y, int ni, int no, int group, int rows, void* stream) {
     gemv(w, x, y, ni, no, group, rows, 0, stream);
@@ -115,8 +163,20 @@ void convolution(const float* x, float* state, const float* w, float* out, int c
     if (rows <= 0 || channels <= 0) return;
     ConvArgs a{x,state,w,out,snap,stride,channels,rows,kind,snaps};
     const void* refs[]={x,state,w,out,snap};
-    launch("poly_conv", a, stream, {uint32_t((channels+255)/256),uint32_t(rows),1}, 256,{refs,5,true});
-    launch("poly_conv_state", a, stream, {uint32_t((channels+255)/256),1,1}, 256,{refs,5,true});
+    const size_t x_b = 4ULL * size_t(channels) * size_t(rows) * (kind ? 1ULL : 3ULL);
+    const size_t s_b = 4ULL * size_t(channels) * (kind ? 3ULL : 2ULL);
+    const size_t w_b = 4ULL * size_t(channels) * (kind ? 4ULL : 3ULL);
+    const size_t o_b = 4ULL * size_t(channels) * size_t(rows);
+    const gpu::metal::Access modes[5] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R,
+                                          gpu::metal::Access::W, gpu::metal::Access::W};
+    const size_t sizes[5] = {x_b, s_b, w_b, o_b, 0ULL};
+    launch("poly_conv", a, stream, {uint32_t((channels+255)/256),uint32_t(rows),1}, 256,
+           {refs, 5, true, nullptr, modes, sizes});
+    const void* refs_st[2] = {x, state};
+    const gpu::metal::Access m_st[2] = {gpu::metal::Access::R, gpu::metal::Access::RW};
+    const size_t s_st[2] = {x_b, s_b};
+    launch("poly_conv_state", a, stream, {uint32_t((channels+255)/256),1,1}, 256,
+           {refs_st, 2, true, nullptr, m_st, s_st});
 }
 }
 void shortconv(const float* x, float* state, const float* w, float* out, int channels, int rows,
@@ -140,7 +200,11 @@ void route_rows(const float* logits, int experts, int used, int rows, int gate, 
     } a{logits,bias,escale,ids,weights,experts,used,rows,gate,in_scale,w_scale,norm};
     static_assert(sizeof(Args) == 72);
     const void* refs[]={logits,bias,escale,ids,weights};
-    launch("poly_route",a,stream,{uint32_t(rows),1,1},32,{refs,5,true});
+    const gpu::metal::Access modes[5] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R,
+                                          gpu::metal::Access::W, gpu::metal::Access::W};
+    const size_t sizes[5] = {4ULL * size_t(experts) * size_t(rows), 4ULL * size_t(experts), 4ULL * size_t(experts),
+                             4ULL * size_t(used) * size_t(rows), 4ULL * size_t(used) * size_t(rows)};
+    launch("poly_route",a,stream,{uint32_t(rows),1,1},32,{refs,5,true,nullptr,modes,sizes});
 }
 void* blas_create(void* stream) { return new void*(stream); }
 void blas_destroy(void* blas) { delete static_cast<void**>(blas); }
@@ -178,7 +242,14 @@ void expert_rows(const float* gu, float* out, int n, int rows, const ExpertScale
         ptr = mapped;
     }
     const uint64_t count = uint64_t(rows) * n * (kind ? 1 : 2);
-    launch("poly_expert_rows", a, stream, {uint32_t((count + 255) / 256), 1, 1}, 256, {a.p, 5, true});
+    const gpu::metal::Access modes[5] = {gpu::metal::Access::R,
+                                          kind == 1 ? gpu::metal::Access::RW : gpu::metal::Access::W,
+                                          gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R};
+    const size_t sizes[5] = {kind == 1 ? 0ULL : 8ULL * size_t(n) * size_t(rows),
+                             kind == 1 ? 4ULL * size_t(rows) : (kind ? 4ULL : 8ULL) * size_t(n) * size_t(rows),
+                             0ULL, 0ULL, 4ULL * size_t(rows)};
+    launch("poly_expert_rows", a, stream, {uint32_t((count + 255) / 256), 1, 1}, 256,
+           {a.p, 5, true, nullptr, modes, sizes});
 }
 }
 void scale_expert_rows(const float* gu, float* out, int n, int rows, const ExpertScales* sc, void* s) {
@@ -217,17 +288,31 @@ void add_scaled(const ScaledRows& rows,int count,int n,void* s) {
         a.rows.acc[i]=static_cast<float*>(p);
     }
     std::vector<const void*> refs;
-    for(int i=0;i<count;++i){refs.push_back(a.rows.x[i]);refs.push_back(a.rows.acc[i]);}
-    launch("poly_scaled",a,s,{uint32_t((n+255)/256),1,1},256,{refs.data(),refs.size(),true});
+    std::vector<gpu::metal::Access> modes;
+    std::vector<size_t> sizes;
+    refs.reserve(size_t(count) * 2);
+    modes.reserve(size_t(count) * 2);
+    sizes.reserve(size_t(count) * 2);
+    for(int i=0;i<count;++i){
+        refs.push_back(a.rows.x[i]); refs.push_back(a.rows.acc[i]);
+        modes.push_back(gpu::metal::Access::R); modes.push_back(gpu::metal::Access::RW);
+        sizes.push_back(4ULL*size_t(n)); sizes.push_back(4ULL*size_t(n));
+    }
+    launch("poly_scaled",a,s,{uint32_t((n+255)/256),1,1},256,{refs.data(),refs.size(),true,nullptr,modes.data(),sizes.data()});
 }
 void likeliest(const float* logits,int n,Likeliest* out,void* s) {
     BasicArgs a{{logits,out}}; a.n=n;
-    launch("poly_likeliest",a,s,{1,1,1},uint32_t(std::clamp((n+31)/32*32,32,1024)));
+    const gpu::metal::Access modes[2] = {gpu::metal::Access::R, gpu::metal::Access::W};
+    const size_t sizes[2] = {4ULL*size_t(n), 8ULL};
+    launch("poly_likeliest",a,s,{1,1,1},uint32_t(std::clamp((n+31)/32*32,32,1024)),{a.p,2,true,nullptr,modes,sizes});
 }
 // a batch step's or window's few rows in one launch (one TG per row)
 void likeliest_rows(const float* logits,int n,int rows,Likeliest* out,void* s) {
     if(rows<=0) return;
     BasicArgs a{{logits,out}}; a.n=n;
-    launch("poly_likeliest",a,s,{uint32_t(rows),1,1},uint32_t(std::clamp((n+31)/32*32,32,1024)));
+    const gpu::metal::Access modes[2] = {gpu::metal::Access::R, gpu::metal::Access::W};
+    const size_t sizes[2] = {4ULL*size_t(n)*size_t(rows), 8ULL*size_t(rows)};
+    launch("poly_likeliest",a,s,{uint32_t(rows),1,1},uint32_t(std::clamp((n+31)/32*32,32,1024)),
+           {a.p,2,true,nullptr,modes,sizes});
 }
 } // namespace strata::poly
