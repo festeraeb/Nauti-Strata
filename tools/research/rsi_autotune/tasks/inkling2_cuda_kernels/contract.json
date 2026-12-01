@@ -1,7 +1,7 @@
 {
   "task_id": "inkling2_cuda_kernels",
   "title": "Inkling 2 Mini CUDA Core Kernels Optimization",
-  "description": "Optimize Inkling 2 Mini decode, verification, loop-controller, conv-mix, and DSpark attention CUDA kernels in inkling2.cu under strict 0-spill, bit/unit correctness, and 100% greedy token parity gates.",
+  "description": "Optimize Inkling 2 Mini decode, verification, loop-controller, conv-mix, and DFlash2/draft attention CUDA kernels in inkling2.cu under strict 0-spill, bit/unit correctness, and 100% greedy token parity gates.",
   "target_hardware": {
     "backend": "cuda",
     "arch": "sm_89",
@@ -49,8 +49,8 @@
     ],
     "scenarios": [
       {
-        "name": "sky_nodraft",
-        "prompt_file": "sky.ids",
+        "name": "inkling_nodraft_short",
+        "prompt_file": "inkling_short.ids",
         "use_draft": false,
         "args": [
           "--window",
@@ -60,8 +60,8 @@
         ]
       },
       {
-        "name": "sky_dspark",
-        "prompt_file": "sky.ids",
+        "name": "inkling_dflash2_short",
+        "prompt_file": "inkling_short.ids",
         "use_draft": true,
         "args": [
           "--max-new",
@@ -69,21 +69,12 @@
         ]
       },
       {
-        "name": "copy_dspark",
-        "prompt_file": "copy.ids",
-        "use_draft": true,
-        "args": [
-          "--max-new",
-          "256"
-        ]
-      },
-      {
-        "name": "16k_dspark",
-        "prompt_file": "16k.ids",
+        "name": "inkling_dflash2_24k",
+        "prompt_file": "inkling_24k.ids",
         "use_draft": true,
         "args": [
           "--max-context",
-          "20480",
+          "32768",
           "--max-new",
           "128"
         ]
@@ -97,10 +88,9 @@
     "max_scenario_regression_pct": 1.5,
     "require_majority_pairs": true,
     "primary_scenarios": [
-      "sky_nodraft",
-      "sky_dspark",
-      "copy_dspark",
-      "16k_dspark"
+      "inkling_nodraft_short",
+      "inkling_dflash2_short",
+      "inkling_dflash2_24k"
     ]
   }
 }

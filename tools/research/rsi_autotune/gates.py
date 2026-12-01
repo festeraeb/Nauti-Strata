@@ -12,6 +12,7 @@ import math
 import re
 import shlex
 import statistics
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,9 @@ class RunSample:
     guessed_total: int = 0
     returncode: int = 0
     stderr_tail: str = ""
+    wall_ms: float | None = None
+    reported_infer_ms: float | None = None
+    reported_total_ms: float | None = None
 
 
 def parse_serve_output(stdout: str, stderr: str) -> dict[str, Any]:
@@ -85,6 +89,11 @@ def parse_serve_output(stdout: str, stderr: str) -> dict[str, Any]:
     gen_tokens = 0
     decode_tok_s = 0.0
     guessed_right, guessed_total = 0, 0
+    total_infer_ms = 0.0
+
+    for d in done_lines:
+        if len(d) >= 5:
+            total_infer_ms += float(d[3]) + float(d[4])
 
     if done_lines:
         d = done_lines[-1]
@@ -107,6 +116,13 @@ def parse_serve_output(stdout: str, stderr: str) -> dict[str, Any]:
         load_s = float(m_load.group(1))
         vram_experts = (int(m_load.group(2)), int(m_load.group(3)))
 
+    reported_infer_ms = total_infer_ms if done_lines else None
+    reported_total_ms = (
+        ((load_s * 1000.0 if load_s is not None else 0.0) + total_infer_ms)
+        if done_lines
+        else None
+    )
+
     return {
         "tokens": tokens,
         "load_s": load_s,
@@ -117,6 +133,8 @@ def parse_serve_output(stdout: str, stderr: str) -> dict[str, Any]:
         "decode_tok_s": decode_tok_s,
         "guessed_right": guessed_right,
         "guessed_total": guessed_total,
+        "reported_infer_ms": reported_infer_ms,
+        "reported_total_ms": reported_total_ms,
     }
 
 
@@ -155,6 +173,14 @@ def parse_strata_poly_output(stdout: str, stderr: str) -> dict[str, Any]:
         guessed_right = int(m_g.group(1))
         guessed_total = int(m_g.group(2))
 
+    reported_infer_ms: float | None = None
+    reported_total_ms: float | None = None
+    if m_perf:
+        pre_ms = (1000.0 * prompt_tokens / prefill_tok_s) if (prefill_tok_s > 0 and prompt_tokens > 0) else 0.0
+        dec_ms = (1000.0 * gen_tokens / decode_tok_s) if (decode_tok_s > 0 and gen_tokens > 0) else 0.0
+        reported_infer_ms = pre_ms + dec_ms
+        reported_total_ms = (load_s * 1000.0 if load_s is not None else 0.0) + reported_infer_ms
+
     return {
         "tokens": tokens,
         "load_s": load_s,
@@ -165,6 +191,8 @@ def parse_strata_poly_output(stdout: str, stderr: str) -> dict[str, Any]:
         "decode_tok_s": decode_tok_s,
         "guessed_right": guessed_right,
         "guessed_total": guessed_total,
+        "reported_infer_ms": reported_infer_ms,
+        "reported_total_ms": reported_total_ms,
     }
 
 
@@ -251,16 +279,16 @@ def run_static_guards(
 
     if checks.get("cuda_spills", True):
         libs = checks.get("cuda_spill_targets", ["libstrata_kernels.a", "strata-poly"])
-        existing_libs_cmd = " ".join(
-            f'$( [ -e {shlex.quote(f"{build_dir}/{lib}")} ] && echo {shlex.quote(f"{build_dir}/{lib}")} )'
-            for lib in libs
-        )
+        quoted_paths = " ".join(shlex.quote(f"{build_dir}/{lib}") for lib in libs)
         base_flag = f" --baseline {shlex.quote(spill_baseline)}" if spill_baseline else ""
         cmd = (
-            f"LIBS=({existing_libs_cmd}); "
-            f'if [ "${{#LIBS[@]}}" -eq 0 ]; then echo "NO_SPILL_TARGETS"; exit 2; fi; '
+            f"set --; "
+            f"for p in {quoted_paths}; do "
+            f'[ -e "$p" ] && set -- "$@" "$p"; '
+            f"done; "
+            f'if [ "$#" -eq 0 ]; then echo "NO_SPILL_TARGETS"; exit 2; fi; '
             f"python3 {shlex.quote(f'{target_repo}/tools/check_cuda_spills.py')} "
-            f"--cuobjdump {shlex.quote(cuobjdump)}{base_flag} \"${{LIBS[@]}}\""
+            f'--cuobjdump {shlex.quote(cuobjdump)}{base_flag} "$@"'
         )
         res = executor.run(cmd, timeout=180)
         results["cuda_spills_rc"] = res.returncode
@@ -317,6 +345,19 @@ def split_params(contract: TaskContract, resolved_params: dict[str, Any]) -> tup
     return env_map, cli_args
 
 
+def _ninja_build_cmd(build_dir: str, ninja_jobs: int, targets: list[str]) -> str:
+    """Build with the exact CMAKE_MAKE_PROGRAM recorded in CMakeCache.txt when present."""
+    q_build = shlex.quote(build_dir)
+    tgt_str = " ".join(shlex.quote(t) for t in targets)
+    cache_path = shlex.quote(f"{build_dir}/CMakeCache.txt")
+    return (
+        f"NINJA_BIN=$(sed -n 's/^CMAKE_MAKE_PROGRAM:FILEPATH=//p' {cache_path} 2>/dev/null | head -n 1); "
+        f'if [ -n "$NINJA_BIN" ] && [ -x "$NINJA_BIN" ]; then '
+        f'"$NINJA_BIN" -C {q_build} -j {int(ninja_jobs)} {tgt_str}; '
+        f"else ninja -C {q_build} -j {int(ninja_jobs)} {tgt_str}; fi"
+    )
+
+
 def run_gate1_stage1(
     executor: Executor,
     contract: TaskContract,
@@ -340,9 +381,8 @@ def run_gate1_stage1(
     }
 
     if build_targets:
-        tgt_str = " ".join(shlex.quote(t) for t in build_targets)
         build_res = executor.run(
-            f"ninja -C {shlex.quote(build_dir)} -j {int(ninja_jobs)} {tgt_str}",
+            _ninja_build_cmd(build_dir, ninja_jobs, build_targets),
             timeout=300,
         )
         if build_res.returncode != 0:
@@ -449,6 +489,32 @@ def run_gate1_stage1(
     return GateResult(passed=True, stage=1, reason="ok", metrics=metrics)
 
 
+def _check_sample_wall_clock(sample: RunSample, contract: TaskContract) -> str | None:
+    """Cross-check parent wall-clock time against subprocess self-reported DONE/perf timing."""
+    if sample.wall_ms is None or sample.reported_infer_ms is None:
+        return None
+    obj = contract.objective
+    max_rep_over_wall = float(obj.get("wall_clock_max_reported_ratio", 1.15))
+    rep_slack_ms = float(obj.get("wall_clock_reported_slack_ms", 100.0))
+    max_wall_over_rep = float(obj.get("wall_clock_max_ratio", 2.5))
+    wall_slack_ms = float(obj.get("wall_clock_slack_ms", 5000.0))
+
+    if sample.reported_infer_ms > sample.wall_ms * max_rep_over_wall + rep_slack_ms:
+        return (
+            f"Stage 2 wall-clock cross-check failed in '{sample.scenario}' "
+            f"({sample.arm} pair {sample.pair_idx}): reported infer {sample.reported_infer_ms:.1f} ms "
+            f"exceeds parent elapsed {sample.wall_ms:.1f} ms"
+        )
+    ref_ms = sample.reported_total_ms if sample.reported_total_ms is not None else sample.reported_infer_ms
+    if sample.wall_ms > ref_ms * max_wall_over_rep + wall_slack_ms:
+        return (
+            f"Stage 2 wall-clock cross-check failed in '{sample.scenario}' "
+            f"({sample.arm} pair {sample.pair_idx}): parent elapsed {sample.wall_ms:.1f} ms "
+            f"diverges from reported total {ref_ms:.1f} ms"
+        )
+    return None
+
+
 def evaluate_stage2_samples(
     samples: list[RunSample],
     contract: TaskContract,
@@ -457,7 +523,9 @@ def evaluate_stage2_samples(
     """Pure statistical + parity decision logic for Stage 2 interleaved A/B samples."""
     obj = contract.objective
     min_speedup_pct = float(obj.get("min_speedup_pct", 0.5))
+    min_prefill_speedup_pct = obj.get("min_prefill_speedup_pct")
     max_scen_reg_pct = float(obj.get("max_scenario_regression_pct", 1.5))
+    max_prefill_reg_pct = float(obj.get("max_prefill_regression_pct", max_scen_reg_pct))
     require_majority = bool(obj.get("require_majority_pairs", True))
     primary_scenarios = set(obj.get("primary_scenarios", []))
 
@@ -480,7 +548,7 @@ def evaluate_stage2_samples(
                 reason=f"Stage 2 incomplete runs for scenario '{scen}': B={len(b_runs)}, C={len(c_runs)}, expected {pairs}",
             )
 
-        # Verify every run succeeded, greedy tokens match 100%, and VRAM expert counts match.
+        # Verify every run succeeded, wall-clock matches self-report, greedy tokens match 100%, and VRAM expert counts match.
         b_ref_tokens = b_runs[0].tokens
         b_ref_vram = b_runs[0].vram_experts
         scen_exact = True
@@ -494,6 +562,15 @@ def evaluate_stage2_samples(
                     stage=2,
                     reason=f"Stage 2 process failed in '{scen}' pair {br.pair_idx}: B rc={br.returncode}, C rc={cr.returncode}",
                 )
+            for smp in (br, cr):
+                wc_err = _check_sample_wall_clock(smp, contract)
+                if wc_err is not None:
+                    return GateResult(
+                        passed=False,
+                        stage=2,
+                        reason=wc_err,
+                        metrics={"scenarios": scen_metrics},
+                    )
             cmp_bc = compare_token_sequences(br.tokens, cr.tokens)
             cmp_bb = compare_token_sequences(b_ref_tokens, br.tokens)
             if not cmp_bc["exact"] or not cmp_bb["exact"]:
@@ -530,7 +607,7 @@ def evaluate_stage2_samples(
         pre_pct = ((med_c_pre / med_b_pre) - 1.0) * 100.0 if med_b_pre > 0 else 0.0
         pairs_won = sum(1 for br, cr in zip(b_runs, c_runs) if cr.decode_tok_s > br.decode_tok_s)
 
-        scen_metrics[scen] = {
+        sc_entry: dict[str, Any] = {
             "base_decode_tok_s": round(med_b_dec, 2),
             "cand_decode_tok_s": round(med_c_dec, 2),
             "decode_speedup_pct": round(dec_pct, 3),
@@ -546,6 +623,17 @@ def evaluate_stage2_samples(
             "cand_guessed_right": c_runs[0].guessed_right,
             "cand_guessed_total": c_runs[0].guessed_total,
         }
+        b_walls = [r.wall_ms for r in b_runs if r.wall_ms is not None]
+        c_walls = [r.wall_ms for r in c_runs if r.wall_ms is not None]
+        if len(b_walls) == len(b_runs) and len(c_walls) == len(c_runs):
+            sc_entry["base_wall_ms_med"] = round(float(statistics.median(b_walls)), 1)
+            sc_entry["cand_wall_ms_med"] = round(float(statistics.median(c_walls)), 1)
+        b_reps = [r.reported_total_ms for r in b_runs if r.reported_total_ms is not None]
+        c_reps = [r.reported_total_ms for r in c_runs if r.reported_total_ms is not None]
+        if len(b_reps) == len(b_runs) and len(c_reps) == len(c_runs):
+            sc_entry["base_reported_total_ms_med"] = round(float(statistics.median(b_reps)), 1)
+            sc_entry["cand_reported_total_ms_med"] = round(float(statistics.median(c_reps)), 1)
+        scen_metrics[scen] = sc_entry
 
     parity_summary = {
         "all_exact": all_exact,
@@ -577,19 +665,25 @@ def evaluate_stage2_samples(
     if not prim:
         prim = list(scen_metrics.keys())
 
-    # Geometric mean speedup across primary scenarios.
+    # Geometric mean speedup across primary scenarios (decode and prefill).
     ratios = [1.0 + scen_metrics[k]["decode_speedup_pct"] / 100.0 for k in prim]
     geomean_pct = (math.prod(ratios) ** (1.0 / len(ratios)) - 1.0) * 100.0
+    pre_ratios = [1.0 + scen_metrics[k]["prefill_speedup_pct"] / 100.0 for k in prim]
+    geomean_pre_pct = (math.prod(pre_ratios) ** (1.0 / len(pre_ratios)) - 1.0) * 100.0
     total_won = sum(scen_metrics[k]["pairs_won"] for k in prim)
     total_pairs = sum(scen_metrics[k]["pairs_total"] for k in prim)
 
     worst_scen = min(scen_metrics.items(), key=lambda kv: kv[1]["decode_speedup_pct"])
+    worst_pre_scen = min(scen_metrics.items(), key=lambda kv: kv[1]["prefill_speedup_pct"])
     metrics_out = {
         "primary_geomean_decode_speedup_pct": round(geomean_pct, 3),
+        "primary_geomean_prefill_speedup_pct": round(geomean_pre_pct, 3),
         "primary_pairs_won": total_won,
         "primary_pairs_total": total_pairs,
         "worst_scenario": worst_scen[0],
         "worst_scenario_decode_speedup_pct": worst_scen[1]["decode_speedup_pct"],
+        "worst_prefill_scenario": worst_pre_scen[0],
+        "worst_scenario_prefill_speedup_pct": worst_pre_scen[1]["prefill_speedup_pct"],
         "scenarios": scen_metrics,
     }
 
@@ -598,8 +692,32 @@ def evaluate_stage2_samples(
             passed=False,
             stage=2,
             reason=(
-                f"Stage 2 guardrail regression on '{worst_scen[0]}': "
+                f"Stage 2 guardrail decode regression on '{worst_scen[0]}': "
                 f"{worst_scen[1]['decode_speedup_pct']:+.2f}% (limit -{max_scen_reg_pct:.1f}%)"
+            ),
+            metrics=metrics_out,
+            parity=parity_summary,
+        )
+
+    if worst_pre_scen[1]["prefill_speedup_pct"] < -max_prefill_reg_pct:
+        return GateResult(
+            passed=False,
+            stage=2,
+            reason=(
+                f"Stage 2 guardrail prefill regression on '{worst_pre_scen[0]}': "
+                f"{worst_pre_scen[1]['prefill_speedup_pct']:+.2f}% (limit -{max_prefill_reg_pct:.1f}%)"
+            ),
+            metrics=metrics_out,
+            parity=parity_summary,
+        )
+
+    if min_prefill_speedup_pct is not None and geomean_pre_pct < float(min_prefill_speedup_pct):
+        return GateResult(
+            passed=False,
+            stage=2,
+            reason=(
+                f"Stage 2 primary median prefill gain {geomean_pre_pct:+.2f}% "
+                f"below promotion threshold +{float(min_prefill_speedup_pct):.2f}%"
             ),
             metrics=metrics_out,
             parity=parity_summary,
@@ -634,7 +752,8 @@ def evaluate_stage2_samples(
         stage=2,
         reason=(
             f"PROMOTE: 100% greedy parity, VRAM experts match, "
-            f"primary decode {geomean_pct:+.2f}% ({total_won}/{total_pairs} pairs won)"
+            f"primary decode {geomean_pct:+.2f}% ({total_won}/{total_pairs} pairs won), "
+            f"prefill {geomean_pre_pct:+.2f}%"
         ),
         metrics=metrics_out,
         parity=parity_summary,
@@ -670,7 +789,7 @@ def run_gate2_stage2(
     cand_bin = f"{build_dir}/strata-poly"
     if not skip_build:
         build_res = executor.run(
-            f"ninja -C {shlex.quote(build_dir)} -j {int(ninja_jobs)} strata-poly",
+            _ninja_build_cmd(build_dir, ninja_jobs, ["strata-poly"]),
             timeout=300,
         )
         if build_res.returncode != 0:
@@ -766,7 +885,10 @@ def run_gate2_stage2(
                 "CUDA_VISIBLE_DEVICES": str(gpu_index),
                 **arm_env,
             }
+            t0 = time.monotonic()
             res = executor.run(cmd_str, env=run_env, timeout=300)
+            fallback_ms = (time.monotonic() - t0) * 1000.0
+            wall_ms = res.elapsed_ms if getattr(res, "elapsed_ms", None) is not None else fallback_ms
             parsed = (
                 parse_serve_output(res.stdout, res.stderr)
                 if serve_warmup
@@ -787,11 +909,14 @@ def run_gate2_stage2(
                 guessed_total=parsed["guessed_total"],
                 returncode=res.returncode,
                 stderr_tail=res.stderr[-500:],
+                wall_ms=wall_ms,
+                reported_infer_ms=parsed.get("reported_infer_ms"),
+                reported_total_ms=parsed.get("reported_total_ms"),
             )
             samples.append(sample)
             sc_samples.append(sample)
 
-            # Fail fast after pair 0 finishes if crash, greedy parity mismatch, or VRAM expert split mismatch.
+            # Fail fast after pair 0 finishes if crash, wall-clock divergence, greedy parity mismatch, or VRAM expert split mismatch.
             if pair_idx == 0 and len(sc_samples) == 2:
                 br = next(x for x in sc_samples if x.arm == "B")
                 cr = next(x for x in sc_samples if x.arm == "C")
@@ -802,6 +927,15 @@ def run_gate2_stage2(
                         reason=f"Stage 2 process failed in '{sc_name}' pair 0: B rc={br.returncode}, C rc={cr.returncode}",
                         metrics={"base_stderr": br.stderr_tail, "cand_stderr": cr.stderr_tail},
                     )
+                for smp in (br, cr):
+                    wc_err = _check_sample_wall_clock(smp, contract)
+                    if wc_err is not None:
+                        return GateResult(
+                            passed=False,
+                            stage=2,
+                            reason=wc_err,
+                            metrics={"base_wall_ms": br.wall_ms, "cand_wall_ms": cr.wall_ms},
+                        )
                 cmp_bc = compare_token_sequences(br.tokens, cr.tokens)
                 if not cmp_bc["exact"]:
                     return GateResult(

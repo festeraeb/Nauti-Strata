@@ -16,38 +16,38 @@
     {
       "name": "STRATA_NO_MMVQ_ROWS2",
       "kind": "env",
-      "type": "str",
-      "choices": ["0", "1"]
+      "dtype": "str",
+      "allowed_values": ["0", "1"]
     },
     {
       "name": "STRATA_TSUM",
       "kind": "env",
-      "type": "str",
-      "choices": ["0", "1"]
+      "dtype": "str",
+      "allowed_values": ["0", "1"]
     },
     {
       "name": "STRATA_B6_MMVQ_ROWS",
       "kind": "env",
-      "type": "str",
-      "choices": ["0", "1", "2"]
+      "dtype": "str",
+      "allowed_values": ["0", "1", "2"]
     },
     {
       "name": "STRATA_IQ_SLOT_LANES",
       "kind": "env",
-      "type": "str",
-      "choices": ["0", "1"]
+      "dtype": "str",
+      "allowed_values": ["0", "1"]
     },
     {
       "name": "STRATA_INK_FAST_CTRL",
       "kind": "env",
-      "type": "str",
-      "choices": ["0", "1"]
+      "dtype": "str",
+      "allowed_values": ["0", "1"]
     },
     {
       "name": "STRATA_INK_SCORE_STEPS",
       "kind": "env",
-      "type": "str",
-      "choices": ["1", "2", "4", "8"]
+      "dtype": "str",
+      "allowed_values": ["1", "2", "4", "8"]
     }
   ],
   "static_checks": {
@@ -87,8 +87,8 @@
     ],
     "scenarios": [
       {
-        "name": "sky_nodraft",
-        "prompt_file": "sky.ids",
+        "name": "inkling_nodraft_short",
+        "prompt_file": "inkling_short.ids",
         "use_draft": false,
         "args": [
           "--window",
@@ -98,8 +98,8 @@
         ]
       },
       {
-        "name": "sky_dspark",
-        "prompt_file": "sky.ids",
+        "name": "inkling_dflash2_short",
+        "prompt_file": "inkling_short.ids",
         "use_draft": true,
         "args": [
           "--max-new",
@@ -107,21 +107,12 @@
         ]
       },
       {
-        "name": "copy_dspark",
-        "prompt_file": "copy.ids",
-        "use_draft": true,
-        "args": [
-          "--max-new",
-          "256"
-        ]
-      },
-      {
-        "name": "16k_dspark",
-        "prompt_file": "16k.ids",
+        "name": "inkling_dflash2_24k",
+        "prompt_file": "inkling_24k.ids",
         "use_draft": true,
         "args": [
           "--max-context",
-          "20480",
+          "32768",
           "--max-new",
           "128"
         ]
@@ -135,10 +126,9 @@
     "max_scenario_regression_pct": 1.5,
     "require_majority_pairs": true,
     "primary_scenarios": [
-      "sky_nodraft",
-      "sky_dspark",
-      "copy_dspark",
-      "16k_dspark"
+      "inkling_nodraft_short",
+      "inkling_dflash2_short",
+      "inkling_dflash2_24k"
     ]
   }
 }

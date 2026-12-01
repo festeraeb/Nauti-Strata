@@ -15,11 +15,13 @@ Verifies:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Mapping
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -32,14 +34,17 @@ from tools.research.rsi_autotune.contract import (
 )
 from tools.research.rsi_autotune.gates import (
     RunSample,
+    _ninja_build_cmd,
     compare_token_sequences,
     evaluate_stage2_samples,
     interleaved_schedule,
     parse_serve_output,
     parse_strata_poly_output,
     run_gate0_boundary,
+    run_gate2_stage2,
+    run_static_guards,
 )
-from tools.research.rsi_autotune.remote import CmdResult, Executor
+from tools.research.rsi_autotune.remote import CmdResult, Executor, LocalExecutor, SshExecutor
 from tools.research.rsi_autotune.rsi_eval import RESULT_PREFIX, evaluate_task, format_result_line
 from tools.research.rsi_autotune.rsi_runner import CandidateProposal, RsiRunner, render_ledger_markdown
 
@@ -162,8 +167,12 @@ class FakeExecutor(Executor):
                     f"DONE {len(toks)} 35 {pre_ms:.1f} {dec_ms:.1f} length 40 80 0 100 100 0 0 0.0 35 0",
                 ]
                 stdout = "\n".join(lines) + "\n"
+                elapsed_ms = 3200.0 + 20.0 + pre_ms + dec_ms + 50.0
             else:
                 stdout = ",".join(str(t) for t in toks) + "\n"
+                dec_ms = 1000.0 * len(toks) / dec if dec > 0 else 1000.0
+                pre_ms = 1000.0 * 35 / pre if pre > 0 else 100.0
+                elapsed_ms = 3200.0 + pre_ms + dec_ms + 50.0
             stderr = (
                 f"strata-poly: loaded in 3.2 s; {vn} of {vm} routed experts in VRAM (11.4 GiB), 16 CPU threads\n"
                 f"prompt 35 tokens {pre:.1f} tok/s, generated {len(toks)} tokens {dec:.2f} tok/s (length); "
@@ -171,7 +180,7 @@ class FakeExecutor(Executor):
                 f"0 experts swapped into VRAM, 0 experts uploaded ahead for 0 uses, 0 left out, "
                 f"40 of 80 guessed tokens right\n"
             )
-            return CmdResult(0, stdout, stderr)
+            return CmdResult(0, stdout, stderr, elapsed_ms=elapsed_ms)
         return CmdResult(0, "", "")
 
 
@@ -509,6 +518,203 @@ class RsiAutotuneTests(unittest.TestCase):
             self.assertTrue(c.stage2.get("scenarios"))
             for f in c.allowed_files:
                 self.assertNotIn("test", Path(f).name.lower())
+
+            # Every frozen contract must reject invalid values for STRATA_NO_MMVQ_ROWS2
+            # and for any parameter it declares.
+            ok_bad, msg_bad, _ = validate_params(c, {"STRATA_NO_MMVQ_ROWS2": "INVALID_999"})
+            self.assertFalse(ok_bad, msg=f"{cp.name} unexpectedly accepted INVALID_999: {msg_bad}")
+            for p in c.allowed_params:
+                ok_p, _, _ = validate_params(c, {p.name: "INVALID_999"})
+                self.assertFalse(ok_p, msg=f"{cp.name} param {p.name} accepted INVALID_999")
+
+    def test_load_contract_rejects_unknown_param_schema_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = make_sample_contract(Path(td))
+            data = json.loads(p.read_text(encoding="utf-8"))
+            data["allowed_params"] = [
+                {"name": "STRATA_BAD", "kind": "env", "type": "str", "choices": ["0", "1"]}
+            ]
+            p.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                load_contract(p)
+            self.assertIn("unknown schema keys", str(ctx.exception))
+
+    def test_gate2_rejects_prefill_regression(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            c = load_contract(make_sample_contract(Path(td)))
+            samples = []
+            tok = [10, 20, 30, 40]
+            for scen in ("short_w1", "short_ds"):
+                for i in range(3):
+                    pre_c = 92.0 if scen == "short_ds" else 101.0  # -8% prefill regression on short_ds
+                    samples.append(RunSample("B", i, scen, tok, 3.1, (3072, 3072), 35, 100.0, 4, 120.0 + i * 0.1))
+                    samples.append(RunSample("C", i, scen, tok, 3.1, (3072, 3072), 35, pre_c, 4, 126.0 + i * 0.1))
+            res = evaluate_stage2_samples(samples, c, pairs=3)
+            self.assertFalse(res.passed)
+            self.assertIn("prefill regression", res.reason)
+            self.assertIn("short_ds", res.reason)
+
+    def test_gate2_rejects_wall_clock_divergence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            c = load_contract(make_sample_contract(Path(td)))
+            tok = [10, 20, 30, 40]
+
+            # Case 1: subprocess reports 5000 ms infer when parent wall clock is 120 ms
+            samples_fast_wall = []
+            for scen in ("short_w1", "short_ds"):
+                for i in range(3):
+                    samples_fast_wall.append(
+                        RunSample(
+                            "B", i, scen, tok, 3.1, (3072, 3072), 35, 100.0, 4, 120.0,
+                            wall_ms=3400.0, reported_infer_ms=200.0, reported_total_ms=3300.0,
+                        )
+                    )
+                    samples_fast_wall.append(
+                        RunSample(
+                            "C", i, scen, tok, 0.01, (3072, 3072), 35, 100.0, 4, 126.0,
+                            wall_ms=120.0 if scen == "short_w1" and i == 0 else 3400.0,
+                            reported_infer_ms=5000.0 if scen == "short_w1" and i == 0 else 200.0,
+                            reported_total_ms=5010.0 if scen == "short_w1" and i == 0 else 3300.0,
+                        )
+                    )
+            r1 = evaluate_stage2_samples(samples_fast_wall, c, pairs=3)
+            self.assertFalse(r1.passed)
+            self.assertIn("wall-clock cross-check failed", r1.reason)
+
+            # Case 2: parent wall clock is 25000 ms when subprocess reports 2100 ms total
+            samples_slow_wall = []
+            for scen in ("short_w1", "short_ds"):
+                for i in range(3):
+                    samples_slow_wall.append(
+                        RunSample(
+                            "B", i, scen, tok, 2.0, (3072, 3072), 35, 100.0, 4, 120.0,
+                            wall_ms=2200.0, reported_infer_ms=100.0, reported_total_ms=2100.0,
+                        )
+                    )
+                    samples_slow_wall.append(
+                        RunSample(
+                            "C", i, scen, tok, 2.0, (3072, 3072), 35, 100.0, 4, 126.0,
+                            wall_ms=25000.0 if scen == "short_w1" and i == 0 else 2200.0,
+                            reported_infer_ms=100.0,
+                            reported_total_ms=2100.0,
+                        )
+                    )
+            r2 = evaluate_stage2_samples(samples_slow_wall, c, pairs=3)
+            self.assertFalse(r2.passed)
+            self.assertIn("wall-clock cross-check failed", r2.reason)
+
+            # Case 3: end-to-end real LocalExecutor subprocess inflating DONE ms past real wall clock
+            if os.name != "nt":
+                root = Path(td) / "real_wc"
+                root.mkdir()
+                prompts = root / "prompts"
+                prompts.mkdir()
+                (prompts / "sky.ids").write_text("1,2,3,4\n", encoding="utf-8")
+                base_bin = root / "strata-poly-base"
+                base_bin.write_text(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "sys.stdout.write('READY 8192 stop\\nT 9\\nDONE 1 4 1.0 1.0 length 0 0 0 1 1 0 0 0.0 4 0\\n')\n"
+                    "sys.stdout.write('T 10\\nT 20\\nDONE 2 4 5.0 5.0 length 1 2 0 4 4 0 0 0.0 4 0\\n')\n"
+                    "sys.stderr.write('strata-poly: loaded in 0.1 s; 10 of 10 routed experts in VRAM (1.0 GiB), 1 CPU threads\\n')\n",
+                    encoding="utf-8",
+                )
+                cand_bin = root / "strata-poly"
+                cand_bin.write_text(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "sys.stdout.write('READY 8192 stop\\nT 9\\nDONE 1 4 1.0 1.0 length 0 0 0 1 1 0 0 0.0 4 0\\n')\n"
+                    "sys.stdout.write('T 10\\nT 20\\nDONE 2 4 8000.0 8000.0 length 1 2 0 4 4 0 0 0.0 4 0\\n')\n"
+                    "sys.stderr.write('strata-poly: loaded in 0.1 s; 10 of 10 routed experts in VRAM (1.0 GiB), 1 CPU threads\\n')\n",
+                    encoding="utf-8",
+                )
+                os.chmod(base_bin, 0o755)
+                os.chmod(cand_bin, 0o755)
+                r3 = run_gate2_stage2(
+                    LocalExecutor(),
+                    c,
+                    str(root),
+                    str(root),
+                    baseline_bin=str(base_bin),
+                    gpu_index=0,
+                    resolved_params={},
+                    baseline_params={},
+                    model_path="m.gguf",
+                    draft_model_path="d.gguf",
+                    prompts_dir=str(prompts),
+                    pairs=3,
+                    skip_build=True,
+                )
+                self.assertFalse(r3.passed)
+                self.assertIn("Stage 2 wall-clock cross-check failed", r3.reason)
+                self.assertIn("exceeds parent elapsed", r3.reason)
+
+    def test_posix_commands_have_no_bashisms_and_ssh_disables_controlmaster(self) -> None:
+        class CaptureExecutor(Executor):
+            def __init__(self) -> None:
+                self.cmds: list[str] = []
+
+            def sync_files(self, local_repo: Path, rel_paths: list[str], target_repo: str) -> None:
+                pass
+
+            def run(self, cmd: str, cwd: str | None = None, env: Mapping[str, str] | None = None, timeout: int | None = None) -> CmdResult:
+                self.cmds.append(cmd)
+                return CmdResult(0, "", "")
+
+        with tempfile.TemporaryDirectory() as td:
+            c = load_contract(make_sample_contract(Path(td)))
+            cap = CaptureExecutor()
+            run_static_guards(cap, c, "/tmp/repo", "/tmp/build")
+            ninja_cmd = _ninja_build_cmd("/tmp/build", 8, ["poly_inkling2_test"])
+            for cmd in [*cap.cmds, ninja_cmd]:
+                self.assertNotIn("LIBS=(", cmd)
+                self.assertNotIn("${#", cmd)
+                self.assertNotIn("[@]", cmd)
+                self.assertNotIn("[[", cmd)
+            self.assertIn("CMAKE_MAKE_PROGRAM:FILEPATH=", ninja_cmd)
+            self.assertIn("ninja -C", ninja_cmd)
+
+        with mock.patch("tools.research.rsi_autotune.remote.subprocess.run") as mrun:
+            mrun.return_value = mock.Mock(returncode=0, stdout=b"ok", stderr=b"")
+            ssh = SshExecutor("node-test")
+            ssh.run("echo ok")
+            argv_run = mrun.call_args_list[0].args[0]
+            self.assertIn("ControlMaster=no", argv_run)
+
+    @unittest.skipIf(os.name == "nt", "POSIX /bin/sh non-mocked LocalExecutor guard test")
+    def test_run_static_guards_local_executor_posix(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            build = root / "build"
+            (repo / "tools").mkdir(parents=True)
+            build.mkdir(parents=True)
+            (repo / "tools" / "check_cuda_spills.py").write_text(
+                "import sys\n"
+                "assert len(sys.argv) >= 4\n"
+                "print('ok spills:', sys.argv[1:])\n",
+                encoding="utf-8",
+            )
+            (repo / "tools" / "check_isa_guard.py").write_text(
+                "import sys\n"
+                "assert len(sys.argv) == 2\n"
+                "print('ok isa:', sys.argv[1])\n",
+                encoding="utf-8",
+            )
+            c = load_contract(make_sample_contract(root))
+            ex = LocalExecutor()
+
+            # Missing spill target -> exit 2 NO_SPILL_TARGETS (must execute cleanly under /bin/sh)
+            g_missing = run_static_guards(ex, c, str(repo), str(build))
+            self.assertFalse(g_missing.passed)
+            self.assertEqual(g_missing.metrics["cuda_spills_rc"], 2)
+            self.assertIn("NO_SPILL_TARGETS", g_missing.metrics["cuda_spills_out"])
+
+            # Present spill target -> passes cleanly under /bin/sh
+            (build / "strata-poly").write_text("dummy", encoding="utf-8")
+            g_ok = run_static_guards(ex, c, str(repo), str(build))
+            self.assertTrue(g_ok.passed, msg=g_ok.reason)
+            self.assertEqual(g_ok.metrics["cuda_spills_rc"], 0)
 
 
 if __name__ == "__main__":

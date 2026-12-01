@@ -76,6 +76,13 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+VALID_PARAM_KEYS = frozenset(
+    {"name", "kind", "dtype", "default", "allowed_values", "min_value", "max_value", "description"}
+)
+VALID_PARAM_KINDS = frozenset({"env", "cli"})
+VALID_PARAM_DTYPES = frozenset({"int", "float", "str", "bool"})
+
+
 def load_contract(contract_path: str | Path) -> TaskContract:
     path = Path(contract_path).resolve()
     raw_bytes = path.read_bytes()
@@ -102,11 +109,24 @@ def load_contract(contract_path: str | Path) -> TaskContract:
 
     params = []
     for p in raw.get("allowed_params", []):
+        if not isinstance(p, dict) or "name" not in p:
+            raise ValueError(f"contract {path} has invalid allowed_params entry: {p!r}")
+        unknown_keys = sorted(set(p.keys()) - VALID_PARAM_KEYS)
+        if unknown_keys:
+            raise ValueError(
+                f"contract {path} param {p['name']!r} has unknown schema keys: {', '.join(unknown_keys)}"
+            )
+        kind = str(p.get("kind", "env"))
+        if kind not in VALID_PARAM_KINDS:
+            raise ValueError(f"contract {path} param {p['name']!r} has invalid kind: {kind!r}")
+        dtype = str(p.get("dtype", "str"))
+        if dtype not in VALID_PARAM_DTYPES:
+            raise ValueError(f"contract {path} param {p['name']!r} has invalid dtype: {dtype!r}")
         params.append(
             ParamSpec(
                 name=str(p["name"]),
-                kind=str(p.get("kind", "env")),
-                dtype=str(p.get("dtype", "str")),
+                kind=kind,
+                dtype=dtype,
                 default=p.get("default"),
                 allowed_values=tuple(p.get("allowed_values", ())),
                 min_value=p.get("min_value"),

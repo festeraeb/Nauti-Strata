@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -16,6 +17,7 @@ class CmdResult:
     returncode: int
     stdout: str
     stderr: str
+    elapsed_ms: float | None = None
 
 
 class Executor:
@@ -48,6 +50,7 @@ class LocalExecutor(Executor):
         merged = os.environ.copy()
         if env:
             merged.update({str(k): str(v) for k, v in env.items()})
+        t0 = time.monotonic()
         p = subprocess.run(
             cmd,
             shell=True,
@@ -57,7 +60,8 @@ class LocalExecutor(Executor):
             text=True,
             timeout=timeout,
         )
-        return CmdResult(p.returncode, p.stdout, p.stderr)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        return CmdResult(p.returncode, p.stdout, p.stderr, elapsed_ms=elapsed_ms)
 
     def sync_files(self, local_repo: Path, rel_paths: list[str], target_repo: str) -> None:
         dst_root = Path(target_repo).resolve()
@@ -100,16 +104,19 @@ class SshExecutor(Executor):
             lines.append(f"cd {shlex.quote(cwd)}")
         lines.append(cmd)
         script = "\n".join(lines) + "\n"
+        t0 = time.monotonic()
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", self.host, "bash", "-s"],
+            ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no", self.host, "bash", "-s"],
             input=script.encode("utf-8"),
             capture_output=True,
             timeout=timeout,
         )
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
         return CmdResult(
             p.returncode,
             p.stdout.decode("utf-8", "replace"),
             p.stderr.decode("utf-8", "replace"),
+            elapsed_ms=elapsed_ms,
         )
 
     def sync_files(self, local_repo: Path, rel_paths: list[str], target_repo: str) -> None:
@@ -140,7 +147,7 @@ class SshExecutor(Executor):
                 + " && ".join(copy_cmds)
             )
             p = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", self.host, remote_cmd],
+                ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no", self.host, remote_cmd],
                 input=data,
                 capture_output=True,
                 check=False,
