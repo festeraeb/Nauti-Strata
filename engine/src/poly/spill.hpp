@@ -14,6 +14,9 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#ifndef _WIN32
+#include <string>
+#endif
 
 namespace strata::poly {
 
@@ -55,5 +58,17 @@ private:
     mutable intptr_t file_ = -1;        // the file: a handle on Windows, a descriptor elsewhere
     mutable void* mapping_ = nullptr;   // Windows: the file mapping's handle
 };
+
+#ifndef _WIN32
+namespace detail {
+
+bool otmpfile_unsupported_errno(int err);
+std::string make_spill_template(const char* dir);
+int open_unlinked_spill_file(const char* dir);
+int open_spill_file_with_fallback(const char* dir, int (*try_otmpfile)(const char*),
+                                  int (*try_unlinked)(const char*));
+
+}  // namespace detail
+#endif
 
 }  // namespace strata::poly
