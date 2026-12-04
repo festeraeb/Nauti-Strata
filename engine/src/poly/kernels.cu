@@ -5239,8 +5239,8 @@ void attend_batch(void* blas, const float* q, const uint16_t* kcache, const uint
             scale * 1.44269504f, window, ring, sinks);
         return;
     }
-    if (dim == 256 && (per == 8 || per == 16) && window == 0 && ring == 0 && !whole && !sinks && kq8.codes == nullptr &&
-        vq8.codes == nullptr && !bias && kernels_ptx() >= 80) {
+    if (dim == 256 && (per == 8 || per == 16) && window == 0 && ring == 0 && !whole && !sinks && !ml_out &&
+        kq8.codes == nullptr && vq8.codes == nullptr && !bias && kernels_ptx() >= 80) {
         const auto k = per == 8 ? attn_flash256_kernel<8> : attn_flash256_kernel<16>;
         const cudaError_t e = cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, FLASH256_SMEM);
         if (e != cudaSuccess)
