@@ -589,6 +589,16 @@ void shortconv_seqs(const float* bcx, const SeqStates& seqs, const float* w, flo
 void gdn_step_seqs(float* qkv, float* alpha, float* beta, const float* dt, const float* a, const SeqStates& seqs,
                    const float* z, const float* o_norm, float* out, int dim, int n_head, int k_heads, int rows,
                    float norm_eps, void* stream);
+#if !defined(STRATA_GPU_METAL)
+/// Qwen4's GDN variant: identical to gdn_step() / gdn_step_seqs(), except the output gate is sigmoid(z) instead of
+/// silu(z).
+void gdn_step_sigmoid(float* qkv, float* alpha, float* beta, const float* dt, const float* a, float* s,
+                      const float* z, const float* o_norm, float* out, int dim, int n_head, int k_heads, int rows,
+                      float norm_eps, void* stream, float* snap = nullptr, size_t stride = 0, unsigned snaps = 0);
+void gdn_step_seqs_sigmoid(float* qkv, float* alpha, float* beta, const float* dt, const float* a,
+                           const SeqStates& seqs, const float* z, const float* o_norm, float* out, int dim,
+                           int n_head, int k_heads, int rows, float norm_eps, void* stream);
+#endif
 /// conv4_silu() for a block of `rows` tokens that see each other (Clover's block guesses): a token's sum adds
 /// input t + d of the block times right[d - 1] for d = 1 to 3, right (3, channels).  The state is only read.
 void conv4_block_silu(const float* x, const float* state, const float* w, const float* right, float* out,

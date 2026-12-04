@@ -524,6 +524,21 @@ protected:
     virtual void check_draft_block() {}
     /// The weights of what guesses ahead, to VRAM.  The engine's own: the draft block's parts beside its layer.
     virtual void load_drafter();
+    /// Optional external block drafter (e.g. DFlash2) loaded after dense weights and output_ are resident, before
+    /// block_guess_ and fill_expert_cache().
+    virtual void load_block_drafter() {}
+    /// Lifecycle hooks for external block drafters that track target hidden-state taps across calls.
+    virtual void on_eval_done(int64_t pos0, int n) { (void) pos0; (void) n; }
+    virtual void on_read_done(int64_t pos0, int n) { (void) pos0; (void) n; }
+    virtual void on_keep(int64_t pos0, int n) { (void) pos0; (void) n; }
+    virtual void on_keep_replay(bool active) { (void) active; }
+    virtual void on_reset() {}
+    /// Whether the model has a top-level output_norm.weight tensor (false for Qwen4, which uses output_hc_*).
+    virtual bool has_output_norm() const { return true; }
+    /// Width in floats of one row stored in hn_ for the draft block (n_embd_ by default; hc * n_embd_ for Qwen4).
+    virtual int draft_h_floats() const { return n_embd_; }
+    /// True when the draft block reads the raw trunk residual r_ (before output_rows) instead of output_rows().
+    virtual bool draft_h_from_residual() const { return false; }
     /// One guess (draft()): the token through what guesses ahead, its scores into logits_.  hn_'s first row is the
     /// model's output for the token before pos(); the second is this step's to leave and the next step's to read.
     /// The engine's own runs the draft block.
@@ -562,6 +577,10 @@ protected:
     virtual int streams() const = 0;
     /// Clear any per-call state before run(), step(), or read_groups() starts (or unwinds).
     virtual void reset_call() {}
+    /// Optional host hook called in run() and step() after r_ (and at_) upload, before any layer or CUDA Graph launch.
+    virtual void begin_step(const int32_t* tokens, int n) { (void) tokens; (void) n; }
+    /// Optional hook called by copy_seq() to duplicate any architecture-private per-sequence host state.
+    virtual void on_copy_seq(int from, int to) { (void) from; (void) to; }
     /// A layer from its input to its router's copy (a layer without routed experts: to its end).
     virtual void layer_head(Layer& L, int il, int n) = 0;
     /// The routed experts' sum (fo_) into the layer's output.
@@ -765,7 +784,7 @@ protected:
     void alloc();
     void shared_scratch();
     float* draft_input(const int32_t* tokens, int64_t row, const float* h, int n);
-    void draft_rows(const int32_t* tokens, int first, int n);
+    virtual void draft_rows(const int32_t* tokens, int first, int n);
     /// A window's guesses after `token` into h_block_ (block_n_ of them): the model's own layers over a block of
     /// block_mask() rows, or the family's drafter (own_blocks()).
     virtual void guess_block(int32_t token);

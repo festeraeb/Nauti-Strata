@@ -13,6 +13,7 @@
 #include "inkling2.hpp" // its kernels: inkling2.cu, and metal/src/poly/inkling.cpp on Metal
 #if !defined(STRATA_GPU_METAL)
 #include "laguna.hpp"   // CUDA and HIP: its YaRN turn and softplus gate have no Metal kernels yet
+#include "qwen4.hpp"
 #include "expert_card.hpp"
 #endif
 #include "mmq.hpp"
@@ -2045,6 +2046,7 @@ void Engine::copy_seq(int from, int to) {
         images_ = images;
         ++images_set_;
         ahead_pos_ = -1;
+        on_copy_seq(from, to);
         hold(home);
     }
     if (next_) next_->copy_seq(from, to);
@@ -2300,10 +2302,11 @@ float Engine::shape_f(const char* key) const {
 void Engine::load_shape() {
     const MetaValue* nextn = meta_in(*gg_, "nextn_predict_layers");
     n_layer_ = shape_i("block_count") - (nextn ? (int) nextn->u : 0);
-    if (opt_.draft && opt_.window != 1) {
+    const bool ext_block_drafter = !opt_.draft_model.empty() && !dg_;
+    if (opt_.draft && opt_.window != 1 && !ext_block_drafter) {
         const std::string probe = blk(n_layer_, "nextn.eh_proj.weight");
-        if (nextn && nextn->u == 1 && gg_->find(probe)) block_ = gg_.get();
-        else if (dg_ && dg_->find(probe)) block_ = dg_.get();
+        if (dg_ && dg_->find(probe)) block_ = dg_.get();
+        else if (nextn && nextn->u == 1 && gg_->find(probe)) block_ = gg_.get();
         else if (dg_)
             throw std::runtime_error(opt_.draft_model + " has no block that guesses ahead for this model: no tensor " +
                                      probe);
@@ -2440,19 +2443,21 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     const std::string name = arch ? arch->s : std::string();
     // Clover is a qwen35moe model trained to also guess a block of tokens at once (Qwen35)
     const bool qwen35 = name == "qwen35moe" || name == "clover_moe";
-    if (o.kv_format == KvFmt::kQ8_0 && !qwen35 && name != "kolibri1" && name != "flint" && name != "lfm2moe" &&
+    const bool qwen4 = name == "qwen4exp";
+    if (o.kv_format == KvFmt::kQ8_0 && !qwen35 && !qwen4 && name != "kolibri1" && name != "flint" && name != "lfm2moe" &&
         name != "laguna" && name != "inkling2_loop" &&
         name != "inkling2")
-        throw std::runtime_error("--kv q8_0 is supported for qwen35moe, kolibri1, flint, lfm2moe, laguna and "
+        throw std::runtime_error("--kv q8_0 is supported for qwen35moe, qwen4exp, kolibri1, flint, lfm2moe, laguna and "
                                  "Inkling 2 models in v1; this is a '" + name + "' model");
-    // q4_0 is Qwen35's and Inkling 2's (the other architectures read a q8_0 cache, not this one, and would run fp16
-    // without a word)
-    if (o.kv_format == KvFmt::kQ4_0 && !qwen35 && name != "inkling2_loop" && name != "inkling2")
-        throw std::runtime_error("--kv q4_0 is supported for qwen35moe and Inkling 2 models in v1; this is a '" + name +
-                                 "' model");
-    // --kv-resident streams the attention caches from host RAM: Qwen35's (kv_stage_, the pinned rows)
-    if (o.kv_resident > 0 && !qwen35)
-        throw std::runtime_error("--kv-resident is supported for qwen35moe models in v1; this is a '" + name + "' model");
+    // q4_0 is Qwen35's, Qwen4's and Inkling 2's (the other architectures read a q8_0 cache, not this one, and would
+    // run fp16 without a word)
+    if (o.kv_format == KvFmt::kQ4_0 && !qwen35 && !qwen4 && name != "inkling2_loop" && name != "inkling2")
+        throw std::runtime_error("--kv q4_0 is supported for qwen35moe, qwen4exp and Inkling 2 models in v1; this is a '" +
+                                 name + "' model");
+    // --kv-resident streams the attention caches from host RAM: Qwen35's and Qwen4's (kv_stage_, the pinned rows)
+    if (o.kv_resident > 0 && !qwen35 && !qwen4)
+        throw std::runtime_error("--kv-resident is supported for qwen35moe and qwen4exp models in v1; this is a '" +
+                                 name + "' model");
 #if defined(STRATA_GPU_METAL)
     // --kv-resident host-PCIe cache streaming is for discrete GPUs (UMA shares host/GPU memory)
     if (o.kv_resident > 0)
@@ -2467,10 +2472,10 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     if (name != "gemma4" && (o.kv_format == KvFmt::kInt8 || o.kv_format == KvFmt::kInt8K))
         throw std::runtime_error("--kv int8 and --kv int8k are Gemma 4's; for a qwen35moe or kolibri1 model use "
                                  "--kv q8_0 (this is a '" + name + "' model)");
-    // route_cached(): the engine's is qwen35moe's router (softmax weights); Inkling 2 has its own
-    if (o.cache_bias > 0.f && !qwen35 && !inkling)
-        throw std::runtime_error("--cache-bias is supported for qwen35moe and Inkling 2 models; this is a '" + name +
-                                 "' model");
+    // route_cached(): the engine's is qwen35moe's/qwen4exp's router (softmax weights); Inkling 2 has its own
+    if (o.cache_bias > 0.f && !qwen35 && !qwen4 && !inkling)
+        throw std::runtime_error("--cache-bias is supported for qwen35moe, qwen4exp and Inkling 2 models; this is a '" +
+                                 name + "' model");
     if ((!o.attn_requant.empty() || o.loop_bf16 || o.prompt_int8 >= 0 || o.loopcd_hidden != 0.f) && !inkling)
         throw std::runtime_error("--attn-requant, --loop-bf16, --loopcd-hidden and --prompt-int8 / --no-prompt-int8 are Inkling 2's; this is a '" + name + "' model");
     if (!std::isfinite(o.loopcd_hidden) || o.loopcd_hidden < 0.f || o.loopcd_hidden > 1.f)
@@ -2492,6 +2497,7 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         if (inkling) return std::make_unique<Inkling2>();
 #if !defined(STRATA_GPU_METAL)
         if (name == "laguna") return std::make_unique<Laguna>();
+        if (qwen4) return std::make_unique<Qwen4>();
 #endif
         throw std::runtime_error(o.model + " is a '" + name + "' model, which this engine does not run");
     };
@@ -3940,10 +3946,19 @@ void Engine::load(const Options& o) {
         std::fprintf(stderr, "strata-poly: STRATA_POLY_STREAM_STAGE: %s\n",
                      stream_stage_ ? "streaming CPU stores for expert staging" : "unsupported CPU build; stock copies");
     gg_ = std::make_unique<Shards>(opt_.model);
-    const auto is_safetensors = [](const std::string& p) {
-        return p.size() >= 12 && p.compare(p.size() - 12, 12, ".safetensors") == 0;
+    const auto is_external_draft = [](const std::string& p) {
+        auto ends_ci = [&](const char* suf) {
+            const size_t sl = std::strlen(suf);
+            if (p.size() < sl) return false;
+            for (size_t i = 0; i < sl; ++i)
+                if (std::tolower((unsigned char) p[p.size() - sl + i]) != (unsigned char) suf[i]) return false;
+            return true;
+        };
+        if (ends_ci(".safetensors")) return true;
+        std::error_code ec;
+        return std::filesystem::is_directory(p, ec);
     };
-    if (!opt_.draft_model.empty() && opt_.draft && opt_.window != 1 && !is_safetensors(opt_.draft_model))
+    if (!opt_.draft_model.empty() && opt_.draft && opt_.window != 1 && !is_external_draft(opt_.draft_model))
         dg_ = std::make_unique<Shards>(opt_.draft_model);
 #if defined(STRATA_GPU_METAL)
     if (opt_.kv_format == KvFmt::kAuto) {
@@ -4099,11 +4114,13 @@ void Engine::load(const Options& o) {
         for (int il = 0; il < n_all; ++il)
             if (runs(il)) load_layer(il);
         if (hi_ == n_layer_) {
-            const TensorInfo* norm = gg_->find("output_norm.weight");
-            if (const Names* a = norm ? nullptr : tensor_alias("output_norm.weight"))
-                for (const char* other : a->other)
-                    if (other && !norm) norm = gg_->find(other);
-            out_norm_ = upload(norm, "output_norm.weight", n_embd_, 1, kF32);
+            if (has_output_norm()) {
+                const TensorInfo* norm = gg_->find("output_norm.weight");
+                if (const Names* a = norm ? nullptr : tensor_alias("output_norm.weight"))
+                    for (const char* other : a->other)
+                        if (other && !norm) norm = gg_->find(other);
+                out_norm_ = upload(norm, "output_norm.weight", n_embd_, 1, kF32);
+            }
             // a file without an output matrix ties the output to the token table
             const TensorInfo* head = gg_->find("output.weight");
             output_ = upload(head ? head : gg_->find("token_embd.weight"), "output.weight", n_embd_, n_vocab_,
@@ -4124,6 +4141,7 @@ void Engine::load(const Options& o) {
     // of eight.  The layers are counted by now.
     if (opt_.window == 0) opt_.window = recurrent_floats() == 0 || snaps_spread() ? 8 : 4;
     opt_.window = std::min({opt_.window, opt_.prompt_batch, opt_.max_context});
+    load_block_drafter();
     // A model that guesses its own block runs every layer for it, so on one card.  Off unless STRATA_BLOCK_GUESS=1:
     // a call of a few tokens costs about as much more as it has tokens, each with experts of its own, and the block is
     // one more such call a round.  With every expert on an RTX PRO 6000 Clover wrote 157 tokens/s after a 30K prompt
@@ -4131,7 +4149,7 @@ void Engine::load(const Options& o) {
     const char* bg = std::getenv("STRATA_BLOCK_GUESS");
     block_guess_ = ((bg && std::atoi(bg) == 1 && !draft_ && opt_.draft && block_mask() >= 0 && !split_) || own_blocks()) &&
                    opt_.window > 1;
-    if (block_guess_) std::fprintf(stderr, "strata-poly: STRATA_BLOCK_GUESS: the model guesses its own blocks\n");
+    if (block_guess_ && !own_blocks()) std::fprintf(stderr, "strata-poly: STRATA_BLOCK_GUESS: the model guesses its own blocks\n");
     alloc();
     if (!opt_.profile.empty()) read_profile(opt_.profile, (int) layers_.size(), n_expert_, prior_);
     fill_expert_cache();
@@ -4577,8 +4595,9 @@ void Engine::alloc() {
     const size_t most = std::min<size_t>(kReadBytes / ((size_t) streams() * n_embd_ * sizeof(float)), opt_.max_context);
     read_rows_ = rows_ < kStageRows ? rows_ : std::max(rows_, (int) most / rows_ * rows_);
     rec_n_ = recurrent_floats();
-    state_n_ = rec_n_ + (draft_ ? (size_t) n_embd_ : 0);
-    const size_t state_floats = state_n_ + (draft_ ? (size_t) rows_ * n_embd_ : 0);
+    const size_t dh = (size_t) draft_h_floats();
+    state_n_ = rec_n_ + (draft_ ? dh : 0);
+    const size_t state_floats = state_n_ + (draft_ ? (size_t) rows_ * dh : 0);
     state_ = (float*) dmalloc(state_floats * sizeof(float), "the recurrent state");
     if (draft_) {
         hn_ = state_ + rec_n_;
@@ -4593,7 +4612,7 @@ void Engine::alloc() {
     if (opt_.batch_mtp && opt_.batch > 0 && rec_n_ > 0)
         step_snap_ = (float*) dmalloc(size_t(opt_.batch + 1) * rec_n_ * sizeof(float), "the recurrent state");
     if (opt_.batch_mtp && opt_.batch > 0 && draft_) {
-        step_h_ = (float*) dmalloc(size_t(opt_.batch + 1) * n_embd_ * sizeof(float), "scratch");
+        step_h_ = (float*) dmalloc(size_t(opt_.batch + 1) * dh * sizeof(float), "scratch");
         h_guesses_ = (Likeliest*) hmalloc(size_t(opt_.batch + 1) * sizeof(Likeliest), "pinned memory");
     }
     // window()'s, step()'s (two rows a sequence with guesses), and sliced all-logits evaluation
@@ -4945,6 +4964,7 @@ void Engine::reset() {
     ck(cudaMemsetAsync(state_, 0, state_n_ * sizeof(float), cs(st_)), "reset");
     pos_ = 0;
     ahead_pos_ = -1;
+    on_reset();
     if (next_) next_->reset();
 }
 
@@ -5053,8 +5073,8 @@ std::vector<uint8_t*> Engine::stage_marks(const Mark* marks, int n_marks) {
 // next one with.  It lies behind the layers' state.
 void Engine::save_last(uint8_t* dst) {
     if (!draft_) return;
-    ck(cudaMemcpyAsync(dst + rec_n_ * sizeof(float), hn_, (size_t) n_embd_ * sizeof(float), cudaMemcpyDeviceToHost,
-                       cs(st_)),
+    ck(cudaMemcpyAsync(dst + rec_n_ * sizeof(float), hn_, (size_t) draft_h_floats() * sizeof(float),
+                       cudaMemcpyDeviceToHost, cs(st_)),
        "save state");
 }
 
@@ -9172,6 +9192,7 @@ void Engine::run(const int32_t* tokens, int n) {
     if (n < kStageRows) copy2(h_r_, r_, n * (int) r_row, nullptr, nullptr, 0, st_);
     else ck(cudaMemcpyAsync(r_, h_r_, (size_t) n * r_row * sizeof(float), cudaMemcpyHostToDevice, cs(st_)), "embed");
     carry_in(pos_ - pass_at_, n);
+    begin_step(tokens, n);
 
     // A token alone, or a window of guessed ones, hands the card the same launches every time, some thirty a
     // layer up to the router, and they cost this thread more than the card.  They are recorded once, a graph a
@@ -9513,8 +9534,8 @@ void Engine::run(const int32_t* tokens, int n) {
 void Engine::step(const int* seqs, const int32_t* tokens, int n) { step(seqs, tokens, n, nullptr); }
 
 bool Engine::steps_guesses() const {
-    return opt_.batch_mtp && draft_ && step_h_ && !block_guess_ && !next_ && !pass_ && batch_heads() &&
-           (rec_n_ == 0 || (rows_snaps() && step_snap_));
+    return opt_.batch_mtp && draft_ && !draft_h_from_residual() && step_h_ && !block_guess_ && !next_ && !pass_ &&
+           batch_heads() && (rec_n_ == 0 || (rows_snaps() && step_snap_));
 }
 
 int Engine::step_rows_alone() const { return std::min(rows_, kStageRows - 1); }
@@ -9646,6 +9667,12 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
         const Row*& p;
         ~Clear() { p = nullptr; }
     } clear{rows_of_};
+    if (batch_heads()) {
+        rows_of_ = rows.data();
+        n_rows_of_ = R;
+    }
+    begin_step(rtok.data(), R);
+    rows_of_ = nullptr;
     std::vector<int> key;
     // The output of rows [r0, r0 + m), whose rows of the buffers are at xn_ (shift_rows()), into their logits
     const auto logits_rows = [&](int r0, int m) {
@@ -10224,9 +10251,18 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     picks_ = picks;
     if (want_logits || draft_) {
         const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_;
-        const int m = draft_ ? n : 1;
-        float* h = draft_ ? hn_ + n_embd_ : xn_;
+        const bool raw_h = draft_ && draft_h_from_residual();
+        const int m = draft_ && !raw_h ? n : 1;
+        float* h = draft_ && !raw_h ? hn_ + n_embd_ : xn_;
         const auto tail = [&] {
+            if (raw_h) {
+                const size_t dh = (size_t) draft_h_floats();
+                if (n < kStageRows) copy2(r_, hn_ + dh, n * (int) dh, nullptr, nullptr, 0, st_);
+                else ck(cudaMemcpyAsync(hn_ + dh, r_, (size_t) n * dh * sizeof(float), cudaMemcpyDeviceToDevice,
+                                        cs(st_)),
+                        "draft");
+                if (!want_logits) return;
+            }
             output_rows(n - m, m, h);
             dbg("out_norm", n_layer_, h, n_embd_);
             if (!want_logits) return;
@@ -10252,6 +10288,7 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     }
     // behind the logits: the caller has them while the card does this
     if (draft_) draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
+    on_eval_done(pos_, n);
     pos_ += n;
     stats_.tokens += n;
 }
@@ -10276,7 +10313,12 @@ void Engine::eval_all_logits(const int32_t* tokens, int n,
         stats_.tokens += n;
         return;
     }
-    float* const h = draft_ ? hn_ + n_embd_ : xn_;
+    const bool raw_h = draft_ && draft_h_from_residual();
+    if (raw_h) {
+        const size_t dh = (size_t) draft_h_floats();
+        ck(cudaMemcpyAsync(hn_ + dh, r_, (size_t) n * dh * sizeof(float), cudaMemcpyDeviceToDevice, cs(st_)), "draft");
+    }
+    float* const h = draft_ && !raw_h ? hn_ + n_embd_ : xn_;
     output_rows(0, n, h);
     const int slice_cap = std::max(1, std::min(wlogits_rows_, 32));
     for (int off = 0; off < n; off += slice_cap) {
@@ -10290,6 +10332,7 @@ void Engine::eval_all_logits(const int32_t* tokens, int n,
         if (on_slice) on_slice(off, m, h_wlogits_);
     }
     if (draft_) draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
+    on_eval_done(pos_, n);
     pos_ += n;
     stats_.tokens += n;
 }
@@ -10542,6 +10585,11 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
         throw std::runtime_error("the context is full (" + std::to_string(opt_.max_context) + " tokens)");
 
     ck(cudaStreamSynchronize(cs(st_)), "read");
+    struct ResetCallGuard {
+        Engine& e;
+        explicit ResetCallGuard(Engine& eng) : e(eng) { e.reset_call(); }
+        ~ResetCallGuard() { e.reset_call(); }
+    } reset_call_guard(*this);
     lock_settle();
     if (n_swap_ > 0) follow(0);
     if (groups) return read_groups(marks, n_marks, turn, n);
@@ -10623,7 +10671,14 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
                         if (il < n_layer_) {
                             layer(il, call.m);
                         } else {
-                            output_rows(0, call.m, hn_ + n_embd_);
+                            if (draft_h_from_residual()) {
+                                const size_t dh = (size_t) draft_h_floats();
+                                ck(cudaMemcpyAsync(hn_ + dh, r_, (size_t) call.m * dh * sizeof(float),
+                                                   cudaMemcpyDeviceToDevice, cs(st_)),
+                                   "draft");
+                            } else {
+                                output_rows(0, call.m, hn_ + n_embd_);
+                            }
                             draft_rows(call.tok, ahead_pos_ == pos_ && call.tok[0] == ahead_tok_ ? 1 : 0, call.m);
                             ++read_draft_calls_;
                         }
@@ -10689,6 +10744,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
             if (m.state) m.state += card_state_bytes();
         if (!next_->read(tokens, n, on.data(), n_marks, asked)) return false;
     }
+    if (n_co == 0 && n > 0) on_read_done(pos0, n);
     pos_ = pos0 + n;
     stats_.tokens += n;
     return true;
@@ -10794,6 +10850,7 @@ bool Engine::read_groups(const Mark* marks, int n_marks, const std::function<boo
         throw;
     }
     restore();
+    if (n > 0) on_read_done(pos0, n);
     pos_ = pos0 + n;
     stats_.tokens += n;
     return true;
@@ -10906,7 +10963,14 @@ void Engine::window(const int32_t* tokens, int t) {
         return;
     }
     picks_ = picks;
-    float* h = draft_ ? hn_ + n_embd_ : xn_;
+    const bool raw_h = draft_ && draft_h_from_residual();
+    if (raw_h) {
+        const size_t dh = (size_t) draft_h_floats();
+        if (t < kStageRows) copy2(r_, hn_ + dh, t * (int) dh, nullptr, nullptr, 0, st_);
+        else ck(cudaMemcpyAsync(hn_ + dh, r_, (size_t) t * dh * sizeof(float), cudaMemcpyDeviceToDevice, cs(st_)),
+                "draft");
+    }
+    float* h = draft_ && !raw_h ? hn_ + n_embd_ : xn_;
     output_rows(0, t, h);
     lin(output_, h, wlogits_, t);
     finish_logits(wlogits_, t);
@@ -10964,16 +11028,20 @@ void Engine::keep(int n) {
            "keep");
         if (from < n) {
             pos_ += from;
+            on_keep_replay(true);
             try {
                 run(win_tok_ + from, n - from);
             } catch (...) {
+                on_keep_replay(false);
                 pos_ -= from;
                 throw;
             }
+            on_keep_replay(false);
             pos_ -= from;
         }
     }
     if (draft_) draft_rows(win_tok_, ahead_pos_ == pos_ && win_tok_[0] == ahead_tok_ ? 1 : 0, n);
+    on_keep(pos_, n);
     if (next_) next_->keep(n);
     pos_ += n;
     stats_.tokens += n;

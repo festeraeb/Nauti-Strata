@@ -7,4 +7,7 @@ using kernels::gdn_mma_available;
 bool gdn_mma_step(float* qkv, float* alpha, float* beta, const float* dt, const float* a, float* state,
                   const float* z, const float* norm, float* out, int dim, int heads, int key_heads, int rows,
                   float norm_eps, void* stream, bool snapshots = false);
+bool gdn_mma_step_sigmoid(float* qkv, float* alpha, float* beta, const float* dt, const float* a, float* state,
+                          const float* z, const float* norm, float* out, int dim, int heads, int key_heads, int rows,
+                          float norm_eps, void* stream, bool snapshots = false);
 }
