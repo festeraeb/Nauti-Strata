@@ -86,7 +86,7 @@ models of `strata-poly` are in the README's "Which model should I pick?" table a
 | Qwen3.8-Flash-Next | OrcaRouter Uncensored | Manual conversion | IQ3_XXS; not an installer menu choice ([ORCA.md](ORCA.md)) |
 | Qwen3.6-35B-A3B | Unsloth, on `strata-poly` | `qwen36` | UD-Q3_K_M, UD-Q2_K_XL, UD-Q4_K_M |
 | Qwen3.6-35B-A3B | Unsloth, on the Strata project's engine | `qwen36-strata` | UD-Q4_K_XL, UD-Q6_K_XL, Q8_0 |
-| Qwen4-35B-A3B | Unsloth Dynamic, on `strata-poly` (CUDA, HIP & Apple Silicon Metal) | `qwen4` | UD-IQ2_XS, UD-Q2_K_XL, UD-Q3_K_XL, UD-IQ4_XS, UD-Q4_K_XL, UD-Q6_K_XL, UD-Q8_K_XL (M5 Ultra Metal measured; CUDA/HIP benchmarks TBD) |
+| Qwen4-35B-A3B | Unsloth Dynamic, on `strata-poly` (CUDA, HIP & Apple Silicon Metal) | `qwen4` | UD-IQ2_XS, UD-Q2_K_XL, UD-Q3_K_XL, UD-IQ4_XS, UD-Q4_K_XL, UD-Q6_K_XL, UD-Q8_K_XL (CUDA 13 & Apple Silicon Metal measured in [qwen4.md](models/qwen4.md); AMD HIP source-portable, hardware run pending) |
 
 ## Hardware and sizing
 
