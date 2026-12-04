@@ -102,6 +102,41 @@ def real_model_file(path: Path) -> Path:
     return target
 
 
+def qwen4_geometry(path: Path) -> tuple[int | None, int | None]:
+    """Read (qwen4exp.embedding_length, qwen4exp.block_count) from one GGUF v3 shard using the same bounded reader
+    as inspect_metadata, without changing inspect_metadata's native-helper schema. Returns (None, None) on error."""
+    try:
+        target = real_model_file(Path(path))
+        descriptor = os.open(target, os.O_RDONLY)
+        with os.fdopen(descriptor, "rb") as stream:
+            details = os.fstat(stream.fileno())
+            if not stat.S_ISREG(details.st_mode):
+                return None, None
+            reader = _Reader(stream, details.st_size)
+            if reader.take(4) != b"GGUF" or reader.u32() != 3:
+                return None, None
+            tensors, keys = reader.u64(), reader.u64()
+            if not 0 <= tensors <= MAX_TENSORS or keys > MAX_METADATA_KEYS:
+                return None, None
+            embd = blocks = None
+            for _ in range(keys):
+                key = reader.string(capture=True)
+                if key is None or len(key) > 256:
+                    return None, None
+                vtype = reader.u32()
+                want = key in ("qwen4exp.embedding_length", "qwen4exp.block_count")
+                val = reader.value(vtype, capture=want)
+                if key == "qwen4exp.embedding_length" and isinstance(val, int) and not isinstance(val, bool):
+                    embd = val
+                elif key == "qwen4exp.block_count" and isinstance(val, int) and not isinstance(val, bool):
+                    blocks = val
+                if embd is not None and blocks is not None:
+                    break
+            return embd, blocks
+    except (OSError, ProfileError):
+        return None, None
+
+
 def tensor_types(path: Path) -> dict[str, int]:
     """name -> GGML type of every tensor in one GGUF v3 shard's directory (a link to one is followed), read within the same bounds as
     inspect_metadata; the metadata values are skipped. For the Qwen3.6 loader check (strata_control/q36_types.py)."""

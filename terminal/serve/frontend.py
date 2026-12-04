@@ -55,6 +55,35 @@ def _filter_empty_turns(messages: list[dict]) -> list[dict]:
     return out if changed else messages
 
 
+def _split_inline_think(messages: list[dict]) -> list[dict]:
+    """Split a leading inline `<think>...</think>` block out of historical assistant messages for
+    compact-think templates (Qwen4), which always emit `<think>{reasoning}</think>{content}` themselves."""
+    out = None
+    for idx, m in enumerate(messages):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            if out is not None:
+                out.append(m)
+            continue
+        if m.get("reasoning_content") or m.get("reasoning"):
+            if out is not None:
+                out.append(m)
+            continue
+        c = m.get("content")
+        if isinstance(c, str) and c.lstrip().startswith("<think>") and "</think>" in c:
+            i = c.index("<think>") + len("<think>")
+            j = c.index("</think>", i)
+            if out is None:
+                out = list(messages[:idx])
+            nm = dict(m)
+            nm["reasoning_content"] = c[i:j]
+            nm["content"] = c[j + len("</think>"):]
+            out.append(nm)
+            continue
+        if out is not None:
+            out.append(m)
+    return out if out is not None else messages
+
+
 class ChatTemplate:
     """The model's chat template, rendered with the same Jinja settings as transformers' apply_chat_template."""
 
@@ -84,13 +113,36 @@ class ChatTemplate:
         # block that always renders
         source = re.sub(r"({%-?\s*)endgeneration(\s*-?%})", r"\1endif\2", self.source)
         self.template = env.from_string(re.sub(r"({%-?\s*)generation(\s*-?%})", r"\1if true\2", source))
+        self.compact_think = self._detect_compact_think()
+        self._is_qwen4 = self._detect_qwen4_efforts()
         self.caps = self._detect_caps()
+
+    def _detect_compact_think(self) -> bool:
+        """True when disabled thinking renders compactly as `<think></think>` with no newline padding
+        (Qwen4-35B-A3B, llama.cpp PR #33626) rather than `<think>\\n\\n</think>\\n\\n` (Qwen3.5/3.6/3.8)."""
+        try:
+            off_prompt = self.render([{"role": "user", "content": "x"}], enable_thinking=False)
+        except Exception:  # noqa: BLE001 - a hint only: never stop the server for a probe
+            return False
+        return off_prompt.endswith("<think></think>")
+
+    def _detect_qwen4_efforts(self) -> bool:
+        """True when the template follows Qwen4's effort dialect (compact `<think></think>` and `reasoning_effort='off'`)."""
+        if not self.compact_think:
+            return False
+        try:
+            off_prompt = self.render([{"role": "user", "content": "x"}], reasoning_effort="off")
+        except Exception:  # noqa: BLE001
+            return False
+        return off_prompt.endswith("<think></think>")
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
         # Do not use completed empty assistant turns as examples for the next reply. Keep the final message.
         # (#843.  STRATA_KEEP_EMPTY_TURNS=1 renders them as before.)
         messages = _filter_empty_turns(messages)
+        if getattr(self, "compact_think", False):
+            messages = _split_inline_think(messages)
         if self._is_hy4 and kwargs:
             from serve import hy4_dialect
             kwargs = hy4_dialect.template_kwargs(kwargs)
@@ -181,6 +233,12 @@ EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false":
 
 
 _EFFORT_QWEN = dict(EFFORT)
+# Qwen4-35B-A3B (Qwen4-35B-A3B.jinja): accepts xhigh, high (default), low and off (via enable_thinking=False).
+# Passing 'medium' raises TemplateRequestError, so client 'medium' maps to Qwen4's default 'high'; 'high' stays 'high'
+# (not 'xhigh' as on Qwen3.8).
+_EFFORT_QWEN4 = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
+                 "low": "low", "medium": "high", "high": "high",
+                 "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
 _EFFORT_INKLING = {"none": None, "off": None, "disabled": None, "false": None,
                    "minimal": "minimal", "low": "low", "medium": 0.4, "high": "high",
                    "xhigh": "xhigh", "max": "max", "maximum": "max"}
@@ -188,8 +246,9 @@ _FAMILY: str | None = None
 
 
 def use_family(family: str | None) -> None:
-    """The reasoning-effort words of the model family this server runs (module state, like ENV_TO_USER): the Qwen table, Hy4-Flash's
-    (its template knows no_think, high and max: serve/hy4_dialect.py), or Inkling 2's (minimal, low, medium, high, xhigh, max, or 0..0.99)."""
+    """The reasoning-effort words of the model family this server runs (module state, like ENV_TO_USER): the Qwen table,
+    Qwen4's (off/low/high/xhigh), Hy4-Flash's (its template knows no_think, high and max: serve/hy4_dialect.py), or
+    Inkling 2's (minimal, low, medium, high, xhigh, max, or 0..0.99)."""
     global _FAMILY
     _FAMILY = family
     EFFORT.clear()
@@ -199,6 +258,9 @@ def use_family(family: str | None) -> None:
         return
     if family == "inkling":
         EFFORT.update(_EFFORT_INKLING)
+        return
+    if family == "qwen4":
+        EFFORT.update(_EFFORT_QWEN4)
         return
     EFFORT.update(_EFFORT_QWEN)
 
@@ -352,6 +414,7 @@ TOOL_LITERAL_TAGS = {"</tool_call>": "\U000F0E07", "<tool_call>": "\U000F0E08", 
                      "</tool_response>": "\U000F0E0A"}
 LITERAL_TAGS = {**THINK_TAGS, **VISION_TAGS, **TOOL_LITERAL_TAGS}
 THINK_MARKS = {v: k for k, v in LITERAL_TAGS.items()}
+PUA_ESCAPE = "\U000F0E00"    # escapes pre-existing PUA mark codepoints in user text before tagging
 CONTROL_MARK0 = 0xF0E10      # the control tokens' marks start here, clear of the two sets above
 
 
@@ -367,12 +430,21 @@ def literal_tags(controls) -> dict[str, str]:
 
 
 _THINK_MARK_RE = re.compile("|".join(THINK_MARKS))
-_TAG_CACHE: dict[int, tuple[dict[str, str], re.Pattern, dict[str, str], re.Pattern, dict[str, str], re.Pattern]] = {}
+_TAG_CACHE: dict[int, tuple] = {}
 
 
 def _compile_tag_re(tags: dict[str, str]) -> re.Pattern:
     ordered = sorted(tags, key=len, reverse=True)
     return re.compile("|".join(map(re.escape, ordered))) if ordered else re.compile(r"(?!)")
+
+
+def _compile_marks_pattern(items) -> str:
+    seq = list(items)
+    if not seq:
+        return r"(?!)"
+    if all(len(c) == 1 for c in seq):
+        return "[" + "".join(re.escape(c) for c in seq) + "]"
+    return "|".join(map(re.escape, seq))
 
 
 def _tag_bundle(tags: dict[str, str]):
@@ -384,21 +456,34 @@ def _tag_bundle(tags: dict[str, str]):
     own = {t: v for t, v in tags.items() if t not in TOOL_LITERAL_TAGS}
     own_re = _compile_tag_re(own)
     marks = THINK_MARKS if tags is LITERAL_TAGS else {v: k for k, v in tags.items()}
-    mark_re = _THINK_MARK_RE if tags is LITERAL_TAGS else (
-        re.compile("|".join(map(re.escape, marks))) if marks else re.compile(r"(?!)")
-    )
-    ent = (tags, tag_re, own, own_re, marks, mark_re)
+    esc_re = re.compile(_compile_marks_pattern((PUA_ESCAPE, *marks)))
+    mark_pat = _compile_marks_pattern(marks)
+    unmark_re = re.compile(re.escape(PUA_ESCAPE) + r"(?s:.)|" + mark_pat) if marks else \
+        re.compile(re.escape(PUA_ESCAPE) + r"(?s:.)")
+    ent = (tags, tag_re, own, own_re, marks, unmark_re, esc_re)
     if len(_TAG_CACHE) > 32:
         _TAG_CACHE.clear()
     _TAG_CACHE[key] = ent
     return ent
 
 
-def _mark(text: str, tags: dict[str, str] = LITERAL_TAGS, tag_re: re.Pattern | None = None) -> str:
+def _escape_pua(text: str, esc_re: re.Pattern) -> str:
+    if not text or esc_re.search(text) is None:
+        return text
+    return esc_re.sub(lambda m: PUA_ESCAPE + m.group(0), text)
+
+
+def _mark(text: str, tags: dict[str, str] = LITERAL_TAGS, tag_re: re.Pattern | None = None,
+          esc_re: re.Pattern | None = None) -> str:
     if not text:
         return text
-    if tag_re is None:
-        tag_re = _tag_bundle(tags)[1]
+    if tag_re is None or esc_re is None:
+        b = _tag_bundle(tags)
+        if tag_re is None:
+            tag_re = b[1]
+        if esc_re is None:
+            esc_re = b[6]
+    text = _escape_pua(text, esc_re)
     if tag_re.search(text) is None:
         return text
     for tag, mark in tags.items():
@@ -407,47 +492,62 @@ def _mark(text: str, tags: dict[str, str] = LITERAL_TAGS, tag_re: re.Pattern | N
     return text
 
 
-def _mark_deep(v, tags: dict[str, str] = LITERAL_TAGS, tag_re: re.Pattern | None = None):
-    if tag_re is None:
-        tag_re = _tag_bundle(tags)[1]
+def _mark_deep(v, tags: dict[str, str] = LITERAL_TAGS, tag_re: re.Pattern | None = None,
+               esc_re: re.Pattern | None = None):
+    if tag_re is None or esc_re is None:
+        b = _tag_bundle(tags)
+        if tag_re is None:
+            tag_re = b[1]
+        if esc_re is None:
+            esc_re = b[6]
     if isinstance(v, str):
-        return _mark(v, tags, tag_re)
+        return _mark(v, tags, tag_re, esc_re)
     if isinstance(v, dict):
-        return {k: _mark_deep(x, tags, tag_re) for k, x in v.items()}
+        return {k: _mark_deep(x, tags, tag_re, esc_re) for k, x in v.items()}
     if isinstance(v, list):
-        return [_mark_deep(x, tags, tag_re) for x in v]
+        return [_mark_deep(x, tags, tag_re, esc_re) for x in v]
     return v
 
 
-def _has_tag(v, tags: dict[str, str] = LITERAL_TAGS, tag_re: re.Pattern | None = None) -> bool:
-    if tag_re is None:
-        tag_re = _tag_bundle(tags)[1]
+def _has_tag(v, tags: dict[str, str] = LITERAL_TAGS, tag_re: re.Pattern | None = None,
+             esc_re: re.Pattern | None = None) -> bool:
+    if tag_re is None or esc_re is None:
+        b = _tag_bundle(tags)
+        if tag_re is None:
+            tag_re = b[1]
+        if esc_re is None:
+            esc_re = b[6]
     if isinstance(v, str):
-        return tag_re.search(v) is not None
+        return tag_re.search(v) is not None or esc_re.search(v) is not None
     if isinstance(v, dict):
-        return any(_has_tag(x, tags, tag_re) for x in v.values())
+        return any(_has_tag(x, tags, tag_re, esc_re) for x in v.values())
     if isinstance(v, list):
-        return any(_has_tag(x, tags, tag_re) for x in v)
+        return any(_has_tag(x, tags, tag_re, esc_re) for x in v)
     return False
 
 
 _TOOL_RESULT_OPEN, _TOOL_RESULT_CLOSE = "<tool_response>", "</tool_response>"
 
 
-def _keep_tool_result_wrap(content, tags: dict[str, str], tag_re: re.Pattern | None = None):
+def _keep_tool_result_wrap(content, tags: dict[str, str], tag_re: re.Pattern | None = None,
+                           esc_re: re.Pattern | None = None):
     """A user message whose whole text is <tool_response>...</tool_response> (a client that formats a tool result the way
     the template does for a tool message) keeps that outer pair as the markers - the template tells such a turn from a
     real question by exactly that pair - and only the text inside is marked.  None: not such a message."""
     o, c = _TOOL_RESULT_OPEN, _TOOL_RESULT_CLOSE
-    if tag_re is None:
-        tag_re = _tag_bundle(tags)[1]
+    if tag_re is None or esc_re is None:
+        b = _tag_bundle(tags)
+        if tag_re is None:
+            tag_re = b[1]
+        if esc_re is None:
+            esc_re = b[6]
 
     def wrap(text: str, first: bool, last: bool) -> str:
         i = text.index(o) + len(o) if first else 0
         j = text.rindex(c) if last else len(text)
-        head = _mark(text[:i - len(o)], tags, tag_re) + o if first else ""
-        tail = c + _mark(text[j + len(c):], tags, tag_re) if last else ""
-        return head + _mark(text[i:j], tags, tag_re) + tail
+        head = _mark(text[:i - len(o)], tags, tag_re, esc_re) + o if first else ""
+        tail = c + _mark(text[j + len(c):], tags, tag_re, esc_re) if last else ""
+        return head + _mark(text[i:j], tags, tag_re, esc_re) + tail
 
     if isinstance(content, str):
         body = content.strip()
@@ -467,19 +567,24 @@ def _keep_tool_result_wrap(content, tags: dict[str, str], tag_re: re.Pattern | N
     if len(content) == 1:
         return [{**content[0], "text": wrap(texts[0], True, True)}]
     return ([{**content[0], "text": wrap(texts[0], True, False)}] +
-            [_mark_deep(x, tags, tag_re) for x in content[1:-1]] +
+            [_mark_deep(x, tags, tag_re, esc_re) for x in content[1:-1]] +
             [{**content[-1], "text": wrap(texts[-1], False, True)}])
 
 
-def mark_think_literals(messages: list[dict], tools: list[dict] | None, tags: dict[str, str] = LITERAL_TAGS):
+def mark_think_literals(messages: list[dict], tools: list[dict] | None, tags: dict[str, str] = LITERAL_TAGS,
+                        keep_tool_wrap: bool | None = None):
     """#537: (messages, tools) with every literal <think> / </think> (#554: and vision marker) in their text swapped for
     LITERAL_TAGS' marks (or `tags`': literal_tags() adds the control tokens' texts), and
     whether there was one (None: no change, the same objects back - a prompt without them renders as it always did).
     An assistant message whose content opens with a whole <think>...</think> block (clients that send the reasoning
-    inline) keeps that one block as the model's markers, as before."""
-    _, tag_re, own, own_re, _, _ = _tag_bundle(tags)
-    if not _has_tag(messages, tags, tag_re) and not _has_tag(tools, tags, tag_re):
+    inline) keeps that one block as the model's markers, as before.
+    `keep_tool_wrap`: keep outer `<tool_response>...</tool_response>` on user turns (Qwen3.5/3.6/3.8); False on Qwen4,
+    which uses `<|im_start|>tool\\n` turns instead so user `<tool_response>` must stay plain text."""
+    _, tag_re, own, own_re, _, _, esc_re = _tag_bundle(tags)
+    if not _has_tag(messages, tags, tag_re, esc_re) and not _has_tag(tools, tags, tag_re, esc_re):
         return messages, tools, False
+    if keep_tool_wrap is None:
+        keep_tool_wrap = (_FAMILY != "qwen4")
     out = []
     for m in messages:
         m = dict(m)
@@ -488,32 +593,38 @@ def mark_think_literals(messages: list[dict], tools: list[dict] | None, tags: di
         mine, mine_re = (own, own_re) if is_asst else (tags, tag_re)
         for k, v in m.items():
             if k != "role":
-                m[k] = _mark_deep(v, mine, mine_re)
-        if m.get("role") == "user":
-            kept = _keep_tool_result_wrap(content, tags, tag_re)
+                m[k] = _mark_deep(v, mine, mine_re, esc_re)
+        if keep_tool_wrap and m.get("role") == "user":
+            kept = _keep_tool_result_wrap(content, tags, tag_re, esc_re)
             if kept is not None:
                 m["content"] = kept
         if is_asst and isinstance(content, str) and content.lstrip().startswith("<think>") \
                 and "</think>" in content:
             i, j = content.index("<think>") + len("<think>"), content.index("</think>")
-            m["content"] = (content[:i] + _mark(content[i:j], mine, mine_re) + "</think>" +
-                            _mark(content[j + len("</think>"):], mine, mine_re))
+            m["content"] = (_escape_pua(content[:i], esc_re) + _mark(content[i:j], mine, mine_re, esc_re) + "</think>" +
+                            _mark(content[j + len("</think>"):], mine, mine_re, esc_re))
         out.append(m)
-    return out, _mark_deep(tools, tags, tag_re), True
+    return out, _mark_deep(tools, tags, tag_re, esc_re), True
 
 
 def unmark_think_literals(prompt: str, tags: dict[str, str] = LITERAL_TAGS) -> tuple[str, list[tuple[int, int]]]:
     """The rendered prompt with THINK_TAGS' marks turned back into the tags' text, and the (start, end) spans of those
     tags in it: the server encodes them as ordinary text (the tokenizer's encode_plain_spans)."""
-    _, _, _, _, marks, mark_re = _tag_bundle(tags)
+    _, _, _, _, marks, unmark_re, _ = _tag_bundle(tags)
     out, spans, pos, n = [], [], 0, 0
-    for m in mark_re.finditer(prompt):
+    for m in unmark_re.finditer(prompt):
         out.append(prompt[pos:m.start()])
         n += m.start() - pos
-        tag = marks[m.group(0)]
-        out.append(tag)
-        spans.append((n, n + len(tag)))
-        n += len(tag)
+        tok = m.group(0)
+        if tok.startswith(PUA_ESCAPE):
+            lit = tok[len(PUA_ESCAPE):]
+            out.append(lit)
+            n += len(lit)
+        else:
+            tag = marks[tok]
+            out.append(tag)
+            spans.append((n, n + len(tag)))
+            n += len(tag)
         pos = m.end()
     out.append(prompt[pos:])
     return "".join(out), spans
@@ -2131,7 +2242,7 @@ class OutputParser:
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, declared_only: bool = False, deferred: bool = False,
-                 call_format: str = "function", opened: bool = False):
+                 call_format: str = "function", opened: bool = False, compact_think: bool = False):
         # GLM's <arg_key>/<arg_value> calls and Gemma's call:NAME{...} instead of <function=...>: such a call is
         # announced when its name is complete and its arguments follow whole.  (its name, its end, its parser)
         # What tells a <function=...> call from a quoted one, or recovers one written beside the template's form
@@ -2153,13 +2264,18 @@ class OutputParser:
         # with <think> either way: GLM's template opens it in the prompt (`opened`), Flint writes it itself.
         self.think_open, self.think_end = ("<|channel>thought\n", "<channel|>") if call_format == "gemma" \
             else ("<think>", THINK_END) if call_format == "glm" else ("", THINK_END)
-        # #537 tells a quoted </think> by the line break the end has after it.  GLM's and Gemma's answers follow
-        # their end tag at once ('say "Paris."</think>Paris'), so there every end tag ends the reasoning
-        self.quotes_end = call_format == "function"
+        # #537 tells a quoted </think> by the line break the end has after it.  GLM's, Gemma's and Qwen4's compact
+        # answers follow their end tag at once ('say "Paris."</think>Paris', '"yes"</think>"yes"'), so there every
+        # end tag ends the reasoning (Qwen4 also emits </think> as a control token).
+        self.compact_think = compact_think
+        self.quotes_end = call_format == "function" and not compact_think
         # the reply may still start with think_open.  Asked not to think, Gemma can still open with a thought
         # (an empty one, after a tool's answer): it is read either way
         self.opening = bool(self.think_open) and not opened
         self.state = "reasoning" if thinking and (opened or not self.think_open) else "content"
+        # Compact-think models (Qwen4) may emit an empty <think></think> direct answer even when thinking=True,
+        # or start with </think> after the prompt's opening <think>; accept an optional leading <think> cleanly.
+        self._think_lead = bool(compact_think and self.state == "reasoning")
         self.buf = ""
         # newlines the answer starts with are dropped: LFM2 writes one after the </think> its prompt ends on
         self.lead = self.state == "content"
@@ -2969,6 +3085,7 @@ class OutputParser:
         if not self._held and not self.buf and delta and "<" not in delta:
             st = self.state
             if st == "reasoning" and not self.pending:
+                self._think_lead = False
                 return [Event("reasoning", self._track(delta))]
             if st == "content" and not self.opening:
                 if self.lead:
@@ -3034,6 +3151,14 @@ class OutputParser:
                 else:
                     return out
             elif self.state == "reasoning":
+                if self._think_lead and not self.pending:
+                    if self.buf.startswith("<think>"):
+                        self.buf = self.buf[len("<think>"):]
+                        self._think_lead = False
+                        continue
+                    if "<think>".startswith(self.buf):
+                        return out
+                    self._think_lead = False
                 if self.pending:
                     # calls wait for what follows: more calls or whitespace keep them, `</think>` makes them acts,
                     # any other text means they were quoted
@@ -3557,9 +3682,10 @@ class JsonOutputParser(OutputParser):
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, declared_only: bool = False, deferred: bool = False,
-                 call_format: str = "function", opened: bool = False):
+                 call_format: str = "function", opened: bool = False, compact_think: bool = False):
         super().__init__(thinking=thinking, tools=tools, stream_tools=stream_tools, recover=True,
-                         declared_only=declared_only, deferred=deferred, call_format=call_format, opened=opened)
+                         declared_only=declared_only, deferred=deferred, call_format=call_format, opened=opened,
+                         compact_think=compact_think)
 
 
 INK_MSG, INK_END, INK_STOP = "<|message_model|>", "<|end_message|>", "<|content_model_end_sampling|>"
@@ -3634,7 +3760,7 @@ class InklingOutputParser(OutputParser):
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, declared_only: bool = False, deferred: bool = False,
-                 call_format: str = "inkling", opened: bool = False):
+                 call_format: str = "inkling", opened: bool = False, compact_think: bool = False):
         super().__init__(thinking=thinking, tools=tools, stream_tools=stream_tools, recover=False,
                          declared_only=declared_only, deferred=deferred, call_format="function", opened=False)
         self.ink = ""            # the text not read yet
@@ -3778,7 +3904,7 @@ class Hy4OutputParser(OutputParser):
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, declared_only: bool = False, deferred: bool = False,
-                 call_format: str = "function", opened: bool = False):
+                 call_format: str = "function", opened: bool = False, compact_think: bool = False):
         # (PolyStrata's server names every parser's call form and an opened reasoning block; the dialect turns Hy4's
         # tags into the function form, so this one always reads that form, as the Strata project's does)
         super().__init__(thinking=thinking, tools=tools, stream_tools=stream_tools, recover=recover,

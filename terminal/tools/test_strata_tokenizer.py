@@ -401,6 +401,7 @@ class PreTokenizerType(unittest.TestCase):
 
     def test_known_types(self):
         self.assertEqual(ST.pre_tokenizer_kind("qwen35"), "qwen35")
+        self.assertEqual(ST.pre_tokenizer_kind("qwen4"), "qwen4")
         self.assertEqual(ST.pre_tokenizer_kind("qwen2"), "qwen2")
         self.assertEqual(ST.pre_tokenizer_kind(None), "qwen35")
         self.assertEqual(ST.pre_tokenizer_kind(""), "qwen35")
@@ -420,7 +421,7 @@ class PreTokenizerType(unittest.TestCase):
 
     def test_unknown_types_are_refused_with_the_name(self):
         self.assertEqual(ST.pre_tokenizer_kind("joyai-llm"), "poly")     # PolyStrata: DeepSeek V4 Flash's, split by its own rule
-        for p in ("qwen3", "qwen4", "default", "gpt2", "llama-bpe", "Qwen35", " qwen35"):
+        for p in ("qwen3", "qwen99", "default", "gpt2", "llama-bpe", "Qwen35", " qwen35"):
             with self.subTest(p):
                 self.assertIsNone(ST.pre_tokenizer_kind(p))
                 with self.assertRaises(ST.UnknownPreTokenizer) as cm:
@@ -435,7 +436,7 @@ class PreTokenizerType(unittest.TestCase):
         from gguf_writer import GGUFWriter
         w = GGUFWriter()
         w.add("tokenizer.ggml.model", "gpt2")
-        w.add("tokenizer.ggml.pre", "qwen4")
+        w.add("tokenizer.ggml.pre", "qwen99")
         w.add("tokenizer.ggml.tokens", ["a", "b"], "array:string")
         w.add("tokenizer.ggml.merges", ["a b"], "array:string")
         with tempfile.TemporaryDirectory() as d:
@@ -448,6 +449,27 @@ class PreTokenizerType(unittest.TestCase):
             ok = ST.Tokenizer.from_gguf(w.write(Path(d) / "y.gguf"))
             self.assertEqual(ok.pre, "qwen35")
             self.assertEqual(ok.encode("ab"), [2])
+            # Qwen4: pre='qwen4' uses QWEN35_PATTERN with ignore_merges=True (direct vocab lookup without merges)
+            w4 = GGUFWriter()
+            w4.add("tokenizer.ggml.model", "gpt2")
+            w4.add("tokenizer.ggml.pre", "qwen4")
+            w4.add("tokenizer.ggml.tokens", ["a", "b", "ab"], "array:string")
+            w4.add("tokenizer.ggml.merges", [], "array:string")
+            w4.add("tokenizer.ggml.token_type", [1, 1, 1], "array:i32")
+            q4_path = w4.write(Path(d) / "q4.gguf")
+            ok4 = ST.Tokenizer.from_gguf(q4_path)
+            self.assertEqual(ok4.pre, "qwen4")
+            self.assertTrue(ok4.ignore_merges)
+            self.assertEqual(ok4.pre_pattern, ST.QWEN35_PATTERN)
+            self.assertEqual(ok4.encode("ab"), [2])
+            cfg = ST.extract(q4_path, Path(d) / "pack")
+            self.assertEqual(cfg["pre"], "qwen4")
+            self.assertTrue(cfg["ignore_merges"])
+            self.assertIn("LLAMA_VOCAB_PRE_TYPE_QWEN35", cfg["pre_pattern_source"])
+            reloaded = ST.Tokenizer.from_dir(Path(d) / "pack" / "tokenizer")
+            self.assertEqual(reloaded.pre, "qwen4")
+            self.assertTrue(reloaded.ignore_merges)
+            self.assertEqual(reloaded.encode("ab"), [2])
 
     def test_accepted_types_split_as_before(self):
         rnd = random.Random(7)
@@ -461,3 +483,53 @@ class PreTokenizerType(unittest.TestCase):
         seq = [ST.regex.compile(x) for x in ST.DEEPSEEK3_PATTERNS]
         self.assertEqual(d._split(text), ST._sequence_findall(seq, text))
         self.assertEqual(ST.Tokenizer(toks, [], None, "deepseek-v3")._split(text), d._split(text))
+
+
+class Qwen4GoldenTokenizer(unittest.TestCase):
+    """Qwen4-35B-A3B (tokenizer.ggml.pre='qwen4'): QWEN35_PATTERN + ignore_merges=True (tiktoken encoding),
+    checked against golden IDs verified 100% against Qwen/Qwen4-35B-A3B tiktoken.model, tokenizer-compat/tokenizer.json,
+    and README-tokenizer.md."""
+
+    @classmethod
+    def setUpClass(cls):
+        fixtures = ROOT / "serve" / "fixtures"
+        sub = json.loads((fixtures / "qwen4_vocab_subset.json").read_text(encoding="utf-8"))
+        cls.golden = json.loads((fixtures / "qwen4_golden.json").read_text(encoding="utf-8"))
+        toks = [f"\u0378{i}" for i in range(sub["n_tokens"])]
+        types = [1] * sub["n_tokens"]
+        for k, v in sub["tokens"].items():
+            toks[int(k)] = v
+        for i in sub["control"]:
+            types[i] = 3
+        cls.tk = ST.Tokenizer(toks, sub["merges"], types, pre=sub["pre"], special_ids=sub["special_ids"])
+        cls.tk_q35 = ST.Tokenizer(toks, sub["merges"], types, pre="qwen35", special_ids=sub["special_ids"])
+
+    def test_qwen4_sets_ignore_merges_and_qwen35_pattern(self):
+        self.assertEqual(self.tk.pre, "qwen4")
+        self.assertTrue(self.tk.ignore_merges)
+        self.assertEqual(self.tk.pre_pattern, ST.QWEN35_PATTERN)
+        # Combining marks group with letters under qwen4 (same as qwen35, unlike qwen2)
+        self.assertEqual(self.tk._split("a\u0301-"), ["a\u0301", "-"])
+
+    def test_golden_vectors_match_hf_and_tiktoken_100_percent(self):
+        self.assertGreaterEqual(len(self.golden["tokens"]), 20)
+        for case in self.golden["tokens"]:
+            with self.subTest(case=case["name"]):
+                plain = [tuple(x) for x in case.get("plain", ())]
+                got = self.tk.encode(case["text"], parse_special=case["parse_special"], plain=plain)
+                self.assertEqual(got, case["ids"])
+                self.assertEqual(self.tk.decode(got), case["text"])
+                if "qwen35_bpe_ids" in case:
+                    # Without ignore_merges, unreachable tiktoken tokens split differently under BPE
+                    got35 = self.tk_q35.encode(case["text"], parse_special=case["parse_special"], plain=plain)
+                    self.assertEqual(got35, case["qwen35_bpe_ids"])
+                    self.assertNotEqual(got, got35)
+
+    def test_prompt_encoder_matches_plain_encode_with_qwen4(self):
+        enc = ST.PromptEncoder(self.tk)
+        for case in self.golden["tokens"]:
+            if not case["parse_special"]:
+                continue
+            with self.subTest(case=case["name"]):
+                plain = [tuple(x) for x in case.get("plain", ())]
+                self.assertEqual(enc.encode(case["text"], plain=plain), case["ids"])

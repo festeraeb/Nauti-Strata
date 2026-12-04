@@ -72,6 +72,16 @@ UD_SHARDS = {
 MAC_POLY_FAMILIES = tuple(f for f, d in S.FAMILIES.items() if d.get("engine") == "poly")
 
 
+def _mac_poly_families() -> tuple[str, ...]:
+    """strata-poly families accepted by setup_mac.py (FAMILIES poly entries plus QWEN4_FAMILIES)."""
+    q4 = tuple(f for f, d in getattr(S, "QWEN4_FAMILIES", {}).items() if d.get("engine") == "poly")
+    return MAC_POLY_FAMILIES + q4
+
+
+def _poly_family(family: str) -> dict:
+    return S.FAMILIES.get(family) or getattr(S, "QWEN4_FAMILIES", {})[family]
+
+
 def smaller_model_catalog() -> dict:
     """The small strata-poly families available in the shared installer."""
     catalog = {}
@@ -429,7 +439,7 @@ def start(cfg_path: Path, port: int | None, open_browser: bool = True) -> int:
 
 def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     """Shared GGUF catalog and server, with native strata-poly Metal kernels."""
-    fam = S.FAMILIES[a.family]
+    fam = _poly_family(a.family)
     sizes = S.family_models(a.family)
     if a.model and a.model not in sizes:
         S.fail(f"{fam['title']} has no {a.model} file", "choose one of: " + ", ".join(sizes))
@@ -552,7 +562,7 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     args = ["--model", str(files[0]), "--max-context", str(ctx), "--expert-profile", str(profile)]
     if draft:
         args += ["--draft-model", str(draft)]
-    elif not draft_on and (d.get("draft") == "own" or fam.get("draft")):
+    elif not draft_on and (d.get("draft") == "own" or fam.get("draft") or a.family in getattr(S, "QWEN4_FAMILIES", {})):
         args.append("--no-draft")
     if fam.get("tail_skip"):
         args += ["--tail-skip", str(fam["tail_skip"])]
@@ -566,6 +576,8 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
             args += [flag, str(value)]
     cfg = mac_config(exe, args, pack, f"{fam['name']}-{model.lower()}", tag, a.port or 8080)
     cfg["display_name"] = f"{fam['title']} {model}"
+    if fam.get("arch") == "qwen4exp":
+        cfg["arch"] = "qwen4exp"
     if not draft_on:
         cfg["mtp"] = False
     for key in ("host", "api_key"):
@@ -710,7 +722,7 @@ def _feed_models(argv, interactive: bool) -> None:
     peek = lambda flag: next((v.split("=", 1)[1] if v.startswith(flag + "=") else args[i + 1] if i + 1 < len(args) else None   # noqa: E731
                               for i, v in enumerate(args) if v == flag or v.startswith(flag + "=")), None)
     family, model = peek("--family"), peek("--model")
-    if (family and family not in ("qwen", "unsloth", "gyro")) or (model and model not in MAC_MODELS) or interactive:
+    if (family and family not in ("qwen", "unsloth", "gyro") and family not in getattr(S, "QWEN4_FAMILIES", {})) or (model and model not in MAC_MODELS) or interactive:
         S.feed_models_setup(peek("--feed"))
 
 
@@ -720,7 +732,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--list-models", action="store_true",
                     help="list all model families and quantizations from the shared installer")
-    ap.add_argument("--family", choices=list(model_catalog()), default=None,
+    ap.add_argument("--family", choices=list(model_catalog()) + list(getattr(S, "QWEN4_FAMILIES", ())), default=None,
                     help="model family (quantization names are scoped to this family)")
     ap.add_argument("--model", help="quantization from the chosen family (see --list-models)")
     ap.add_argument("--no-download-models", action="store_true", help="use existing GGUF, draft and projector files only")
@@ -755,14 +767,17 @@ def main(argv=None) -> int:
     P.add_arguments(ap)
     a, rest = ap.parse_known_args(argv)
     if a.list_models:
-        for family, entry in model_catalog().items():
+        all_cats = dict(model_catalog())
+        for family, fam in getattr(S, "QWEN4_FAMILIES", {}).items():
+            all_cats[family] = dict(fam, models=fam["models"], metal_engine="strata-poly")
+        for family, entry in all_cats.items():
             S.say(f"{family}: {entry['title']} — {entry['metal_engine']} Metal")
             for model, spec in entry["models"].items():
                 size = f" ({spec['download_gb']:.1f} GB download)" if "download_gb" in spec else ""
                 S.say(f"  {model}{size}")
         return 0
     try:
-        P.validate(a, MAC_POLY_FAMILIES)
+        P.validate(a, _mac_poly_families())
     except ValueError as e:
         ap.error(str(e))
     if a.host and a.host not in ("127.0.0.1", "localhost", "::1") and not a.api_key:
@@ -799,7 +814,7 @@ def main(argv=None) -> int:
 
     if a.family in S.OWN_PATH_FAMILIES:
         return setup_q36(a, info, data, elsewhere)
-    if a.family in MAC_POLY_FAMILIES:
+    if a.family in _mac_poly_families():
         return setup_poly(a, info, data, elsewhere)
     if a.model and a.model not in MAC_MODELS:
         S.fail(f"{a.model} needs its smaller-model --family; see --list-models")

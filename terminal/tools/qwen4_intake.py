@@ -533,6 +533,7 @@ KNOWN_TEMPLATES = {
     "c3cf9e34abf4": "Swift 1.5",
     "55d4931433fe": "Qwen3.6-35B-A3B (Unsloth MTP files)",
     "06cada875e3a": "DeepSeek-V4.1-Flash (Unsloth)",
+    "50383841da44": "Qwen4-35B-A3B",
 }
 
 
@@ -575,7 +576,7 @@ def tokenizer_report(md: dict, build: bool, text_probe: bool = True) -> dict:
     if r["model"] != "gpt2":
         problems.append("tokenizer.ggml.model is %r; tools/strata_tokenizer.py builds the byte-level BPE ('gpt2') only" % (r["model"],))
     if r["pre_rule"] is None:
-        problems.append("tokenizer.ggml.pre is %r: no splitting rule for it in tools/strata_tokenizer.py (knows qwen35, deepseek*)" % (pre,))
+        problems.append("tokenizer.ggml.pre is %r: no splitting rule for it in tools/strata_tokenizer.py (knows qwen35, qwen4, qwen2, deepseek*)" % (pre,))
     if not isinstance(merges, list):
         problems.append("the file carries no tokenizer.ggml.merges")
     r["problems"] = problems
