@@ -35949,6 +35949,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_POLY_STAGE_NEXT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/engine.cpp",
+     "line": 4081,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/models/qwen4.md"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "1 (--stage-next 1), with the staging ring (--stage-ring 1) and an architecture whose prompt row tables go to the card by a kernel (kernel_tables_: Inkling 2, Qwen4 with STRATA_QWEN4_KERNEL_TABLES): a prompt read of one or two calls through the layers in turn widens the staging buffer to two layers' experts, and each layer's call copies the next MoE layer's experts into the half it does not use while it multiplies (moe_rows()), so the uploads do not wait for the host to reach the next layer. Not in reads of three or more calls (their packs' rows come from pinned memory through the same upload copy engine) nor in read_groups(); one layer's width when two do not fit (a frozen cache). Off by default",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_POLY_STAGE_RING",
    "backends": [
     "cuda-hip"

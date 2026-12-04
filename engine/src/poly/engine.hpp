@@ -90,6 +90,10 @@ struct Options {
                                   ///< the copy of a round (and of the next layer's first) goes on while the round before
                                   ///< it is multiplied, where one buffer holds the card until a layer's rounds are done
                                   ///< (STRATA_POLY_STAGE_RING=1, --stage-ring 1; off: as before)
+    bool stage_next = false;      ///< with stage_ring, in a read of one or two calls: the staging buffer is two layers
+                                  ///< wide while the read lasts, and a layer's experts go to one half while the next
+                                  ///< layer's are copied into the other, so the bus does not wait for the host to
+                                  ///< reach the next layer (STRATA_POLY_STAGE_NEXT=1, --stage-next 1; off: as before)
     int stage_ahead = 1024;       ///< from this many tokens, a call routes to most of a layer's experts, and the
                                   ///< ones that are not cached start their copy before the layer has routed; in a
                                   ///< read of several calls and this many tokens every call does; 0: never.  Under
@@ -953,6 +957,7 @@ protected:
     void stage_rest(const Layer& L, const int32_t* experts, const std::vector<int>& which, int m, void* stream,
                     bool alone, size_t at = 0);
     bool ring_plan(int* half);
+    void drop_ring_next();
     // The pinned mirror (build_mirror()): the routed experts the card does not hold, in pinned host memory in a
     // card slot's layout.
     void build_mirror();
@@ -1055,7 +1060,7 @@ protected:
     float* scratch_batch_ = nullptr;
     void use_scratch(bool batch);
     void fill_now();
-    void widen_stage();
+    void widen_stage(bool two_layers = false);
     void narrow_stage();
     void trim_stage();
     void resize_card_cache(int mib);   ///< resize_cache() and mind_vram() for this engine's card
@@ -1477,6 +1482,15 @@ protected:
                                                   ///< copied them all ahead and nothing else, so the next call of it finds them
     std::vector<int32_t> ring_ahead_;             ///< stage_ring: those experts, in the halves' order
     unsigned ring_held_base_ = 0;                 ///< stage_ring: the half the first of them is in, by parity
+    int ring_next_il_ = -1;                       ///< stage_ring: the next layer whose experts are on their way into a
+                                                  ///< half (Options::stage_next), or -1
+    std::vector<int32_t> ring_next_ahead_;        ///< stage_ring: those experts, in their order
+    unsigned ring_next_base_ = 0;                 ///< stage_ring: the half their first round goes to, by parity
+    int ring_next_rounds_ = 0;                    ///< stage_ring: their rounds (1 or 2)
+    bool ring_last_call_ = false;                 ///< stage_ring: this call is the layer's last in the read
+    size_t stage_wide1_ = 0;                      ///< stage_ring: a read's width for one layer (STRATA_POLY_STAGE_NEXT's fallback)
+    bool stage_two_ = false;                      ///< stage_ring: the read widened the buffer to two layers (widen_stage())
+    bool ring_next_read_ = false;                 ///< stage_ring: a read whose layers may copy the next one's experts
     void* ev_hr_ = nullptr;                       ///< marks the card's last read of h_r_ by draft_input()
     int staged_il_ = -1;                          ///< the layer whose experts the buffer holds for its next call, or -1
     std::vector<int32_t> staged_;                 ///< those experts, in the buffer's order: one round of the layer's
