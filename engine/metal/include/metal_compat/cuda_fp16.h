@@ -40,10 +40,17 @@ static inline uint16_t strata_f32_to_f16_bits(float f) {
     const uint32_t sign = (u >> 16) & 0x8000u;
     const uint32_t mag = u & 0x7fffffffu;
     if (mag >= 0x7f800000u) return (uint16_t) (sign | (mag > 0x7f800000u ? 0x7e00u : 0x7c00u));
-    if (mag >= 0x477ff000u) return (uint16_t) (sign | 0x7c00u);
-    const uint32_t r = (mag + 0x0fffu + ((mag >> 13) & 1u)) >> 13;
-    if (r >= 0x7c00u) return (uint16_t) (sign | 0x7c00u);
-    return (uint16_t) (sign | r);
+    if (mag >= 0x477ff000u) return (uint16_t) (sign | 0x7c00u);   // 65520 and up round to infinity
+    if (mag < 0x38800000u) {   // below 2^-14: a subnormal half (units of 2^-24), or zero below 2^-25
+        if (mag < 0x33000000u) return (uint16_t) sign;
+        const uint32_t e = mag >> 23, m = (mag & 0x7fffffu) | 0x800000u, shift = 126u - e;
+        uint32_t q = m >> shift;
+        const uint32_t rem = m & ((1u << shift) - 1u), half = 1u << (shift - 1u);
+        if (rem > half || (rem == half && (q & 1u))) ++q;
+        return (uint16_t) (sign | q);
+    }
+    // a normal half: the exponent rebased from 127 to 15, the mantissa rounded to nearest even
+    return (uint16_t) (sign | ((mag - 0x38000000u + 0x0fffu + ((mag >> 13) & 1u)) >> 13));
 }
 
 static inline float strata_f16_bits_to_f32(uint16_t h) {
