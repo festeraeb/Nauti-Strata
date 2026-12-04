@@ -2504,8 +2504,8 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         throw std::runtime_error("--kv-resident is not supported on Metal unified memory");
 #endif
     if (o.basinkv) {
-        if (!qwen35)
-            throw std::runtime_error("--basinkv is supported for qwen35moe / clover_moe models in v1; this is a '" +
+        if (!qwen35 && !qwen4)
+            throw std::runtime_error("--basinkv is supported for qwen35moe / clover_moe / qwen4exp models in v1; this is a '" +
                                      name + "' model");
         if (!basinkv_gpu_available())
             throw std::runtime_error("--basinkv is not supported on this backend (requires CUDA or HIP)");

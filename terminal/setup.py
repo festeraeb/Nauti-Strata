@@ -10369,7 +10369,7 @@ STRATA_KV = ("int8", "q4_0", "k8v4")
 # the strata-poly families --kv-streaming on gives --kv-resident (their engine streams the attention caches from RAM)
 POLY_KV_STREAMING = ("ornith122", "ornith", "qwen36", "tiel")
 # the strata-poly families that support opt-in BasinKV sparse KV-cache offload & lookahead prefetch (CUDA/HIP)
-POLY_BASINKV = ("ornith122", "ornith", "qwen36", "tiel", "clover")
+POLY_BASINKV = ("ornith122", "ornith", "qwen36", "tiel", "clover", "qwen4")
 
 
 def poly_basinkv_args(family: str, a, *, is_mac: bool | None = None) -> list[str]:
@@ -12938,7 +12938,16 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
         args.append("--no-draft")
     if conv:
         args += ["--conversation-cache-mib", str(conv)]
-    if kv:
+    try:
+        bkv_args = poly_basinkv_args(family, a)
+    except ValueError as e:
+        fail(str(e))
+    if bkv_args:
+        if kv:
+            warn(f"--basinkv uses its own FP16 hot slab + quantized host tier; omitting --kv {kv}")
+        args += bkv_args
+        ok(f"BasinKV sparse KV offload enabled ({' '.join(bkv_args)})")
+    elif kv:
         args += ["--kv", kv]
     if a.vram_reserve_mib is not None:
         args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
@@ -13731,8 +13740,8 @@ def main() -> int:
                     help="from a 64K context: keep the KV cache in RAM and only the attention's window in VRAM (more "
                          "experts fit on the GPU); auto: when the RAM has room for it")
     ap.add_argument("--basinkv", action="store_true",
-                    help="opt-in BasinKV sparse KV-cache offload & lookahead prefetch on strata-poly (qwen36, ornith, "
-                         "ornith122, tiel, clover; CUDA/HIP only; default off)")
+                    help="opt-in BasinKV sparse KV-cache offload & lookahead prefetch on strata-poly (qwen36, qwen4, "
+                         "ornith, ornith122, tiel, clover; CUDA/HIP only; default off)")
     ap.add_argument("--basinkv-resident", type=int, default=None, metavar="N",
                     help="BasinKV GPU hot-slab budget in tokens (multiple of 256, >= 256; engine default 2048)")
     ap.add_argument("--basinkv-cap", type=int, default=None, metavar="N",
