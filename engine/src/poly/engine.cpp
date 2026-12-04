@@ -2287,6 +2287,13 @@ void Engine::shrink_cache(size_t bytes) {
     exp_at_ = std::min(exp_at_, end);
     staged_il_ = -1;
     ring_il_ = -1;
+    if (!past.empty() && opt_.ram_experts_mib >= 0 && !pool_ && !bounded_pinned_) {
+        if (init_unbounded_cold_pool(true)) {
+            std::vector<uint8_t> keep = ram_keep();
+            std::lock_guard<std::mutex> l(swap_m_);
+            kept_.swap(keep);
+        }
+    }
 }
 
 float* Engine::fbuf(size_t n) {
@@ -3262,6 +3269,18 @@ void Engine::resize_card_cache(int mib) {
     fill_expert_cache();
     trim_stage();
     ensure_stage();
+#if defined(STRATA_GPU_METAL)
+    const bool allow_lazy_pool = !opt_.metal_balanced;
+#else
+    const bool allow_lazy_pool = true;
+#endif
+    if (allow_lazy_pool && !all_cached() && opt_.ram_experts_mib >= 0 && !pool_ && !bounded_pinned_) {
+        if (init_unbounded_cold_pool(true)) {
+            std::vector<uint8_t> keep = ram_keep();
+            std::lock_guard<std::mutex> l(swap_m_);
+            kept_.swap(keep);
+        }
+    }
     start_swaps();
 }
 
@@ -4418,41 +4437,25 @@ void Engine::load(const Options& o) {
     if (opt_.ram_experts_mib >= 0) {
         // each size of slot takes the share of the budget its experts outside VRAM have of all of those
         pool_size_of_.assign(layers_.size(), 0);
-        std::vector<size_t> outside_bytes_cls;   // by size
-        std::vector<size_t> outside_cnt_cls;     // by size
         for (size_t il = 0; il < layers_.size(); ++il) {
             const Layer& L = layers_[il];
             if (!L.moe) continue;
             const size_t b = (L.gu2() + L.d_bytes + 63) / 64 * 64;
             size_t c = 0;
             while (c < pool_sizes_.size() && pool_sizes_[c].bytes != b) ++c;
-            if (c == pool_sizes_.size()) {
-                pool_sizes_.push_back({b, 0, 0, 0, 0, 0, 0});
-                outside_bytes_cls.push_back(0);
-                outside_cnt_cls.push_back(0);
-            }
+            if (c == pool_sizes_.size()) pool_sizes_.push_back({b, 0, 0, 0, 0, 0, 0});
             pool_size_of_[il] = (uint8_t) c;
-            for (int e = 0; e < n_expert_; ++e) {
-                if (!L.slot[(size_t) e]) {
-                    outside_bytes_cls[c] += b;
-                    ++outside_cnt_cls[c];
-                }
-            }
         }
-        size_t slots = 0;
         if (bounded_pinned_) {
-            std::vector<PoolClassSpec> specs;
-            specs.reserve(pool_sizes_.size());
-            for (size_t c = 0; c < pool_sizes_.size(); ++c) {
-                specs.push_back({pool_sizes_[c].bytes, outside_cnt_cls[c]});
-            }
             const bool want_lut = opt_.cold_lut || opt_.cold_q2_lut;
             const bool force_q2 = opt_.cold_q2_lut;
             auto align64 = [](size_t n) { return (n + 63u) & ~size_t(63); };
+            std::vector<size_t> outside_cnt_cls(pool_sizes_.size(), 0);
             std::vector<ColdExpertCand> cands;
             for (int il = 0; il < (int) layers_.size(); ++il) {
                 const Layer& L = layers_[(size_t) il];
                 if (!L.moe) continue;
+                const size_t cls = pool_size_of_[(size_t) il];
                 size_t expert_lut_bytes = 0;
                 if (want_lut) {
                     const auto g_fmt = strata::quant::tmac_format_for((strata::quant::Type) L.gu_type, force_q2);
@@ -4465,6 +4468,7 @@ void Engine::load(const Options& o) {
                 }
                 for (int e = 0; e < n_expert_; ++e) {
                     if (L.slot[(size_t) e]) continue;
+                    ++outside_cnt_cls[cls];
                     const size_t x = (size_t) il * (size_t) n_expert_ + (size_t) e;
                     ColdExpertCand cand{};
                     cand.layer = il;
@@ -4476,19 +4480,18 @@ void Engine::load(const Options& o) {
                     cands.push_back(cand);
                 }
             }
+            std::vector<PoolClassSpec> specs;
+            specs.reserve(pool_sizes_.size());
+            for (size_t c = 0; c < pool_sizes_.size(); ++c) {
+                specs.push_back({pool_sizes_[c].bytes, outside_cnt_cls[c]});
+            }
             const size_t asked_bytes = (size_t) opt_.ram_experts_mib << 20;
             const PinnedRamBudget ram_b =
                 compute_pinned_ram_budget(asked_bytes, ram_available(), cached_file_bytes(), kIsWindows);
             const BoundedPinnedPlan plan = compute_bounded_pinned_plan(
                 ram_b.budget_bytes, want_lut, specs, cands, (size_t) 2 * kCpuRows * kMaxUsed);
-            for (size_t c = 0; c < pool_sizes_.size() && c < plan.pool_classes.size(); ++c) {
-                pool_sizes_[c].n = plan.pool_classes[c].slots;
-                pool_sizes_[c].prot_max = plan.pool_classes[c].prot_max;
-                pool_sizes_[c].first = plan.pool_classes[c].first_slot;
-                pool_sizes_[c].at = plan.pool_classes[c].byte_offset;
-            }
-            slots = plan.pool_total_slots;
-            pool_bytes_ = plan.pool_alloc_bytes;
+            pool_bytes_ = 0;
+            activate_cold_pool(plan.pool_total_slots, plan.pool_alloc_bytes, &plan.pool_classes);
             lut_budget_bytes = plan.cold_lut_budget_bytes;
             have_selected_lut = want_lut;
             selected_lut_experts.reserve(plan.selected_lut_indices.size());
@@ -4503,49 +4506,9 @@ void Engine::load(const Options& o) {
                          plan.pool_alloc_bytes >> 20, plan.pool_total_slots,
                          plan.cold_lut_alloc_bytes >> 20, selected_lut_experts.size(), cands.size());
         } else {
-            // Under a cgroup's limit (pool_uncached_) the whole budget, so that kept_ (ram_keep()) has none of it.
-            // Elsewhere a quarter, and kept_ the rest.
-            size_t want = (size_t) opt_.ram_experts_mib << 20;
-            if (!pool_uncached_) want /= 4;
-            size_t all = 0;
-            for (size_t b : outside_bytes_cls) all += b;
-            for (size_t c = 0; c < pool_sizes_.size(); ++c) {
-                PoolSize& z = pool_sizes_[c];
-                const double part = all ? (double) outside_bytes_cls[c] / (double) all : 0.0;
-                z.n = std::max<size_t>((size_t) ((double) want * part) / z.bytes, 64);
-                const size_t turn = std::min(z.n, (size_t) 2 * kCpuRows * kMaxUsed);
-                z.prot_max = z.n - std::max(turn, z.n / 4);
-                z.first = slots;
-                z.at = pool_bytes_;
-                slots += z.n;
-                pool_bytes_ += z.n * z.bytes;
-            }
+            init_unbounded_cold_pool(false);
             if (opt_.lock_experts) {
                 lut_budget_bytes = compute_unbounded_lock_cap(ram_available(), cached_file_bytes(), kIsWindows);
-            }
-        }
-        if (slots > 0 && pool_bytes_ > 0) {
-            pool_.reset(new uint8_t[pool_bytes_]);
-            pool_of_.assign(layers_.size() * (size_t) n_expert_, -1);
-            pool_who_.assign(slots, -1);
-            pool_tick_.assign(slots, 0);
-            pool_ref_.assign(slots, 0);
-            pool_prot_.assign(slots, 0);
-            pool_pin_.assign(slots, 0);
-            prompt_use_.assign(layers_.size() * (size_t) n_expert_, 0.f);
-            pool_pending_.reset(new std::atomic<int>[slots]);
-            pool_failed_.reset(new std::atomic<uint8_t>[slots]);
-            for (size_t v = 0; v < slots; ++v) pool_pending_[v].store(0), pool_failed_[v].store(0);
-            // 8: on the laptop 4 left a call waiting for its reads 8% longer; 12 were no better than 8
-            for (int t = 0; t < 8; ++t) pool_threads_.emplace_back([this] { pool_loop(); });
-            pool_state_.reset(new std::atomic<uint8_t>[slots]);
-            for (size_t s = 0; s < slots; ++s) pool_state_[s].store(0);
-            // the next layer's top 8: the best of 0, 8, 12 and 16, and of 8 with the layer after's top 8 as well
-            prefetch_k_ = 8;
-            const size_t part = 16 * (size_t) n_expert_;   // a part's rows: up to 16
-            if (!ahead_dev_) {
-                ahead_dev_ = (float*) dmalloc(8 * part * sizeof(float), "scratch");
-                h_ahead_ = (float*) hmalloc(8 * part * sizeof(float), "pinned memory");
             }
         }
     } else if (opt_.lock_experts) {
@@ -6126,6 +6089,164 @@ void Engine::rekeep() {
         pool_n_.fetch_add((int) jobs.size(), std::memory_order_release);
     }
     pool_cv_.notify_all();
+}
+
+void Engine::activate_cold_pool(size_t slots, size_t alloc_bytes,
+                                const std::vector<PoolClassPlan>* commit_classes) {
+    if (pool_ || slots == 0 || alloc_bytes == 0) return;
+
+    // Allocate all host memory into locals first for strong exception safety.
+    std::unique_ptr<uint8_t[]> buf(new uint8_t[alloc_bytes]);
+    std::unique_ptr<std::atomic<int>[]> pending(new std::atomic<int>[slots]);
+    std::unique_ptr<std::atomic<uint8_t>[]> failed(new std::atomic<uint8_t>[slots]);
+    std::unique_ptr<std::atomic<uint8_t>[]> state(new std::atomic<uint8_t>[slots]);
+    for (size_t v = 0; v < slots; ++v) {
+        pending[v].store(0, std::memory_order_relaxed);
+        failed[v].store(0, std::memory_order_relaxed);
+        state[v].store(0, std::memory_order_relaxed);
+    }
+    const size_t total_exp = layers_.size() * (size_t) n_expert_;
+    std::vector<int32_t> of(total_exp, -1);
+    std::vector<int64_t> who(slots, -1);
+    std::vector<uint64_t> tick(slots, 0);
+    std::vector<uint8_t> ref(slots, 0);
+    std::vector<uint8_t> prot(slots, 0);
+    std::vector<uint8_t> pin(slots, 0);
+    std::vector<float> puse(total_exp, 0.f);
+
+    // Ensure ahead_dev_ and h_ahead_ independently; roll back newly allocated ahead_dev_ if hmalloc fails.
+    {
+        OnCard here(device_, split_);
+        const size_t part = 16 * (size_t) n_expert_;   // a part's rows: up to 16
+        float* new_dev = nullptr;
+        if (!ahead_dev_) new_dev = (float*) dmalloc(8 * part * sizeof(float), "scratch");
+        try {
+            if (!h_ahead_) h_ahead_ = (float*) hmalloc(8 * part * sizeof(float), "pinned memory");
+        } catch (...) {
+            if (new_dev) {
+                auto it = std::find(dev_allocs_.begin(), dev_allocs_.end(), (void*) new_dev);
+                if (it != dev_allocs_.end()) dev_allocs_.erase(it);
+                cudaFree(new_dev);
+            }
+            throw;
+        }
+        if (new_dev) ahead_dev_ = new_dev;
+        std::memset(h_ahead_, 0, 8 * part * sizeof(float));
+    }
+
+    // Spawn pool worker threads before committing state; tear down any started threads on failure.
+    std::vector<std::thread> threads;
+    if (pool_threads_.empty()) {
+        threads.reserve(8);
+        try {
+            // 8: on the laptop 4 left a call waiting for its reads 8% longer; 12 were no better than 8
+            for (int t = 0; t < 8; ++t) threads.emplace_back([this] { pool_loop(); });
+        } catch (...) {
+            {
+                std::lock_guard<std::mutex> l(pool_m_);
+                pool_quit_ = true;
+            }
+            pool_cv_.notify_all();
+            for (std::thread& t : threads)
+                if (t.joinable()) t.join();
+            {
+                std::lock_guard<std::mutex> l(pool_m_);
+                pool_quit_ = false;
+            }
+            throw;
+        }
+    }
+
+    // Commit atomically (all operations below are noexcept moves/stores).
+    if (commit_classes) {
+        for (size_t c = 0; c < pool_sizes_.size() && c < commit_classes->size(); ++c) {
+            pool_sizes_[c].n = (*commit_classes)[c].slots;
+            pool_sizes_[c].prot_max = (*commit_classes)[c].prot_max;
+            pool_sizes_[c].first = (*commit_classes)[c].first_slot;
+            pool_sizes_[c].at = (*commit_classes)[c].byte_offset;
+            pool_sizes_[c].hand = 0;
+            pool_sizes_[c].nprot = 0;
+        }
+    }
+    pool_of_ = std::move(of);
+    pool_who_ = std::move(who);
+    pool_tick_ = std::move(tick);
+    pool_ref_ = std::move(ref);
+    pool_prot_ = std::move(prot);
+    pool_pin_ = std::move(pin);
+    prompt_use_ = std::move(puse);
+    pool_pending_ = std::move(pending);
+    pool_failed_ = std::move(failed);
+    pool_state_ = std::move(state);
+    pool_bytes_ = alloc_bytes;
+    pool_ = std::move(buf);
+    if (!threads.empty()) pool_threads_ = std::move(threads);
+
+    // the next layer's top 8: the best of 0, 8, 12 and 16, and of 8 with the layer after's top 8 as well
+    const bool was_off = prefetch_k_ == 0;
+    prefetch_k_ = 8;
+    // Lazy activation after graphs were recorded with prefetch_k_ == 0: invalidate stale head recordings
+    // so moe_router() re-captures the next-layer ahead copy into h_ahead_.
+    if (was_off && (!rec_made_.empty() || !step_used_.empty())) {
+        OnCard here(device_, split_);
+#if defined(STRATA_GPU_METAL)
+        metal_invalidate_graphs();
+#else
+        if (!rec_made_.empty()) {
+            ++rec_call_;
+            drop_recordings();
+        }
+        if (!step_used_.empty()) trim_step_graphs(0, true);
+#endif
+    }
+}
+
+bool Engine::init_unbounded_cold_pool(bool lazy) {
+    if (pool_ || opt_.ram_experts_mib < 0 || bounded_pinned_ || pool_sizes_.empty()) return false;
+    std::vector<size_t> weight_cnt_cls(pool_sizes_.size(), 0);
+    size_t total_outside = 0;
+    for (size_t il = 0; il < layers_.size(); ++il) {
+        const Layer& L = layers_[il];
+        if (!L.moe) continue;
+        const size_t c = pool_size_of_[il];
+        size_t layer_outside = 0;
+        for (int e = 0; e < n_expert_; ++e) {
+            if (!L.slot[(size_t) e]) ++layer_outside;
+        }
+        total_outside += layer_outside;
+        // At load (lazy == false), weight classes by outside experts (matches existing behavior).
+        // On lazy activation after partial eviction, weight by total MoE experts per class so a
+        // tail-only shrink on a mixed-quant model does not starve remaining classes at 64 slots.
+        weight_cnt_cls[c] += lazy ? (size_t) n_expert_ : layer_outside;
+    }
+    if (total_outside == 0) {
+        pool_bytes_ = 0;
+        return false;
+    }
+    std::vector<PoolClassSpec> specs;
+    specs.reserve(pool_sizes_.size());
+    for (size_t c = 0; c < pool_sizes_.size(); ++c) {
+        specs.push_back({pool_sizes_[c].bytes, weight_cnt_cls[c]});
+    }
+    std::vector<PoolClassPlan> planned;
+    size_t slots = 0, alloc_bytes = 0;
+    plan_unbounded_cold_pool((size_t) opt_.ram_experts_mib, pool_uncached_, specs,
+                             (size_t) 2 * kCpuRows * kMaxUsed, planned, slots, alloc_bytes);
+    if (slots == 0 || alloc_bytes == 0) {
+        pool_bytes_ = 0;
+        return false;
+    }
+    if (lazy) {
+        try {
+            activate_cold_pool(slots, alloc_bytes, &planned);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "strata-poly: lazy cold pool activation skipped: %s\n", e.what());
+            return pool_ != nullptr;
+        }
+        return true;
+    }
+    activate_cold_pool(slots, alloc_bytes, &planned);
+    return true;
 }
 
 // After the load: the slots take the experts the profile has used most of those outside kept_ and the card, read

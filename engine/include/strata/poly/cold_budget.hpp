@@ -300,4 +300,43 @@ inline BoundedPinnedPlan compute_bounded_pinned_plan(size_t pinned_budget_bytes,
     return plan;
 }
 
+inline void plan_unbounded_cold_pool(size_t ram_experts_mib, bool pool_uncached,
+                                     const std::vector<PoolClassSpec>& classes,
+                                     size_t turn_cap,
+                                     std::vector<PoolClassPlan>& out_classes,
+                                     size_t& out_slots, size_t& out_bytes) {
+    out_classes.assign(classes.size(), {});
+    out_slots = 0;
+    out_bytes = 0;
+
+    size_t total_outside_bytes = 0;
+    for (size_t c = 0; c < classes.size(); ++c) {
+        out_classes[c].slot_bytes = classes[c].slot_bytes;
+        total_outside_bytes =
+            saturating_add_sz(total_outside_bytes, saturating_mul_sz(classes[c].slot_bytes, classes[c].outside_count));
+    }
+    if (total_outside_bytes == 0) return;
+
+    // Under a cgroup's limit (pool_uncached) the whole budget, so that kept_ has none of it.
+    // Elsewhere a quarter, and kept_ the rest.
+    size_t want = saturating_mul_sz(ram_experts_mib, size_t(1) << 20);
+    if (!pool_uncached) want /= 4;
+
+    for (size_t c = 0; c < classes.size(); ++c) {
+        const size_t sb = classes[c].slot_bytes;
+        out_classes[c].slot_bytes = sb;
+        if (sb == 0) continue;
+        const size_t cls_bytes = saturating_mul_sz(sb, classes[c].outside_count);
+        const size_t share_bytes = detail::mul_div_sz(want, cls_bytes, total_outside_bytes);
+        const size_t n = std::max<size_t>(share_bytes / sb, 64);
+        const size_t turn = std::min(n, turn_cap);
+        out_classes[c].slots = n;
+        out_classes[c].prot_max = n - std::max(turn, n / 4);
+        out_classes[c].first_slot = out_slots;
+        out_classes[c].byte_offset = out_bytes;
+        out_slots = saturating_add_sz(out_slots, n);
+        out_bytes = saturating_add_sz(out_bytes, saturating_mul_sz(n, sb));
+    }
+}
+
 }  // namespace strata::poly
