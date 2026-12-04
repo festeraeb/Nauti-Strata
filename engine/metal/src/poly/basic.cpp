@@ -128,6 +128,12 @@ static void gemv(const void* w, const float* x, float* y, int ni, int no, int gr
     const gpu::metal::Access modes[3] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::W};
     const size_t sizes[3] = {(kind ? 2ULL : 4ULL) * size_t(ni) * size_t(no),
                              4ULL * size_t(ni) * size_t(rows) * size_t(no / group), 4ULL * size_t(no) * size_t(rows)};
+    if (group == no && (ni & 3) == 0 && ni >= 512 && rows <= 8 && gpu::metal::optimize()) {
+        a.count = uint64_t(rows);
+        launch(rows == 1 ? "poly_gemv_v4_1" : "poly_gemv_v4_r8", a, stream, {uint32_t(no), 1, 1}, 128,
+               {a.p, 3, true, nullptr, modes, sizes});
+        return;
+    }
     launch("poly_gemv", a, stream, {uint32_t(no), uint32_t(rows), 1}, ni < 128 ? 32 : sum_threads(ni),
            {a.p, 3, true, nullptr, modes, sizes});
 }

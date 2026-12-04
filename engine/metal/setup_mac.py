@@ -542,7 +542,20 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
         asset(file, base + file.name + d.get("remote_suffix", fam.get("remote_suffix", "")))
     S.check_shards(files)
     draft = None
-    if use_draft and d.get("draft_model"):
+    dflash2_on = use_draft and getattr(a, "drafter", None) == "dflash2" and bool(fam.get("dflash2_files"))
+    if dflash2_on:
+        dflash2_dir = data / "drafters" / "qwen4-dflash2"
+        dflash2_dir.mkdir(parents=True, exist_ok=True)
+        for fname, (fsize, fsha) in fam["dflash2_files"].items():
+            dst = dflash2_dir / fname
+            if not (dst.exists() and S.done(dst)):
+                if a.no_download_models:
+                    S.fail(f"model downloads disabled; missing DFlash2 drafter file: {dst}")
+                S.download(fam["dflash2_hf"] + fname, dst, f"DFlash2 drafter ({fname})")
+            S.verify_sha256(dst, fsize, fsha)
+        draft = dflash2_dir / "model.safetensors"
+        S.ok(f"DFlash2 drafter: {dflash2_dir}")
+    elif use_draft and d.get("draft_model"):
         draft_name = Path(d["draft_model"]).name
         draft = folder / draft_name
         if a.gguf_dir and not draft.is_file() and not getattr(a, "no_download_models", False):
@@ -592,6 +605,8 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     cfg["display_name"] = f"{fam['title']} {model}"
     if not draft_on:
         cfg["mtp"] = False
+    elif dflash2_on:
+        cfg["drafting"] = "dflash2"
     for key in ("host", "api_key"):
         if getattr(a, key):
             cfg[key] = getattr(a, key)
@@ -757,6 +772,8 @@ def main(argv=None) -> int:
     ap.add_argument("--host")
     ap.add_argument("--api-key")
     ap.add_argument("--draft-vocab", choices=list(S.DRAFT_VOCABS))
+    ap.add_argument("--drafter", choices=["mtp", "dflash2"], default=None,
+                    help="which drafter to use for Qwen4-35B-A3B (mtp = embedded MTP layer, dflash2 = external DFlash2 drafter)")
     ap.add_argument("--mtp", choices=["on", "off"])
     ap.add_argument("--no-browser", dest="browser", action="store_false", default=None)
     ap.add_argument("--data-dir")

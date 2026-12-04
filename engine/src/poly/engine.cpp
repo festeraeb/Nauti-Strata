@@ -4809,14 +4809,16 @@ void Engine::alloc() {
 #endif
         d_ids_ = (int32_t*) dmalloc(rr * sizeof(int32_t), "scratch");
         d_wts_ = (float*) dmalloc(rr * sizeof(float), "scratch");
-#if !defined(STRATA_GPU_METAL)
         d_grp_ = dmalloc(kernels::kMmvqIdsGroupBytes, "scratch");
-#endif
         h_ids_ = (int32_t*) hmalloc(rr * sizeof(int32_t), "pinned memory");
         // the weights of step()'s rows and a window's, back from the card where a token alone routes there (doorbell)
         if (bells() && (opt_.batch > 0 || opt_.window > 1))
             h_wts_ = (float*) hmalloc(rr * sizeof(float), "pinned memory");
+#if defined(STRATA_GPU_METAL)
+        d_slots_ = (void**) dmalloc(layers_.size() * (size_t) n_expert_ * sizeof(void*), "scratch");
+#else
         d_slots_ = (void**) dmalloc((size_t) n_layer_ * n_expert_ * sizeof(void*), "scratch");
+#endif
 #if !defined(STRATA_GPU_METAL)
         d_far_ = (void**) dmalloc((size_t) n_layer_ * n_expert_ * sizeof(void*), "scratch");
         d_tab_ = (void**) dmalloc((size_t) n_expert_ * sizeof(void*), "scratch");
@@ -5615,6 +5617,24 @@ void Engine::lin_pair(const Dev& w1, const Dev& w2, const float* x, float* y1, f
             lin_half(w1, x, y1, n, xh);
             lin_half(w2, x, y2, n, xh);
             return;
+        }
+    }
+    if (n >= 1 && n <= 8 && w1.type == w2.type && w1.n_in == w2.n_in && w1.scale == 1.0f && w2.scale == 1.0f &&
+        w1.type != kTypeF32 && w1.type != kTypeBF16 && !(mmq_ && n >= kStageRows)) {
+        const void* qin = xq;
+        if (!qin && (w1.n_in % 32) == 0) {
+            kernels::native_quantize_q8_1(x, q8_, w1.n_in * n, 1, st_);
+            qin = q8_;
+        }
+        if (qin) {
+            kernels::NativeMmvqMany many{};
+            many.w[0] = w1.p; many.x_q8_1[0] = qin; many.y[0] = y1; many.n_out[0] = w1.n_out;
+            many.w[1] = w2.p; many.x_q8_1[1] = qin; many.y[1] = y2; many.n_out[1] = w2.n_out;
+            many.count = 2;
+            if (kernels::native_mmvq_many_rows_fits((int) w1.type, many, w1.n_in, n)) {
+                kernels::native_mmvq_many_rows((int) w1.type, many, w1.n_in, n, st_);
+                return;
+            }
         }
     }
 #endif
@@ -7095,7 +7115,14 @@ bool Engine::card_moe(int n) {
     const auto far_of = [&](int il, int e) -> void* {
         return layers_[(size_t) il].slot[(size_t) e] ? nullptr : (void*) mirror(il, e);
     };
-    bool same = !h_slots_.empty() && (!mirrored || !h_far_.empty());
+    const bool include_draft =
+#if defined(STRATA_GPU_METAL)
+        draft_ && !mirrored && (size_t) n_layer_ < layers_.size() && layers_[(size_t) n_layer_].moe;
+#else
+        false;
+#endif
+    const size_t slot_layers = include_draft ? layers_.size() : (size_t) n_layer_;
+    bool same = h_slots_.size() == slot_layers * (size_t) n_expert_ && (!mirrored || !h_far_.empty());
     for (int il = lo_; il < hi_ && same; ++il) {
         const Layer& L = layers_[(size_t) il];
         for (int e = 0; e < n_expert_ && same && L.moe; ++e) {
@@ -7103,8 +7130,13 @@ bool Engine::card_moe(int n) {
             same = h_slots_[i] == L.slot[(size_t) e] && (!mirrored || h_far_[i] == far_of(il, e));
         }
     }
+    if (include_draft && same) {
+        const Layer& L = layers_[(size_t) n_layer_];
+        for (int e = 0; e < n_expert_ && same; ++e)
+            same = h_slots_[(size_t) n_layer_ * n_expert_ + e] == L.slot[(size_t) e];
+    }
     if (!same) {
-        h_slots_.assign((size_t) n_layer_ * n_expert_, nullptr);
+        h_slots_.assign(slot_layers * (size_t) n_expert_, nullptr);
         if (mirrored) h_far_.assign((size_t) n_layer_ * n_expert_, nullptr);
         for (int il = lo_; il < hi_; ++il) {
             if (!layers_[(size_t) il].moe) continue;
@@ -7118,6 +7150,10 @@ bool Engine::card_moe(int n) {
                     return false;
                 }
             }
+        }
+        if (include_draft) {
+            const Layer& L = layers_[(size_t) n_layer_];
+            std::copy(L.slot.begin(), L.slot.end(), h_slots_.begin() + (ptrdiff_t) n_layer_ * n_expert_);
         }
         h2d(d_slots_, h_slots_.data(), h_slots_.size() * sizeof(void*));
         std::vector<void*> z;
@@ -7172,12 +7208,13 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     }
 #endif
     const size_t xq_row = kernels::native_q8_1_bytes(n_embd_), ff = (size_t) n_ff_exp_;
-#if !defined(STRATA_GPU_METAL)
-    void* const grp = (n > 1 && rr <= 64 && d_grp_) ? d_grp_ : nullptr;
-    if (grp) kernels::native_mmvq_ids_group(d_ids_, rr, grp, st_);
+#if defined(STRATA_GPU_METAL)
+    // On Metal with 256-expert MoE, n<=2 has <3% duplicate experts (not worth the extra group pass + barrier).
+    void* const grp = (n > 2 && rr <= 64 && d_grp_) ? d_grp_ : nullptr;
 #else
-    void* const grp = nullptr;
+    void* const grp = (n > 1 && rr <= 64 && d_grp_) ? d_grp_ : nullptr;
 #endif
+    if (grp) kernels::native_mmvq_ids_group(d_ids_, rr, grp, st_);
     // a mixed layer's gate and up are each a matrix of n_ff rows of its own type, up's into the second half
     const kernels::MmvqIds gate_up{table, d_ids_, 0, xq_, xq_row, n_used_, g_, 2 * ff, lane_slots_, grp, grp != nullptr};
     kernels::native_mmvq_ids((int) L.gu_type, gate_up, rr, n_embd_, L.mixed() ? n_ff_exp_ : 2 * n_ff_exp_, st_);
@@ -7188,13 +7225,26 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     }
     const ExpertScales es = expert_scales(L, d_ids_);
     // SiTU's rows come out quantized too (situ_rows()), the bytes native_quantize_q8_1() gives them
-    if (situ_beta_ > 0) situ_rows(g_, h_, n_ff_exp_, rr, situ_beta_, situ_lb_, st_, q8_, &es);
-    else if (gelu_) geglu_rows(g_, h_, n_ff_exp_, rr, st_, &es);
-    else swiglu_clamp_rows(g_, h_, n_ff_exp_, rr, clamp_exp_[(size_t) il], st_, &es);
+    bool fused_q8 = false;
+    if (situ_beta_ > 0) {
+        situ_rows(g_, h_, n_ff_exp_, rr, situ_beta_, situ_lb_, st_, q8_, &es);
+        fused_q8 = true;
+    } else if (gelu_) {
+        geglu_rows(g_, h_, n_ff_exp_, rr, st_, &es);
+    } else {
+#if defined(STRATA_GPU_METAL)
+        if ((!std::isfinite(clamp_exp_[(size_t) il]) || clamp_exp_[(size_t) il] <= 0.f) &&
+            L.h_s_gate.empty() && L.h_s_up.empty() && (n_ff_exp_ % 32 == 0)) {
+            swiglu_rows_quantize_q8_1(g_, q8_, n_ff_exp_, rr, st_);
+            fused_q8 = true;
+        } else
+#endif
+        swiglu_clamp_rows(g_, h_, n_ff_exp_, rr, clamp_exp_[(size_t) il], st_, &es);
+    }
     // the down product's scales on the weights; a family that sums the experts later multiplies them there
     moe_left_scale_ = moe_sum_later(n) && !L.h_s_down.empty() ? fp(L.s_down) : nullptr;
     if (!L.h_s_down.empty() && !moe_left_scale_) expert_weights(d_wts_, fp(L.s_down), d_ids_, rr, st_);
-    if (!(situ_beta_ > 0)) kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_ * rr, 1, st_);   // the rows back to back, as one vector
+    if (!fused_q8) kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_ * rr, 1, st_);   // the rows back to back, as one vector
     const kernels::MmvqIds down{table, d_ids_, L.gu2(), q8_, kernels::native_q8_1_bytes(n_ff_exp_), 1, d_,
                                 (size_t) n_embd_, lane_slots_, grp, grp != nullptr};
     kernels::native_mmvq_ids((int) L.d_type, down, rr, n_ff_exp_, n_embd_, st_);

@@ -126,11 +126,12 @@ void attend(const float* q,const uint16_t* k,const uint16_t* v,int64_t pos,int r
     if(rows<32 && keys>=64) {
         if(!tried) { tried=true; if(gpu::malloc_device_raw(&scratch,kSplitFloats*4)!=gpu::kSuccess) scratch=nullptr; }
         if(scratch) {
-            splits=int(std::min<int64_t>((keys+63)/64,32));
+            splits=int(std::min<int64_t>((keys+127)/128,32));
             splits=int(std::min<size_t>(size_t(splits),kSplitFloats/(size_t(rows)*heads*(dim+2))));
         }
     }
-    const int per=heads/kv,g_max=(dim<=256)?4:1;
+    const int per=heads/kv,g_max=(dim<=128)?4:1;
+    const char* kname=(dim<=128)?"poly_attention_128":((dim<=256)?"poly_attention_256":"poly_attention");
     const int nh_tile=std::min(per,g_max),n_gqa=(per+g_max-1)/g_max;
     int groups=1;
     if(splits>1) groups=4;
@@ -151,7 +152,7 @@ void attend(const float* q,const uint16_t* k,const uint16_t* v,int64_t pos,int r
                                           gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
                                           gpu::metal::Access::R,gpu::metal::Access::W};
         const size_t s1[10]={q_b,0,0,0,at_b,0,0,0,0,scr_b};
-        run(dim<=256?"poly_attention_256":"poly_attention",a,s,{uint32_t(kv*n_gqa),uint32_t(rows),uint32_t(splits)},
+        run(kname,a,s,{uint32_t(kv*n_gqa),uint32_t(rows),uint32_t(splits)},
             {refs1,10,true,nullptr,m1,s1},uint32_t(32*groups),shared);
         const void* refs2[10]={nullptr,nullptr,nullptr,out,nullptr,nullptr,nullptr,nullptr,nullptr,scratch};
         const gpu::metal::Access m2[10]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::W,
@@ -164,7 +165,7 @@ void attend(const float* q,const uint16_t* k,const uint16_t* v,int64_t pos,int r
                                          gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::R,
                                          gpu::metal::Access::R};
         const size_t s1[9]={q_b,0,0,q_b,at_b,0,0,0,0};
-        run(dim<=256?"poly_attention_256":"poly_attention",a,s,{uint32_t(kv*n_gqa),uint32_t(rows),uint32_t(splits)},
+        run(kname,a,s,{uint32_t(kv*n_gqa),uint32_t(rows),uint32_t(splits)},
             {a.p,9,true,nullptr,m1,s1},uint32_t(32*groups),shared);
     }
 }

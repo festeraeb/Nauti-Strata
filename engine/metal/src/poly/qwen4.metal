@@ -1191,3 +1191,201 @@ kernel void q4_gdn_out_sigmoid_quant_kernel(constant Q4Args& a [[buffer(0)]],
 
 template [[host_name("q4_gdn_out_sigmoid_quant_0")]] kernel decltype(q4_gdn_out_sigmoid_quant_kernel<false>) q4_gdn_out_sigmoid_quant_kernel<false>;
 template [[host_name("q4_gdn_out_sigmoid_quant_1")]] kernel decltype(q4_gdn_out_sigmoid_quant_kernel<true>) q4_gdn_out_sigmoid_quant_kernel<true>;
+
+// ---- 6. Fused Shared-Expert Scalar Gate + In-Place Multiply ----
+
+kernel void q4_shexp_gate_mul_kernel(constant Q4Args& a [[buffer(0)]],
+                                     uint row [[threadgroup_position_in_grid]],
+                                     uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float part[8];
+    const int n_embd = a.n[0];
+    device const float* wg = static_cast<device const float*>(a.p[0]);
+    device const float* xn = static_cast<device const float*>(a.p[1]) + ulong(row) * ulong(n_embd);
+    device float* fo = static_cast<device float*>(a.p[2]) + ulong(row) * ulong(n_embd);
+    float s = 0.0f;
+    for (int i = int(tid); i < n_embd; i += 256) s = fma(wg[i], xn[i], s);
+    const float dot = block_sum_256(s, part, tid);
+    const float g = q4_sig(dot);
+    for (int i = int(tid); i < n_embd; i += 256) fo[i] *= g;
+}
+
+// ---- 7. Fused GR Up-Projection + Sigmoid Gate + HC-4 Mean + Q8_1 Quantization ----
+// Supports hc == 4, hc_lr == 256, rows in 1..4, n_embd % 32 == 0.
+// Grid: {n_embd / 32, 1, 1}, Threads: 512 (16 SIMD groups = 32 half-warps of 16 lanes; 1 channel per half-warp).
+
+struct q4_block_q8_0 {
+    half d;
+    char qs[32];
+};
+
+struct q4_block_q4_K {
+    half d;
+    half dmin;
+    uchar scales[12];
+    uchar qs[128];
+};
+
+struct q4_block_q6_K {
+    uchar ql[128];
+    uchar qh[64];
+    char scales[16];
+    half d;
+};
+
+static inline uchar2 q4_k4_scale_min(int j, int k, device const uchar* q) {
+    return j < 4
+        ? uchar2(uchar(q[j + k] & 63u), uchar(q[j + 4 + k] & 63u))
+        : uchar2(uchar((q[j + 4 + k] & 0xFu) | ((q[j - 4 + k] & 0xC0u) >> 2u)),
+                 uchar((q[j + 4 + k] >> 4u) | ((q[j + k] & 0xC0u) >> 2u)));
+}
+
+template <int WTYPE, bool QUANT, int MAXR>
+kernel void q4_gr_up_gate_mean_kernel(constant Q4Args& a [[buffer(0)]],
+                                      uint tg [[threadgroup_position_in_grid]],
+                                      uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup char4 sq[MAXR][64];
+    threadgroup float sd[MAXR][8];
+    threadgroup short sqs[MAXR][16];
+    threadgroup float out_blk[MAXR][32];
+
+    const int n_embd = a.n[0];
+    const int rows = a.n[3];
+    const int c0 = int(tg) * 32;
+
+    device const uchar* w_up = static_cast<device const uchar*>(a.p[0]);
+    device const uchar* lo_q8 = static_cast<device const uchar*>(a.p[1]);
+    device const float* gr_xn = static_cast<device const float*>(a.p[2]);
+    device float* out = static_cast<device float*>(a.p[3]);
+
+    // Step 1: Stage quantized Q8_1 codes (char4), scales (float), and 16-elem integer sums into TG memory (~3.5 KiB for MAXR=8).
+    if (tid < 256u) {
+        const uint blk = tid >> 5u;
+        const uint lane = tid & 31u;
+        const uint piece = tid >> 4u;
+        const uint p_lane = tid & 15u;
+        for (int t = 0; t < MAXR; ++t) {
+            if (t >= rows) break;
+            device const uchar* qb = lo_q8 + (ulong(t) * 8ul + ulong(blk)) * 36ul;
+            if (lane == 0u) sd[t][blk] = float(*reinterpret_cast<device const half*>(qb));
+            if ((lane & 3u) == 0u) sq[t][tid >> 2u] = reinterpret_cast<device const char4*>(qb + 4)[lane >> 2u];
+            if (WTYPE == 14 || WTYPE == 12) {
+                int ps = int(reinterpret_cast<device const char*>(qb + 4)[lane]);
+                ps += simd_shuffle_xor(ps, 8u);
+                ps += simd_shuffle_xor(ps, 4u);
+                ps += simd_shuffle_xor(ps, 2u);
+                ps += simd_shuffle_xor(ps, 1u);
+                if (p_lane == 0u) sqs[t][piece] = short(ps);
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Step 2: 32 half-warps of 16 lanes compute channels c0..c0+31 across all 4 streams & 1..MAXR rows using float4 FMA.
+    const uint ch = tid >> 4u;        // 0..31
+    const short il = short(tid & 15u); // 0..15 (16-element piece of the 256-element row)
+    const int col = c0 + int(ch);
+    const uint qbase = uint(il) * 4u;
+    const uint blk_idx = uint(il >> 1);
+
+    float acc[MAXR];
+    for (int t = 0; t < MAXR; ++t) acc[t] = 0.0f;
+    for (int s = 0; s < 4; ++s) {
+        const ulong r = ulong(s) * ulong(n_embd) + ulong(col);
+        float4 wv[4];
+        float k_scale = 0.0f;
+        float k_min = 0.0f;
+
+        if (WTYPE == 14) {   // Q6_K: 1 superblock (210 bytes) per output row
+            device const q4_block_q6_K* b = reinterpret_cast<device const q4_block_q6_K*>(w_up) + r;
+            device const ushort* ql = reinterpret_cast<device const ushort*>(b->ql) + 32 * (il / 8) + 16 * ((il / 2) & 1) + 8 * (il & 1);
+            device const ushort* qh = reinterpret_cast<device const ushort*>(b->qh) + 16 * (il / 8) + 8 * (il & 1);
+            const float sc = float(b->scales[(il & 1) + 2 * (il / 2)]);
+            const short kk = (il / 2) & 3;
+            const uint mask1 = kk > 1 ? (kk > 2 ? 0xC0C0C0C0u : 0x30303030u) : (kk > 0 ? 0x0C0C0C0Cu : 0x03030303u);
+            const uint mask2 = kk > 1 ? 0xF0F0F0F0u : 0x0F0F0F0Fu;
+            const uint shr_h = kk > 2 ? 2u : 0u;
+            const uint shl_h = kk > 1 ? 0u : (kk > 0 ? 2u : 4u);
+            const uint shr_l = kk > 1 ? 4u : 0u;
+            for (int i = 0; i < 4; ++i) {
+                const uint low = (uint(ql[2 * i]) | (uint(ql[2 * i + 1]) << 16u)) & mask2;
+                const uint high = (uint(qh[2 * i]) | (uint(qh[2 * i + 1]) << 16u)) & mask1;
+                wv[i] = float4(as_type<uchar4>(((high << shl_h) >> shr_h) | (low >> shr_l)));
+            }
+            k_scale = float(b->d) * sc;
+        } else if (WTYPE == 8) {   // Q8_0: 8 blocks (272 bytes) per output row
+            device const q4_block_q8_0* b = reinterpret_cast<device const q4_block_q8_0*>(w_up) + r * 8ul + ulong(blk_idx);
+            device const ushort* q = reinterpret_cast<device const ushort*>(b->qs + 16 * (il & 1));
+            for (int i = 0; i < 4; ++i) {
+                const char2 c0_b = as_type<char2>(q[2 * i]);
+                const char2 c1_b = as_type<char2>(q[2 * i + 1]);
+                wv[i] = float4(float(c0_b.x), float(c0_b.y), float(c1_b.x), float(c1_b.y));
+            }
+            k_scale = float(b->d);
+        } else {   // WTYPE == 12 (Q4_K): 1 superblock (144 bytes) per output row
+            device const q4_block_q4_K* b = reinterpret_cast<device const q4_block_q4_K*>(w_up) + r;
+            const uchar2 sc = q4_k4_scale_min((il / 4) * 2, (il & 3) / 2, b->scales);
+            device const uint* q = reinterpret_cast<device const uint*>(b->qs + (il / 4) * 32 + 16 * (il & 1));
+            const uint sh = (il & 2) ? 4u : 0u;
+            for (int i = 0; i < 4; ++i) {
+                wv[i] = float4(as_type<uchar4>((q[i] >> sh) & 0x0F0F0F0Fu));
+            }
+            k_scale = float(b->d) * float(sc[0]);
+            k_min = float(b->dmin) * float(sc[1]);
+        }
+
+        for (int t = 0; t < MAXR; ++t) {
+            if (t >= rows) break;
+            const float sdot = dot(wv[0], float4(sq[t][qbase + 0u])) + dot(wv[1], float4(sq[t][qbase + 1u])) +
+                               dot(wv[2], float4(sq[t][qbase + 2u])) + dot(wv[3], float4(sq[t][qbase + 3u]));
+            const float dx = sd[t][blk_idx];
+            float part;
+            if (WTYPE == 14) {
+                part = (k_scale * dx) * fma(-32.0f, float(sqs[t][il]), sdot);
+            } else if (WTYPE == 8) {
+                part = (k_scale * dx) * sdot;
+            } else {
+                part = dx * fma(k_scale, sdot, -k_min * float(sqs[t][il]));
+            }
+            part += simd_shuffle_xor(part, 8u);
+            part += simd_shuffle_xor(part, 4u);
+            part += simd_shuffle_xor(part, 2u);
+            part += simd_shuffle_xor(part, 1u);
+            if (il == 0) {
+                const float xv = gr_xn[(ulong(t) * 4ul + ulong(s)) * ulong(n_embd) + ulong(col)];
+                acc[t] = fma(xv, q4_sig(part), acc[t]);
+            }
+        }
+    }
+    if (il == 0) {
+        for (int t = 0; t < MAXR; ++t) {
+            if (t >= rows) break;
+            out_blk[t][ch] = acc[t] * 0.25f;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Step 3: First `rows` SIMD groups write out[t, c0..c0+31] and (optionally) quantize to Q8_1.
+    const uint warp = tid >> 5u;
+    const uint lane = tid & 31u;
+    if (int(warp) < rows) {
+        const float v = out_blk[warp][lane];
+        out[ulong(warp) * ulong(n_embd) + ulong(c0) + lane] = v;
+        if (QUANT) {
+            device uchar* q_row = static_cast<device uchar*>(a.p[4]) + ulong(warp) * ulong(n_embd >> 5) * 36ul;
+            q8_put(q_row, c0 + int(lane), v);
+        }
+    }
+}
+
+template [[host_name("q4_gr_up_q6_K_0")]] kernel decltype(q4_gr_up_gate_mean_kernel<14, false, 4>) q4_gr_up_gate_mean_kernel<14, false, 4>;
+template [[host_name("q4_gr_up_q6_K_1")]] kernel decltype(q4_gr_up_gate_mean_kernel<14, true, 4>)  q4_gr_up_gate_mean_kernel<14, true, 4>;
+template [[host_name("q4_gr_up_q8_0_0")]] kernel decltype(q4_gr_up_gate_mean_kernel<8, false, 4>)  q4_gr_up_gate_mean_kernel<8, false, 4>;
+template [[host_name("q4_gr_up_q8_0_1")]] kernel decltype(q4_gr_up_gate_mean_kernel<8, true, 4>)   q4_gr_up_gate_mean_kernel<8, true, 4>;
+template [[host_name("q4_gr_up_q4_K_0")]] kernel decltype(q4_gr_up_gate_mean_kernel<12, false, 4>) q4_gr_up_gate_mean_kernel<12, false, 4>;
+template [[host_name("q4_gr_up_q4_K_1")]] kernel decltype(q4_gr_up_gate_mean_kernel<12, true, 4>)  q4_gr_up_gate_mean_kernel<12, true, 4>;
+template [[host_name("q4_gr_up_q6_K_r8_0")]] kernel decltype(q4_gr_up_gate_mean_kernel<14, false, 8>) q4_gr_up_gate_mean_kernel<14, false, 8>;
+template [[host_name("q4_gr_up_q6_K_r8_1")]] kernel decltype(q4_gr_up_gate_mean_kernel<14, true, 8>)  q4_gr_up_gate_mean_kernel<14, true, 8>;
+template [[host_name("q4_gr_up_q8_0_r8_0")]] kernel decltype(q4_gr_up_gate_mean_kernel<8, false, 8>)  q4_gr_up_gate_mean_kernel<8, false, 8>;
+template [[host_name("q4_gr_up_q8_0_r8_1")]] kernel decltype(q4_gr_up_gate_mean_kernel<8, true, 8>)   q4_gr_up_gate_mean_kernel<8, true, 8>;
+template [[host_name("q4_gr_up_q4_K_r8_0")]] kernel decltype(q4_gr_up_gate_mean_kernel<12, false, 8>) q4_gr_up_gate_mean_kernel<12, false, 8>;
+template [[host_name("q4_gr_up_q4_K_r8_1")]] kernel decltype(q4_gr_up_gate_mean_kernel<12, true, 8>)  q4_gr_up_gate_mean_kernel<12, true, 8>;

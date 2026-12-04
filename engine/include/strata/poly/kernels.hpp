@@ -249,6 +249,9 @@ bool swiglu_clamp_half_rows(const float* gate_up, void* out_h, int n, int rows, 
                             const ExpertScales* scales = nullptr);
 bool geglu_half_rows(const float* gate_up, void* out_h, int n, int rows, void* stream,
                      const ExpertScales* scales = nullptr);
+/// Fused unclamped SwiGLU + Q8_1 quantization over interleaved [rows, 2*n] gate|up rows (n a multiple of 32),
+/// writing contiguous Q8_1 blocks into `q` (identical to swiglu_clamp_rows(..., 0) + native_quantize_q8_1).
+void swiglu_rows_quantize_q8_1(const float* gate_up, void* q, int n, int rows, void* stream);
 #else
 inline bool situ_half_rows(const float*, void*, int, int, float, float, void*, const ExpertScales* = nullptr) { return false; }
 inline bool swiglu_clamp_half_rows(const float*, void*, int, int, float, void*, const ExpertScales* = nullptr) { return false; }
