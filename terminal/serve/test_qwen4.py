@@ -809,6 +809,48 @@ class Qwen4RedTeamSecurityAndPolyWiring(unittest.TestCase):
         }
         self.assertIsNone(S.model_settings(glm_cfg)["model_arch"])
 
+    def test_strata_poly_drafting_override_to_mtp_strips_dflash2_draft_model(self):
+        """P1-2: overriding cfg['drafting'] from 'dflash2' to 'mtp' on a strata-poly Qwen4 config must strip
+        the DFlash2 safetensors --draft-model flag so strata-poly falls back to embedded blk.40 MTP."""
+        dflash_cfg = {
+            "exe": "engine-poly/strata-poly",
+            "arch": "qwen4exp",
+            "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+            "drafting": "dflash2",
+            "args": ["--model", "s1.gguf", "--max-context", "32768", "--draft-model", "drafters/qwen4-dflash2/model.safetensors"],
+        }
+        # dflash2 keeps --draft-model
+        df_args = S.engine_args(dflash_cfg, announce=False)
+        self.assertIn("--draft-model", df_args)
+        self.assertNotIn("--no-draft", df_args)
+
+        # mtp override strips safetensors --draft-model and drops any stale --no-draft
+        mtp_args = S.engine_args({**dflash_cfg, "drafting": "mtp", "args": [*dflash_cfg["args"], "--no-draft"]}, announce=False)
+        self.assertNotIn("--draft-model", mtp_args)
+        self.assertNotIn("drafters/qwen4-dflash2/model.safetensors", mtp_args)
+        self.assertNotIn("--no-draft", mtp_args)
+
+        # mtp override also strips non-GGUF Qwen4 DFlash2 directory path, while keeping standalone GGUF MTP
+        dir_args = S.engine_args({
+            **dflash_cfg,
+            "drafting": "mtp",
+            "args": ["--model", "s1.gguf", "--draft-model", "drafters/qwen4-dflash2"],
+        }, announce=False)
+        self.assertNotIn("--draft-model", dir_args)
+
+        gguf_mtp_args = S.engine_args({
+            **dflash_cfg,
+            "drafting": "mtp",
+            "args": ["--model", "s1.gguf", "--draft-model", "mtp-Qwen4-35B-A3B-Q8_0.gguf"],
+        }, announce=False)
+        self.assertIn("--draft-model", gguf_mtp_args)
+        self.assertIn("mtp-Qwen4-35B-A3B-Q8_0.gguf", gguf_mtp_args)
+
+        # off strips --draft-model and appends --no-draft
+        off_args = S.engine_args({**dflash_cfg, "drafting": "off"}, announce=False)
+        self.assertNotIn("--draft-model", off_args)
+        self.assertIn("--no-draft", off_args)
+
 
 if __name__ == "__main__":
     unittest.main()

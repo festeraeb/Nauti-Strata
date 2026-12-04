@@ -54,7 +54,7 @@ with an 8 GB card as well, and Groot on a PC with an 8 GB RTX 5060.
   most of which stays in RAM beside a small card.
 - **[Hy4-Flash](https://github.com/Niko1221/Strata/releases/tag/v0.2.18)** by Tencent, 220B-A12B, on the Strata project's own engine (`strata-hy4`): a file of 130 to
   181 GB, from 64 GB of RAM with an 8 GB card. It also reads pictures.
-- **[Qwen4-35B-A3B](docs/models/qwen4.md)** by Qwen, 35B-A3B (40 layers + PLE n-gram table), on `strata-poly` (`--family qwen4`):
+- **[Qwen4-35B-A3B](docs/models/qwen4.md)** by Qwen, 35B-A3B (40 layers + PLE n-gram table), on `strata-poly` (`--family qwen4`, Windows/Linux CUDA & HIP; macOS Metal coming soon):
   24.5 to 62.3 GB across Unsloth's Dynamic GGUFs (16 to 48 GB RAM), with compact thinking, tool calling and vision (benchmarks TBD).
 
 The server can change between installed models while it runs ([how](docs/BACKENDS.md#changing-the-model)).

@@ -7,12 +7,14 @@ MTP layer, hidden size 2,048, 256 experts top-8, hybrid GDN + sparse full attent
 runs it on **`strata-poly`**, reading Unsloth's 2-shard GGUF files directly with mmap (no `iq_pack.py` repack step)
 alongside existing models without changing Flash-Next installs.
 
-> **Status:** Setup, tokenizer, chat template, compact thinking, tool calling and server APIs are wired for `strata-poly`.
-> End-to-end GPU speed and memory benchmarks are **TBD** (pending hardware validation runs).
+> **Status:** Setup, tokenizer, chat template, compact thinking, tool calling and server APIs are wired for `strata-poly`
+> on **Windows / Linux (NVIDIA CUDA 13 & AMD HIP)**. **macOS Apple Silicon (Metal):** coming soon (not yet in Metal
+> `strata-poly`). End-to-end GPU speed and memory benchmarks are **TBD** (pending hardware validation runs).
 
 ## Quick install
 
-Run the installer with `--family qwen4` (Windows: `START-HERE.bat`, Linux / macOS: `./setup.sh`):
+Run the installer with `--family qwen4` on Windows or Linux (NVIDIA CUDA 13 or AMD HIP; macOS Apple Silicon Metal is
+coming soon):
 
 ```powershell
 # Windows (NVIDIA CUDA or AMD HIP)
@@ -20,7 +22,7 @@ START-HERE.bat --family qwen4 --model UD-Q4_K_XL --yes --no-start
 ```
 
 ```bash
-# Linux (NVIDIA CUDA 13 or AMD HIP) / Apple Silicon Mac (Metal)
+# Linux (NVIDIA CUDA 13 or AMD HIP)
 ./setup.sh --family qwen4 --model UD-Q4_K_XL --yes --no-start
 ```
 
@@ -102,7 +104,9 @@ Optional helper files (all pinned and SHA-256 verified):
 
 Qwen4-35B-A3B shares PolyStrata's standard `strata-poly` engine folder (`engine-poly/`) and release archives
 (`strata-poly-windows-x64-{src}.zip`, `strata-poly-linux-x64-cuda13-{src}.tar.gz`, and the AMD HIP family archives
-`strata-poly-*-hip-{family}-{src}.*`). See [docs/BACKENDS.md](../BACKENDS.md) for `strata-poly` details.
+`strata-poly-*-hip-{family}-{src}.*`). macOS Apple Silicon Metal support in `strata-poly` is coming soon (the macOS
+installer refuses `--family qwen4` before downloading any model files). See [docs/BACKENDS.md](../BACKENDS.md) for
+`strata-poly` details.
 
 ## Measured speeds (TBD)
 
@@ -113,4 +117,4 @@ exact hardware, quantization, prompt length, engine version and decode / prefill
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | TBD (NVIDIA CUDA) | CUDA 13 | UD-Q4_K_XL | 32K | TBD | TBD | TBD |
 | TBD (AMD HIP) | HIP | UD-Q4_K_XL | 32K | TBD | TBD | TBD |
-| TBD (Apple Silicon) | Metal | UD-Q4_K_XL | 32K | TBD | TBD | TBD |
+| Coming soon (not yet in Metal `strata-poly`) | Metal | UD-Q4_K_XL | 32K | Coming soon | Coming soon | Coming soon |

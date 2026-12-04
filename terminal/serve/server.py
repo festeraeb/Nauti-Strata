@@ -4283,6 +4283,17 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
             if "--no-draft" not in args:
                 args.append("--no-draft")
             decision = drafting.Decision(asked, "off")
+        elif asked == "mtp":
+            # Explicit override to embedded MTP: strip a DFlash2 --draft-model (safetensors or Qwen4 non-GGUF)
+            # and drop any stale --no-draft so strata-poly falls back to its native embedded MTP layer.
+            dm = None
+            if "--draft-model" in args and args.index("--draft-model") + 1 < len(args):
+                dm = str(args[args.index("--draft-model") + 1])
+            if dm and (dm.lower().endswith(".safetensors")
+                       or (cfg.get("arch") == "qwen4exp" and not dm.lower().endswith(".gguf"))):
+                args = drafting.strip_draft_flags(args)
+            args = [x for x in args if x != "--no-draft"]
+            decision = drafting.Decision(asked, "mtp")
         else:
             decision = drafting.Decision(asked, "dflash2" if asked == "dflash2" and "--draft-model" in args else "mtp")
     else:

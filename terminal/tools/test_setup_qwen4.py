@@ -332,69 +332,37 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
                 ch = setup.choices_from_config(feed_cfg)
             self.assertEqual((ch["family"], ch["model"]), ("qwen4-test", "IQ3_S"))
 
-    def test_macos_setup_mac_accepts_qwen4_on_strata_poly(self):
+    def test_macos_setup_mac_rejects_qwen4_before_any_download(self):
         metal_dir = str(ROOT.parent / "engine" / "metal")
         if metal_dir not in sys.path:
             sys.path.insert(0, metal_dir)
         import setup_mac as M  # noqa: E402
 
-        self.assertIn("qwen4", M._mac_poly_families())
+        # qwen4 is not advertised as a runnable Metal family in --list-models
+        self.assertNotIn("qwen4", M.MAC_POLY_FAMILIES)
         with mock.patch.dict(os.environ, {"STRATA_FEED_MODELS": "0"}):
             rc_list, out_list = quiet(M.main, ["--list-models"])
         self.assertEqual(rc_list, 0)
-        self.assertIn("qwen4: Qwen4-35B-A3B", out_list)
-        self.assertIn("UD-Q4_K_XL", out_list)
+        self.assertNotIn("qwen4:", out_list)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            models_dir = t / "models" / "qwen4-UD-Q4_K_XL"
-            models_dir.mkdir(parents=True)
-            s1 = models_dir / "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
-            s2 = models_dir / "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
-            _write_synthetic_gguf(s1, embd=2048, blocks=41, nextn=1, experts=256, pre="qwen4")
-            _write_synthetic_gguf(s2, embd=2048, blocks=41, nextn=0, experts=256, pre="qwen4")
-            setup.mark(s1)
-            setup.mark(s2)
-            fake_exe = t / "strata-poly"
-            fake_exe.write_text("poly-metal", encoding="utf-8")
-
-            def fake_run(cmd, **kw):
-                if any("strata_tokenizer.py" in str(c) for c in cmd):
-                    out_dir = Path(cmd[cmd.index("--out") + 1])
-                    (out_dir / "tokenizer").mkdir(parents=True, exist_ok=True)
-                    (out_dir / "tokenizer" / "vocab.json").write_text("{}", encoding="utf-8")
-
-            fake_info = {"chip": "Apple M4 Max", "ram_gb": 64.0, "macos": "15.4",
-                         "arm64": True, "rosetta_python": False, "clt": True, "perf_cores": 10}
-            with mock.patch.dict(os.environ, {"STRATA_FEED_MODELS": "0"}), \
-                    mock.patch.object(M, "ROOT", t), \
-                    mock.patch.object(setup, "ROOT", t), \
-                    mock.patch.object(setup, "home", lambda: t), \
-                    mock.patch.object(M, "mac_info", lambda: fake_info), \
-                    mock.patch.object(M, "mac_problems", lambda info: []), \
-                    mock.patch.object(M, "mac_configs", lambda: []), \
-                    mock.patch.object(M, "build_engine", lambda llama, poly=False: fake_exe), \
-                    mock.patch.object(setup, "data_folder_for", lambda a: (t / "data", [])), \
-                    mock.patch.object(setup, "free_gb", lambda p: 500.0), \
-                    mock.patch.object(setup, "pip_install", lambda *a, **k: None), \
-                    mock.patch.object(setup, "llama_override", lambda: None), \
-                    mock.patch.object(setup, "verify_sha256", lambda *a, **k: None), \
-                    mock.patch.object(setup, "check_shards", lambda shards: None), \
-                    mock.patch.object(setup, "run", fake_run), \
-                    mock.patch.object(setup, "write_run_script", lambda tag, cfg, port, *_: t / f"run-{tag}.sh"):
-                rc, _out = quiet(
-                    M.main,
-                    ["--family", "qwen4", "--model", "UD-Q4_K_XL", "--yes", "--no-start",
-                     "--vision", "no", "--gguf-dir", str(models_dir)],
-                )
-            self.assertEqual(rc, 0)
-            cfg_path = t / "strata-qwen4-ud-q4_k_xl.json"
-            self.assertTrue(cfg_path.is_file())
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            self.assertEqual(cfg["exe"], str(fake_exe))
-            self.assertEqual(cfg["arch"], "qwen4exp")
-            self.assertIn("--model", cfg["args"])
-            self.assertTrue(cfg["args"][cfg["args"].index("--model") + 1].endswith("00001-of-00002.gguf"))
+        # Explicit --family qwen4, --family=qwen4, and Qwen4-only --model UD-Q8_K_XL fail immediately before any download
+        for argv in (
+            ["--family", "qwen4", "--model", "UD-Q4_K_XL", "--yes", "--no-start"],
+            ["--family=qwen4", "--yes"],
+            ["--model", "UD-Q8_K_XL", "--yes"],
+        ):
+            with self.subTest(argv=argv), \
+                    mock.patch.dict(os.environ, {"STRATA_FEED_MODELS": "0"}), \
+                    mock.patch.object(M, "mac_info", side_effect=AssertionError("should fail before mac_info")), \
+                    mock.patch.object(setup, "download", side_effect=AssertionError("should never download")):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        M.main(argv)
+                self.assertEqual(cm.exception.code, 1)
+                msg = buf.getvalue()
+                self.assertIn("Qwen4-35B-A3B on Apple Silicon Metal is not supported yet", msg)
+                self.assertIn("Windows/Linux NVIDIA CUDA & AMD HIP", msg)
 
 
 if __name__ == "__main__":
