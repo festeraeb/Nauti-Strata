@@ -261,7 +261,7 @@ target_link_libraries(window_probe PRIVATE strata_metal_kernels strata_metal_hos
 # The smaller-family engine keeps the shared line protocol, expert cache, CPU
 # experts, batching, conversations and speculative decoding.
 if(STRATA_METAL_POLY)
-  target_sources(strata_poly_metal_kernels PRIVATE src/poly/quantized.cpp src/poly/inkling.cpp src/poly/unported.cpp)
+  target_sources(strata_poly_metal_kernels PRIVATE src/poly/quantized.cpp src/poly/inkling.cpp src/poly/dflash2_poly.cpp src/poly/unported.cpp)
   if(NOT TARGET strata_quant)
     message(FATAL_ERROR "strata-poly on Metal needs the Strata quant layer (STRATA_OWN_CPU_QUANT=ON)")
   endif()
