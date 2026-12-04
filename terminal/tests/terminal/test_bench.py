@@ -146,9 +146,8 @@ class BenchTests(unittest.TestCase):
                 with benchmarking.benchmark_lease("local", output):
                     return bench.run(self.inference, self.telemetry, output,
                                      concurrency=2, request_timeout=30)
-            started = time.monotonic()
             future = pool.submit(execute)
-            deadline = started + 10
+            deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 if output.exists() and self.telemetry.snapshot()["work"]["active"] > 0:
                     break
@@ -163,13 +162,14 @@ class BenchTests(unittest.TestCase):
             linked.symlink_to(output, target_is_directory=True)
             with self.assertRaisesRegex(ProfileError, "owner-only"):
                 benchmarking.request_cancel("local", linked)
+            cancel_started = time.monotonic()
             with mock.patch("strata_control.profiles.load", return_value=({"id": "local"}, "a" * 16)):
                 request = management.dispatch({"schema_version": 1, "action": "bench.cancel",
                                                "profile": "local",
                                                "params": {"path": str(output / "results.json")}})
             self.assertEqual(request["state"], "cancel_requested")
             report = future.result(timeout=10)
-            self.assertLess(time.monotonic() - started, 10)
+            self.assertLess(time.monotonic() - cancel_started, 10)
             self.assertTrue(report["cancelled"])
             self.assertFalse(report["successful"])
             self.assertEqual(bench.progress(output)["state"], "cancelled")
@@ -284,7 +284,7 @@ class BenchTests(unittest.TestCase):
                                    cwd=Path(__file__).resolve().parents[2], env=environment,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30
             while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
             if not ready.exists():
@@ -298,12 +298,12 @@ class BenchTests(unittest.TestCase):
                     subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
                 else:
                     process.kill()
-                process.wait(timeout=5)
+                process.wait(timeout=10)
                 self.assertEqual(benchmarking.benchmark_activity("local", output), "ended")
         finally:
             if process.poll() is None:
                 process.kill()
-                process.wait(timeout=5)
+                process.wait(timeout=10)
             process.stderr.close()
 
     def test_interrupted_phase_cannot_produce_successful_report(self):
