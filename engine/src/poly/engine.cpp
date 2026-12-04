@@ -149,20 +149,59 @@ int usable_cpus(bool* quota_set = nullptr) {
     return (int) std::max(n, 1LL);
 }
 
+#ifdef __linux__
+// Largest number of CPUs the process may run on within a single NUMA node, or 0 on a single-node host.
+int single_numa_node_cpus() {
+    if (access("/sys/devices/system/node/node1", F_OK) != 0) return 0;
+    cpu_set_t may;
+    if (sched_getaffinity(0, sizeof(may), &may) != 0) return 0;
+
+    int max_node = 0;
+    for (int idx = 0; idx < 1024; ++idx) {
+        const std::string path = "/sys/devices/system/node/node" + std::to_string(idx) + "/cpulist";
+        FILE* f = std::fopen(path.c_str(), "r");
+        if (!f) break;
+
+        std::string text;
+        char buf[1024];
+        while (text.size() < 65536) {
+            const size_t got = std::fread(buf, 1, sizeof(buf), f);
+            if (got == 0) break;
+            text.append(buf, got);
+        }
+        std::fclose(f);
+
+        cpu_set_t node_set;
+        CPU_ZERO(&node_set);
+        for (int cpu : parse_linux_cpulist(text.c_str())) {
+            if (cpu >= 0 && cpu < CPU_SETSIZE) CPU_SET(cpu, &node_set);
+        }
+        CPU_AND(&node_set, &node_set, &may);
+        max_node = std::max(max_node, CPU_COUNT(&node_set));
+    }
+    return max_node;
+}
+#endif
+
 // The CPU threads when --threads names none: 70% of the usable CPUs, so that the PC's other programs keep the
 // rest.  With a thread for every CPU the CPU was 90 to 94% busy while an answer was written, on 16 cores of a
 // Xeon beside a card held to 8 GB; 22 threads of 32 left it 66% busy, wrote as fast, and 19 to 23% faster
 // beside another program's load on 8 CPUs, since a layer waits for its slowest thread and a thread that has to
 // share its CPU is the slowest.  A container with a CPU quota keeps them all: that is a server with no desktop
 // to leave CPU to, and GLM 5.3 Flash's CPU experts there take 15 ms a token with 18 threads where 12.8 with 24.
-int default_threads() {
+int default_threads(bool stay_near = true) {
     bool quota = false;
 #ifdef _WIN32
     const CpuTopologySummary topo = detect_win32_cpu_topology();
     if (topo.total_logical > 0) return recommend_poly_threads(topo, false, 0);
 #endif
     const int n = usable_cpus(&quota);
-    return quota ? n : std::max(1, (n * 7 + 5) / 10);
+#ifdef __linux__
+    const int node_cpus = stay_near ? single_numa_node_cpus() : 0;
+#else
+    const int node_cpus = 0;
+#endif
+    return recommend_linux_default_threads(n, quota, node_cpus, stay_near);
 }
 
 // On a machine with several NUMA nodes the file cache's pages are on the node whose CPU read them first, and the
@@ -4195,7 +4234,7 @@ void Engine::load(const Options& o) {
             }
         }
     }
-    const int threads = opt_.threads > 0 ? opt_.threads : default_threads();
+    const int threads = opt_.threads > 0 ? opt_.threads : default_threads(opt_.stay_near);
     mind_memory();
     // the routed experts in the mapped files, and of them the ones the CPU reads through the mapping: those the
     // card does not have, as many as Options::ram_experts_mib keeps

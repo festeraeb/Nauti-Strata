@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
@@ -90,6 +92,73 @@ inline int recommend_poly_threads(const CpuTopologySummary& topo, bool quota_set
         return std::min(base_70, hybrid_cap);
     }
     return std::min(base_70, std::max(topo.p_cores, topo.p_threads));
+}
+
+inline int recommend_linux_default_threads(int usable_cpus, bool quota_set, int single_node_cpus, bool stay_near) {
+    const int n = std::max(1, usable_cpus);
+    if (!stay_near || single_node_cpus <= 0 || single_node_cpus >= n) {
+        return quota_set ? n : std::max(1, (n * 7 + 5) / 10);
+    }
+    if (quota_set) return std::min(n, single_node_cpus);
+    return std::max(1, (single_node_cpus * 7 + 5) / 10);
+}
+
+inline std::vector<int> parse_linux_cpulist(const char* text) {
+    std::vector<int> out;
+    if (!text) return out;
+
+    constexpr int kMaxCpuId = 1048576;
+    constexpr size_t kMaxRangeLen = 65536;
+    constexpr size_t kMaxTotalCpus = 65536;
+
+    auto parse_nonneg = [](const char* s, const char* e, int& value) -> bool {
+        if (s >= e) return false;
+        long long v = 0;
+        for (const char* p = s; p < e; ++p) {
+            if (!std::isdigit(static_cast<unsigned char>(*p))) return false;
+            v = v * 10 + (*p - '0');
+            if (v >= kMaxCpuId) return false;
+        }
+        value = static_cast<int>(v);
+        return true;
+    };
+
+    const char* p = text;
+    while (*p != '\0') {
+        const char* tok_start = p;
+        while (*p != '\0' && *p != ',') ++p;
+        const char* tok_end = p;
+        if (*p == ',') ++p;
+
+        while (tok_start < tok_end && std::isspace(static_cast<unsigned char>(*tok_start))) ++tok_start;
+        while (tok_end > tok_start && std::isspace(static_cast<unsigned char>(*(tok_end - 1)))) --tok_end;
+        if (tok_start == tok_end) continue;
+
+        const char* dash = nullptr;
+        for (const char* q = tok_start; q < tok_end; ++q) {
+            if (*q == '-') {
+                dash = q;
+                break;
+            }
+        }
+
+        if (!dash) {
+            int cpu = 0;
+            if (parse_nonneg(tok_start, tok_end, cpu) && out.size() < kMaxTotalCpus) {
+                out.push_back(cpu);
+            }
+        } else {
+            int a = 0;
+            int b = 0;
+            if (parse_nonneg(tok_start, dash, a) && parse_nonneg(dash + 1, tok_end, b) && a <= b &&
+                static_cast<size_t>(b - a) < kMaxRangeLen) {
+                for (int cpu = a; cpu <= b && out.size() < kMaxTotalCpus; ++cpu) {
+                    out.push_back(cpu);
+                }
+            }
+        }
+    }
+    return out;
 }
 
 #if defined(_WIN32)

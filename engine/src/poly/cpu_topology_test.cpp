@@ -77,6 +77,60 @@ void test_synthetic_hybrid_and_uniform_topologies() {
     CHECK(recommend_poly_threads(CpuTopologySummary{}) == 1);
 }
 
+void test_linux_numa_default_threads() {
+    // Single-NUMA / unknown (single_node_cpus == 0 or >= usable_cpus): preserve existing 70% / quota behavior.
+    CHECK(recommend_linux_default_threads(32, false, 0, true) == 22);
+    CHECK(recommend_linux_default_threads(32, false, 32, true) == 22);
+    CHECK(recommend_linux_default_threads(32, true, 0, true) == 32);
+    CHECK(recommend_linux_default_threads(32, true, 32, true) == 32);
+    CHECK(recommend_linux_default_threads(8, false, 0, true) == 6);
+
+    // 2-socket Xeon (208 CPUs, 104 per node).
+    CHECK(recommend_linux_default_threads(208, false, 104, true) == 73);
+    CHECK(recommend_linux_default_threads(208, false, 104, false) == 146);
+    CHECK(recommend_linux_default_threads(24, true, 104, true) == 24);
+    CHECK(recommend_linux_default_threads(160, true, 104, true) == 104);
+    CHECK(recommend_linux_default_threads(160, true, 104, false) == 160);
+
+    // 4-socket server (256 CPUs, 64 per node).
+    CHECK(recommend_linux_default_threads(256, false, 64, true) == 45);
+
+    // Edge cases.
+    CHECK(recommend_linux_default_threads(0, false, 0, true) == 1);
+    CHECK(recommend_linux_default_threads(-4, true, 104, true) == 1);
+    CHECK(recommend_linux_default_threads(4, false, 1, true) == 1);
+    CHECK(recommend_linux_default_threads(4, true, 1, true) == 1);
+}
+
+void test_parse_linux_cpulist() {
+    CHECK(parse_linux_cpulist(nullptr).empty());
+    CHECK(parse_linux_cpulist("").empty());
+    CHECK(parse_linux_cpulist(" \n\t ").empty());
+
+    const std::vector<int> n0 = parse_linux_cpulist("0-51,104-155\n");
+    CHECK(n0.size() == 104);
+    if (n0.size() == 104) {
+        CHECK(n0.front() == 0 && n0[51] == 51 && n0[52] == 104 && n0.back() == 155);
+    }
+
+    const std::vector<int> n1 = parse_linux_cpulist("52-103,156-207");
+    CHECK(n1.size() == 104);
+    if (n1.size() == 104) {
+        CHECK(n1.front() == 52 && n1[51] == 103 && n1[52] == 156 && n1.back() == 207);
+    }
+
+    const std::vector<int> mixed = parse_linux_cpulist("0,2,4-6");
+    CHECK((mixed == std::vector<int>{0, 2, 4, 5, 6}));
+
+    // Malformed / reversed / negative / empty-token inputs handled safely without crashing.
+    CHECK(parse_linux_cpulist("abc").empty());
+    CHECK(parse_linux_cpulist("10-5").empty());
+    CHECK(parse_linux_cpulist("-1").empty());
+    CHECK((parse_linux_cpulist("1,,2") == std::vector<int>{1, 2}));
+    CHECK(parse_linux_cpulist("999999999999999999999").empty());
+    CHECK(parse_linux_cpulist("0-1048575").empty());
+}
+
 #if defined(_WIN32)
 void append_core_record(std::vector<uint8_t>& buf, uint8_t eff_class, uint8_t flags,
                         const std::vector<std::pair<WORD, KAFFINITY>>& groups) {
@@ -144,6 +198,8 @@ void test_win32_parser_and_priority() {
 
 int main() {
     test_synthetic_hybrid_and_uniform_topologies();
+    test_linux_numa_default_threads();
+    test_parse_linux_cpulist();
 #if defined(_WIN32)
     test_win32_parser_and_priority();
 #endif
