@@ -158,6 +158,10 @@ class Effort(unittest.TestCase):
             clean_shared_defaults({"reasoning_effort": "max"}, hy4=hy4_kind.is_hy4({"arch": "qwen"}))
         with self.assertRaises(ValueError):
             clean_shared_defaults({"reasoning_effort": "max"})
+        # xhigh is the Qwen3.8 template's own default level (and a Qwen4 level)
+        self.assertEqual(clean_shared_defaults({"reasoning_effort": "xhigh"}), {"reasoning_effort": "xhigh"})
+        with self.assertRaises(ValueError):
+            clean_shared_defaults({"reasoning_effort": "xhigh"}, hy4=True)
         with self.assertRaises(ValueError):
             clean_shared_defaults({"reasoning_effort": "bogus"}, hy4=True)
         # the configured level reaches the template the way a request's own does (OpenAI body; Anthropic output_config)
