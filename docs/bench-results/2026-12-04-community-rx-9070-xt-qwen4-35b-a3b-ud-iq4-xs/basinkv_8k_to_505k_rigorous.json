@@ -1,0 +1,224 @@
+{
+  "hardware": "RX 9070 XT 16 GB (gfx1201, headless) + Ryzen 9 9950X3D + 64 GB DDR5-6000, Windows 11 Adrenalin 26.11.2",
+  "engine": "PolyStrata v0.2.20-poly.10 (strata-poly-windows-x64-hip-rdna4, ROCm 10.2.0a20260930)",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF UD-IQ4_XS",
+  "controls": [
+    "2 untimed warmup requests before every arm (HIP graphs + GPU expert cache warmed)",
+    "unique token-0 UUID per run (asserted cache_n == 0, zero prefix reuse)",
+    "novel unrelated 4-sentence technical topic per run (no haystack-echo MTP inflation)"
+  ],
+  "arm_b_no_draft": [
+    {
+      "label": "nodraft_8k",
+      "prompt_tokens_total": 8335,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 8335,
+      "completion_tokens": 160,
+      "wall_s": 6.54,
+      "pp_tok_s": 2409.7,
+      "tg_tok_s": 54.3,
+      "draft_n": 10,
+      "draft_n_accepted": 3,
+      "mtp_accept_pct": 30.0,
+      "expert_cache_hit_pct": 95.6,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 3.5,
+        "ram_free_gb": 21.12,
+        "rx9070_dedicated_gb": 13.99
+      },
+      "reply_preview": "AMBER-1042\n\nB-trees incur higher SSD write amplification than LSM-trees because every in-place page update forces the controller to read-modify-write an entire page, even when only a few bytes change, and internal node splits propagate addi"
+    },
+    {
+      "label": "nodraft_64k",
+      "prompt_tokens_total": 66669,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 66669,
+      "completion_tokens": 160,
+      "wall_s": 36.12,
+      "pp_tok_s": 1977.3,
+      "tg_tok_s": 71.6,
+      "draft_n": 4,
+      "draft_n_accepted": 2,
+      "mtp_accept_pct": 50.0,
+      "expert_cache_hit_pct": 97.5,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 3.57,
+        "ram_free_gb": 19.52,
+        "rx9070_dedicated_gb": 14.27
+      },
+      "reply_preview": "**QUARTZ-5189**\n\nA translation lookaside buffer (TLB) is a small, fully associative cache inside the CPU's memory management unit that stores recent virtual-to-physical address translations along with their access and dirty bits. When the p"
+    }
+  ],
+  "arm_a_mtp": [
+    {
+      "label": "mtp_8k",
+      "prompt_tokens_total": 8334,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 8334,
+      "completion_tokens": 160,
+      "wall_s": 6.35,
+      "pp_tok_s": 2291.6,
+      "tg_tok_s": 62.4,
+      "draft_n": 107,
+      "draft_n_accepted": 71,
+      "mtp_accept_pct": 66.4,
+      "expert_cache_hit_pct": 91.8,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 6.59,
+        "ram_free_gb": 17.12,
+        "rx9070_dedicated_gb": 14
+      },
+      "reply_preview": "BIRCH-2194\n\nTCP CUBIC adjusts its congestion window after packet loss by first reducing cwnd to a fraction of the current window (typically halving it or setting it to the minimum of cwnd/2 and the fast-recovery threshold), then entering a "
+    },
+    {
+      "label": "mtp_32k",
+      "prompt_tokens_total": 32897,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 32897,
+      "completion_tokens": 160,
+      "wall_s": 16.4,
+      "pp_tok_s": 2324.9,
+      "tg_tok_s": 76.8,
+      "draft_n": 77,
+      "draft_n_accepted": 57,
+      "mtp_accept_pct": 74.0,
+      "expert_cache_hit_pct": 94.6,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 7.4,
+        "ram_free_gb": 14.77,
+        "rx9070_dedicated_gb": 13.69
+      },
+      "reply_preview": "SLATE-3871\n\nRaft prevents split-brain clusters by requiring that any leader candidate win a majority of votes from a fixed set of known servers, making it mathematically impossible for two candidates to each secure majority support in the s"
+    },
+    {
+      "label": "mtp_64k",
+      "prompt_tokens_total": 66667,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 66667,
+      "completion_tokens": 160,
+      "wall_s": 36.69,
+      "pp_tok_s": 1933.4,
+      "tg_tok_s": 86.9,
+      "draft_n": 101,
+      "draft_n_accepted": 72,
+      "mtp_accept_pct": 71.3,
+      "expert_cache_hit_pct": 95.8,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 7.4,
+        "ram_free_gb": 14.63,
+        "rx9070_dedicated_gb": 14.22
+      },
+      "reply_preview": "</think>**FLINT-4620**\n\nCopy-on-write (COW) filesystems implement instant snapshots by initially sharing all data blocks between the active filesystem and the snapshot, recording only metadata pointers without duplicating any user data. Whe"
+    },
+    {
+      "label": "mtp_128k",
+      "prompt_tokens_total": 134316,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 134316,
+      "completion_tokens": 142,
+      "wall_s": 95.81,
+      "pp_tok_s": 1431.4,
+      "tg_tok_s": 79.9,
+      "draft_n": 78,
+      "draft_n_accepted": 54,
+      "mtp_accept_pct": 69.2,
+      "expert_cache_hit_pct": 95.2,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 7.4,
+        "ram_free_gb": 14.83,
+        "rx9070_dedicated_gb": 14.22
+      },
+      "reply_preview": "OCHRE-7315\n\nSIMD AVX-512 vectorizes matrix dot products by loading multiple floating-point elements into 512-bit wide registers, allowing 16 single-precision values to be processed simultaneously in a single instruction cycle. Each lane wit"
+    },
+    {
+      "label": "mtp_256k",
+      "prompt_tokens_total": 267808,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 267808,
+      "completion_tokens": 160,
+      "wall_s": 287.82,
+      "pp_tok_s": 938.1,
+      "tg_tok_s": 76.2,
+      "draft_n": 100,
+      "draft_n_accepted": 66,
+      "mtp_accept_pct": 66.0,
+      "expert_cache_hit_pct": 95.1,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 7.4,
+        "ram_free_gb": 15.24,
+        "rx9070_dedicated_gb": 14.22
+      },
+      "reply_preview": "**MAPLE-8492**\n\nIn Vulkan, a descriptor set is an instance of a descriptor set layout that declares which resources a shader stage expects, such as storage buffers, sampled images, or uniform buffers. At pipeline creation time, the descript"
+    },
+    {
+      "label": "mtp_500k",
+      "prompt_tokens_total": 505091,
+      "cache_n": 0,
+      "zero_prefix_reuse_ok": true,
+      "prompt_n_computed": 505091,
+      "completion_tokens": 160,
+      "wall_s": 874.98,
+      "pp_tok_s": 578.8,
+      "tg_tok_s": 83.2,
+      "draft_n": 107,
+      "draft_n_accepted": 69,
+      "mtp_accept_pct": 64.5,
+      "expert_cache_hit_pct": 95.7,
+      "niah_exact_match": true,
+      "vram_after": {
+        "rx9070_shared_gb": 6.53,
+        "ram_free_gb": 15.3,
+        "rx9070_dedicated_gb": 14.28
+      },
+      "reply_preview": "CEDAR-6317\n\nLock-free single-producer ring buffers prevent audio glitches by allowing a producer thread to write samples into a fixed-size circular memory region while a consumer thread reads from it without any mutex or spinlock contention"
+    }
+  ],
+  "arm_b_warmup": [
+    {
+      "warmup": 1,
+      "tg_tok_s": 68.4,
+      "predicted_n": 140
+    },
+    {
+      "warmup": 2,
+      "tg_tok_s": 74.3,
+      "predicted_n": 140
+    }
+  ],
+  "arm_b_idle_mem": {
+    "rx9070_shared_gb": 2.89,
+    "ram_free_gb": 23.62,
+    "rx9070_dedicated_gb": 14.12
+  },
+  "arm_a_warmup": [
+    {
+      "warmup": 1,
+      "tg_tok_s": 78.8,
+      "predicted_n": 140
+    },
+    {
+      "warmup": 2,
+      "tg_tok_s": 83.8,
+      "predicted_n": 140
+    }
+  ],
+  "arm_a_idle_mem": {
+    "rx9070_shared_gb": 5.98,
+    "ram_free_gb": 20.16,
+    "rx9070_dedicated_gb": 14.18
+  }
+}
