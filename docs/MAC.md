@@ -38,6 +38,7 @@ These families use native Metal `strata-poly`:
 | `minicpmv` | MiniCPM-V 4.7 35B-A3B |
 | `lfm25` | LFM2.5-24B-A2B |
 | `inkling` | Inkling 2 Mini |
+| `qwen4` | Qwen4-35B-A3B |
 
 List their quantizations and download sizes, or set up an existing LFM file without downloading model assets:
 
@@ -132,7 +133,7 @@ Compatible Qwen35MoE models automatically use Q8 KV caching. No optimization fla
 - Automatic KV selection uses Q8 when the model is Qwen35MoE with compatible head geometry,
   otherwise FP16. `--poly-kv q8_0` explicitly selects Q8; `--poly-kv fp16` selects FP16.
   Direct engine launches use `--kv` for these overrides.
-  Q8 is supported for the Qwen35MoE families `qwen36`, `ornith`, `tiel` and `minicpmv`.
+  Q8 is supported for the Qwen35MoE families `qwen36`, `ornith`, `tiel` and `minicpmv`, and for `qwen4` (Qwen4-35B-A3B).
   Other architectures reject Q8 rather than silently substituting a format.
 
 Setup uses explicit command-line choices first, then saved explicit settings, then these defaults.

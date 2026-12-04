@@ -741,16 +741,18 @@ class SmallerModelCatalog(unittest.TestCase):
 
     def test_uses_shared_family_sizes_and_filenames(self):
         catalog = M.smaller_model_catalog()
-        self.assertEqual(set(catalog), {f for f,d in setup.FAMILIES.items() if d.get("engine")=="poly"})
+        shared = {**setup.FAMILIES, **setup.QWEN4_FAMILIES}
+        self.assertEqual(set(catalog), {f for f,d in shared.items() if d.get("engine")=="poly"})
         for family, entry in catalog.items():
             self.assertTrue(entry["metal_ready"])
             self.assertFalse(entry["model_validated"])
             self.assertEqual(set(entry["models"]), set(setup.family_models(family)))
             for model, spec in entry["models"].items():
-                self.assertEqual(spec["files"][0], setup.model_file(setup.FAMILIES[family], model, 1))
+                self.assertEqual(spec["files"][0], setup.model_file(shared[family], model, 1))
                 self.assertGreater(spec["download_gb"], 0)
         self.assertIn("QAD-Q4_0", catalog["lfm25"]["models"])
         self.assertIn("APEX-I-MINI", catalog["ornith"]["models"])
+        self.assertIn("UD-IQ2_XS", catalog["qwen4"]["models"])
 
     def test_listing_needs_no_hardware_or_downloads(self):
         with mock.patch.object(M.S, "say") as say, \
@@ -767,10 +769,11 @@ class SmallerModelSetup(unittest.TestCase):
 
     def test_existing_files_keep_shared_server_features(self):
         from contextlib import ExitStack
+        shared = {**setup.FAMILIES, **setup.QWEN4_FAMILIES}
         for family, model in [(f,m) for f in M.MAC_POLY_FAMILIES for m in setup.family_models(f)]:
             with self.subTest(family=family, model=model), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 root = Path(tmp)
-                fam = setup.FAMILIES[family]
+                fam = shared[family]
                 spec = setup.family_models(family)[model]
                 names = [setup.model_file(fam, model, i) for i in range(1, setup.model_shards(fam, model)+1)]
                 if spec.get("draft_model"):
@@ -938,7 +941,7 @@ class FullCatalog(unittest.TestCase):
 
     def test_every_family_and_quant_uses_the_shared_catalog(self):
         catalog = M.model_catalog()
-        families = {**setup.FAMILIES, **setup.OWN_PATH_FAMILIES}
+        families = {**setup.FAMILIES, **setup.OWN_PATH_FAMILIES, **setup.QWEN4_FAMILIES}
         self.assertEqual(set(catalog), set(families))
         for family, fam in families.items():
             models = fam["models"] if family in setup.OWN_PATH_FAMILIES else setup.family_models(family)
@@ -949,6 +952,7 @@ class FullCatalog(unittest.TestCase):
                                      [setup.model_file(fam, model, i) for i in range(1, setup.model_shards(fam, model)+1)])
         self.assertEqual(catalog["qwen36-strata"]["metal_engine"], "strata-q36")
         self.assertEqual(catalog["qwen36"]["metal_engine"], "strata-poly")
+        self.assertEqual(catalog["qwen4"]["metal_engine"], "strata-poly")
 
     def test_native_families_keep_assets_and_saved_identity(self):
         import json
