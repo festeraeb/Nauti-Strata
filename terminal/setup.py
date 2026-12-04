@@ -10368,6 +10368,50 @@ def poly_kv_card(kv, gpu, hip) -> bool:
 STRATA_KV = ("int8", "q4_0", "k8v4")
 # the strata-poly families --kv-streaming on gives --kv-resident (their engine streams the attention caches from RAM)
 POLY_KV_STREAMING = ("ornith122", "ornith", "qwen36", "tiel")
+# the strata-poly families that support opt-in BasinKV sparse KV-cache offload & lookahead prefetch (CUDA/HIP)
+POLY_BASINKV = ("ornith122", "ornith", "qwen36", "tiel", "clover", "qwen4")
+
+
+def poly_basinkv_args(family: str, a, *, is_mac: bool | None = None) -> list[str]:
+    """Return opt-in strata-poly CLI flags for BasinKV when explicitly enabled on a supported family.
+    Default path (a.basinkv is False / absent) always returns []."""
+    if not getattr(a, "basinkv", False):
+        return []
+    mac = (sys.platform == "darwin") if is_mac is None else bool(is_mac)
+    if mac or family not in POLY_BASINKV:
+        return []
+    res = getattr(a, "basinkv_resident", None)
+    if res is not None and (res < 256 or res % 256 != 0):
+        raise ValueError("--basinkv-resident must be a multiple of 256 and >= 256")
+    cap = getattr(a, "basinkv_cap", None)
+    if cap is not None and not (1 <= cap <= 64):
+        raise ValueError("--basinkv-cap must be between 1 and 64")
+    idx = getattr(a, "basinkv_index", None)
+    if idx is not None and idx not in ("quest", "sphere"):
+        raise ValueError("--basinkv-index must be quest or sphere")
+    kvq = getattr(a, "basinkv_kv_quant", None)
+    if kvq is not None and kvq not in ("int8", "wht_int4"):
+        raise ValueError("--basinkv-kv-quant must be int8 or wht_int4")
+    alpha = getattr(a, "basinkv_alpha", None)
+    if alpha is not None and (math.isnan(alpha) or math.isinf(alpha) or (alpha >= 0.0 and alpha > 1.0)):
+        raise ValueError("--basinkv-alpha must be < 0 (auto) or in [0, 1]")
+    beta = getattr(a, "basinkv_beta", None)
+    if beta is not None and (math.isnan(beta) or math.isinf(beta) or beta < 0.0):
+        raise ValueError("--basinkv-beta must be >= 0")
+    out = ["--basinkv"]
+    if res is not None:
+        out += ["--basinkv-resident", str(res)]
+    if cap is not None:
+        out += ["--basinkv-cap", str(cap)]
+    if idx is not None:
+        out += ["--basinkv-index", idx]
+    if kvq is not None:
+        out += ["--basinkv-kv-quant", kvq]
+    if alpha is not None:
+        out += ["--basinkv-alpha", str(alpha)]
+    if beta is not None:
+        out += ["--basinkv-beta", str(beta)]
+    return out
 
 
 def poly_saved_kv(paths) -> str | None:
@@ -11019,6 +11063,7 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         ("--vision-tokens", not sees and a.vision_tokens is not None),
         ("--kv", a.kv and a.kv != "fp16" and family not in POLY_KV.get(a.kv, ())),
         ("--kv-streaming", a.kv_streaming != "auto" and family not in POLY_KV_STREAMING),
+        ("--basinkv", getattr(a, "basinkv", False) and (family not in POLY_BASINKV or sys.platform == "darwin")),
         ("--inkling-small-card", getattr(a, "inkling_small_card", None) and not fam.get("small_card_args")),
         ("--rope-scaling", a.rope_scaling),
         ("--rope-scale", a.rope_scale is not None), ("--low-ram", a.low_ram != "auto"),
@@ -11348,14 +11393,26 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
     elif part:
         ok(f"this card holds part of {model}'s experts: high-accuracy mode, without the small-card settings "
            "(--inkling-small-card off; slower here; --inkling-small-card on puts them back)")
-    if kv:
-        args += ["--kv", kv]
-        ok(f"attention caches stored as {kv} (--kv in the config, docs/Q8_KV.md; --kv fp16 at setup takes it out)")
-    if family in POLY_KV_STREAMING and not is_wsl() and ctx >= 65536 and a.kv_streaming == "on":
-        # Opt-in only: setup never turns KV streaming on by itself (it can decode slower and leave fewer experts in
-        # VRAM at 64K+, see PR #180).  Only an explicit --kv-streaming on asks for --kv-resident.
-        args += ["--kv-resident", "32768"]
-        ok("KV streaming on (--kv-streaming on): the KV cache lives in RAM, more experts fit in VRAM (--kv-resident 32768)")
+    try:
+        bkv_args = poly_basinkv_args(family, a)
+    except ValueError as e:
+        fail(str(e))
+    if bkv_args:
+        if kv and kv != "fp16":
+            warn(f"--basinkv uses its own FP16 hot slab + quantized host tier; omitting --kv {kv}")
+        if a.kv_streaming == "on":
+            warn("--basinkv supersedes --kv-streaming on; omitting --kv-resident")
+        args += bkv_args
+        ok(f"BasinKV sparse KV offload enabled ({' '.join(bkv_args)})")
+    else:
+        if kv:
+            args += ["--kv", kv]
+            ok(f"attention caches stored as {kv} (--kv in the config, docs/Q8_KV.md; --kv fp16 at setup takes it out)")
+        if family in POLY_KV_STREAMING and not is_wsl() and ctx >= 65536 and a.kv_streaming == "on":
+            # Opt-in only: setup never turns KV streaming on by itself (it can decode slower and leave fewer experts in
+            # VRAM at 64K+, see PR #180).  Only an explicit --kv-streaming on asks for --kv-resident.
+            args += ["--kv-resident", "32768"]
+            ok("KV streaming on (--kv-streaming on): the KV cache lives in RAM, more experts fit in VRAM (--kv-resident 32768)")
     if not multi and poly_batch(fam, d, vram, ctx):
         args += ["--prompt-batch", "2048"]
         ok("prompts are read 2,048 tokens at a time (--prompt-batch in the config)")
@@ -12881,7 +12938,16 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
         args.append("--no-draft")
     if conv:
         args += ["--conversation-cache-mib", str(conv)]
-    if kv:
+    try:
+        bkv_args = poly_basinkv_args(family, a)
+    except ValueError as e:
+        fail(str(e))
+    if bkv_args:
+        if kv:
+            warn(f"--basinkv uses its own FP16 hot slab + quantized host tier; omitting --kv {kv}")
+        args += bkv_args
+        ok(f"BasinKV sparse KV offload enabled ({' '.join(bkv_args)})")
+    elif kv:
         args += ["--kv", kv]
     if a.vram_reserve_mib is not None:
         args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
@@ -13673,6 +13739,21 @@ def main() -> int:
     ap.add_argument("--kv-streaming", choices=["auto", "on", "off"], default="auto",
                     help="from a 64K context: keep the KV cache in RAM and only the attention's window in VRAM (more "
                          "experts fit on the GPU); auto: when the RAM has room for it")
+    ap.add_argument("--basinkv", action="store_true",
+                    help="opt-in BasinKV sparse KV-cache offload & lookahead prefetch on strata-poly (qwen36, qwen4, "
+                         "ornith, ornith122, tiel, clover; CUDA/HIP only; default off)")
+    ap.add_argument("--basinkv-resident", type=int, default=None, metavar="N",
+                    help="BasinKV GPU hot-slab budget in tokens (multiple of 256, >= 256; engine default 2048)")
+    ap.add_argument("--basinkv-cap", type=int, default=None, metavar="N",
+                    help="BasinKV max cold blocks admitted per KV head per step (1..64; engine default 8)")
+    ap.add_argument("--basinkv-index", choices=["quest", "sphere"], default=None,
+                    help="BasinKV GPU block index mode: quest (INT8 shrunk-box, default) or sphere (INT4 WHT)")
+    ap.add_argument("--basinkv-kv-quant", choices=["int8", "wht_int4"], default=None,
+                    help="BasinKV pinned host KV storage format: int8 (default) or wht_int4")
+    ap.add_argument("--basinkv-alpha", type=float, default=None, metavar="F",
+                    help="BasinKV Quest shrunk-box radius weight in [0, 1] (< 0 = auto)")
+    ap.add_argument("--basinkv-beta", type=float, default=None, metavar="F",
+                    help="BasinKV SphereIndex subspace radius weight >= 0 (default 0.10)")
     ap.add_argument("--inkling-small-card", choices=["on", "off"],
                     help="Inkling 2 Mini on a card that does not hold every expert of the size: on = the small-card "
                          "settings (--attn-requant q5_k --loop-bf16 --tail-skip 4: faster, the answers move a "

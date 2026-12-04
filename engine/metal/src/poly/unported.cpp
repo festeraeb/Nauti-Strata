@@ -3,6 +3,7 @@
 // attend_batch() by its own contract), Gemma 4's opt-in int8 attention caches, Qwen35's opt-in q4_0 cache and cache
 // streaming, Clover's block guesses and coreset routing, and the half-sum guard of Flint's MMQ.  A call that would
 // need a kernel says what is missing instead of computing something else.
+#include "basinkv.hpp"
 #include "fattn.hpp"
 #include "mmq.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -70,6 +71,80 @@ void swiglu_clamp_i8_rows(const float*, void*, int, int, float, void*, const Exp
 void guard_half_sums(float*, int64_t, int, int, float*, void*) { unported("half-sum guard (Flint)"); }
 void scale_rows(float*, int64_t, int, int, const int32_t*, const float*, bool, void*) {
     unported("half-sum guard (Flint)");
+}
+
+// BasinKV sparse KV offload is CUDA/HIP-only (discrete GPU PCIe offloading); Metal uses unified memory.
+struct BasinKvPool::Impl {
+    BasinKvConfig cfg;
+};
+bool basinkv_gpu_available() noexcept { return false; }
+BasinKvPool::BasinKvPool() : impl_(std::make_unique<Impl>()) {}
+BasinKvPool::~BasinKvPool() = default;
+void BasinKvPool::init(const BasinKvConfig&) { unported("BasinKV sparse KV offload (--basinkv)"); }
+void BasinKvPool::destroy() {}
+bool BasinKvPool::is_initialized() const noexcept { return false; }
+bool BasinKvPool::is_using_uva() const noexcept { return false; }
+const BasinKvConfig& BasinKvPool::config() const noexcept { return impl_->cfg; }
+BasinKvFootprint BasinKvPool::footprint() const noexcept { return {}; }
+void BasinKvPool::reset_all(void*) {}
+void BasinKvPool::reset_layer(int32_t, void*) {}
+void BasinKvPool::truncate_all(int32_t, void*) {}
+void BasinKvPool::truncate_layer(int32_t, int32_t, void*) {}
+uint16_t* BasinKvPool::hot_k(int32_t) const noexcept { return nullptr; }
+uint16_t* BasinKvPool::hot_v(int32_t) const noexcept { return nullptr; }
+const long long* BasinKvPool::d_eff_pos(int32_t) const noexcept { return nullptr; }
+int64_t BasinKvPool::effective_pos(int64_t pos) const noexcept { return pos; }
+int32_t BasinKvPool::seq_len(int32_t) const noexcept { return 0; }
+int32_t BasinKvPool::resident_tokens() const noexcept { return 0; }
+void BasinKvPool::wait_layer_ready(int32_t, void*) {}
+void BasinKvPool::join_all_pending(void*) {}
+void BasinKvPool::join_bg_in_capture(void*) {}
+void BasinKvPool::mark_device_state_dirty() noexcept {}
+void BasinKvPool::sync_host_state(void*) {}
+void BasinKvPool::sync_background() {}
+void BasinKvPool::append_prefill_chunk_f32(int32_t, const float*, const float*, int32_t, int32_t, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::materialize_range_f16(int32_t, int32_t, int32_t, uint16_t*, uint16_t*, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::append_decode_token_f32(int32_t, const float*, const float*, int32_t, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::submit_lookahead_f32(int32_t, const float*, void*, int32_t) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::append_decode_token_graph_f32(int32_t, const float*, const float*, const long long*, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::submit_lookahead_graph_f32(int32_t, const float*, void*, int32_t) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::export_rows_f16(int32_t, int32_t, int32_t, uint16_t*, uint16_t*, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::import_rows_f16(int32_t, const uint16_t*, const uint16_t*, int32_t, int32_t, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::score_layer_f32(int32_t, const float*, float*, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::run_select_from_scores(int32_t, const float*, int32_t, int32_t, int64_t, int32_t, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::read_page_tables(int32_t, std::vector<int32_t>&, std::vector<int32_t>&, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::read_quest_index(int32_t, std::vector<int8_t>&, std::vector<int8_t>&, std::vector<float>&,
+                                   std::vector<float>&, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+void BasinKvPool::read_sphere_index(int32_t, std::vector<uint8_t>&, std::vector<float>&, std::vector<uint16_t>&,
+                                    void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
+}
+uint64_t BasinKvPool::read_admitted_count(int32_t, void*) {
+    unported("BasinKV sparse KV offload (--basinkv)");
 }
 
 }  // namespace strata::poly

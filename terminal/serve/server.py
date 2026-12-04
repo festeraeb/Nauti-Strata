@@ -870,6 +870,28 @@ def poly_engine(cfg: dict) -> bool:
     return Path(str(cfg.get("exe") or "")).stem.lower() in ("strata-poly", "strata-glm")   # its name before 10-05
 
 
+def poly_basinkv_args(cfg: dict, args: list[str]) -> list[str]:
+    """Optional strata-poly BasinKV sparse KV-cache flags from run config (strictly opt-in; off by default)."""
+    if cfg.get("basinkv") is not True:
+        return []
+    out: list[str] = []
+    if "--basinkv" not in args and "--kv-sparse" not in args:
+        out.append("--basinkv")
+    specs = (
+        ("basinkv_resident", "--basinkv-resident"),
+        ("basinkv_cap", "--basinkv-cap"),
+        ("basinkv_index", "--basinkv-index"),
+        ("basinkv_kv_quant", "--basinkv-kv-quant"),
+        ("basinkv_alpha", "--basinkv-alpha"),
+        ("basinkv_beta", "--basinkv-beta"),
+    )
+    for key, flag in specs:
+        val = cfg.get(key)
+        if val is not None and flag not in args:
+            out += [flag, str(val)]
+    return out
+
+
 EOS_IDS = {248044, 248046}   # <|endoftext|>, <|im_end|>: the engine's default --eos-ids
 
 
@@ -4378,6 +4400,7 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         pin_mib = cfg.get("pin_cache_mib")
         if isinstance(pin_mib, int) and not isinstance(pin_mib, bool) and pin_mib > 0 and "--pin-cache-mib" not in args:
             args += ["--pin-cache-mib", str(pin_mib)]
+        args += poly_basinkv_args(cfg, args)
     args = conversation_cache_min_tokens_args(args, exe or cfg.get("exe"))
     return draft_costs_args(cfg, learned_profile_args(cfg, args), exe or cfg.get("exe"))
 

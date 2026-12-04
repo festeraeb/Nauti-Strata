@@ -1,6 +1,7 @@
 // src/poly/engine.cpp - see the header.  What every architecture shares: the files, the weights' way to VRAM, the
 // routed experts (the cache, the CPU, a prompt batch), the sequence's state, and the calls that feed tokens.
 #include "engine.hpp"
+#include "basinkv.hpp"
 #include "device_pick.hpp"
 #include "stage_copy.hpp"
 
@@ -2502,6 +2503,30 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     if (o.kv_resident > 0)
         throw std::runtime_error("--kv-resident is not supported on Metal unified memory");
 #endif
+    if (o.basinkv) {
+        if (!qwen35 && !qwen4)
+            throw std::runtime_error("--basinkv is supported for qwen35moe / clover_moe / qwen4exp models in v1; this is a '" +
+                                     name + "' model");
+        if (!basinkv_gpu_available())
+            throw std::runtime_error("--basinkv is not supported on this backend (requires CUDA or HIP)");
+        if (o.kv_resident > 0)
+            throw std::runtime_error("--basinkv cannot be combined with --kv-resident");
+        if (o.kv_format != KvFmt::kFp16 && o.kv_format != KvFmt::kAuto)
+            throw std::runtime_error("--basinkv uses its own FP16 hot slab + quantized host tier; omit --kv (use "
+                                     "--basinkv-kv-quant int8|wht_int4)");
+        if (o.batch > 0)
+            throw std::runtime_error("--basinkv does not support --batch > 0 in v1");
+        if (o.basinkv_resident < 256 || (o.basinkv_resident % 256) != 0)
+            throw std::runtime_error("--basinkv-resident must be a multiple of 256 and >= 256");
+        if (o.basinkv_cap < 1 || o.basinkv_cap > 64)
+            throw std::runtime_error("--basinkv-cap must be between 1 and 64");
+        (void) basinkv_parse_index_mode(o.basinkv_index);
+        (void) basinkv_parse_host_quant(o.basinkv_kv_quant);
+        if (!std::isfinite(o.basinkv_alpha) || (o.basinkv_alpha >= 0.f && o.basinkv_alpha > 1.f))
+            throw std::runtime_error("--basinkv-alpha must be < 0 (auto) or in [0, 1]");
+        if (!std::isfinite(o.basinkv_beta) || o.basinkv_beta < 0.f)
+            throw std::runtime_error("--basinkv-beta must be >= 0");
+    }
     // Inkling 2: the inkling2_loop files llama.cpp runs, or Unsloth's own layout of the same weights ("inkling2")
     const bool inkling = name == "inkling2_loop" || name == "inkling2";
     if (o.kv_format == KvFmt::kFp8 && !inkling)
@@ -8955,16 +8980,19 @@ void* Engine::record(F&& work, bool run_if_not) {
     const float* const left_scale = moe_left_scale_;
 #endif
     cudaGraph_t g = nullptr;
+    on_before_capture();
     ck(cudaStreamBeginCapture(cs(st_), cudaStreamCaptureModeThreadLocal), "cudaStreamBeginCapture");
     recording_ = recorded_ = true;
     try {
         work();
     } catch (...) {
         recording_ = false;
+        try { on_end_capture(); } catch (...) {}
         if (cudaStreamEndCapture(cs(st_), &g) == cudaSuccess && g) cudaGraphDestroy(g);
         cudaGetLastError();   // a capture the failure broke does not end cleanly: the work's exception says why
         throw;
     }
+    on_end_capture();
     recording_ = false;
     ck(cudaStreamEndCapture(cs(st_), &g), "cudaStreamEndCapture");
     void* exec = nullptr;
@@ -9298,14 +9326,17 @@ void Engine::run(const int32_t* tokens, int n) {
     // when the rows outgrow what it was sized for (head_key()).  A prompt's few tokens are not a window: they
     // leave no snapshots of the recurrent state, so their launches are others.
     // (never with the scratch in a prompt batch's layout: the recordings hold the few tokens' buffers)
-    bool replay = opt_.graphs && n <= opt_.window && (windowed_ || block_pass_ || n == 1) && !opt_.dump &&
-                  !prompt_scratch_;
+    bool replay = opt_.graphs && can_record(n) && n <= opt_.window && (windowed_ || block_pass_ || n == 1) &&
+                  !opt_.dump && !prompt_scratch_;
     for (int t = 0; t < n && replay; ++t) replay = !image_at(pos_ + t);
     if (replay && n == 1 && !layer_records() && !card_routes() && !bell_on(n)) replay = false;   // a token's own launches
     const auto replayed = [&](std::vector<void*>& made, size_t key, auto&& work) {
         if (made.size() <= key) made.resize(key + 1, nullptr);
         if (!made[key]) made[key] = record(work);
-        if (made[key]) ck(cudaGraphLaunch((cudaGraphExec_t) made[key], cs(st_)), "layer graph");   // null: run
+        if (made[key]) {
+            on_graph_launch();
+            ck(cudaGraphLaunch((cudaGraphExec_t) made[key], cs(st_)), "layer graph");   // null: run
+        }
     };
     if (replay) {   // a pair a token: a window's tokens may go one by one, each from its own
         for (int t = 0; t < n; ++t) {
@@ -9564,9 +9595,16 @@ void Engine::run(const int32_t* tokens, int n) {
                 *rest = record(rest_work, false);
             }
         }
-        if (pass) ck(cudaGraphLaunch((cudaGraphExec_t) pass, cs(st_)), "layer graph");
-        if (rest && *rest) ck(cudaGraphLaunch((cudaGraphExec_t) *rest, cs(st_)), "layer graph");
-        else if (rest) run_direct(rest_work);
+        if (pass) {
+            on_graph_launch();
+            ck(cudaGraphLaunch((cudaGraphExec_t) pass, cs(st_)), "layer graph");
+        }
+        if (rest && *rest) {
+            on_graph_launch();
+            ck(cudaGraphLaunch((cudaGraphExec_t) *rest, cs(st_)), "layer graph");
+        } else if (rest) {
+            run_direct(rest_work);
+        }
         runs_done();
         if (bell_) bell_serve();
         return;
@@ -11123,6 +11161,7 @@ void Engine::keep(int n) {
         ck(cudaMemcpyAsync(state_, snap_ + size_t(std::popcount(left) - 1) * rec_n_, rec_n_ * sizeof(float),
                            cudaMemcpyDeviceToDevice, cs(st_)),
            "keep");
+        on_keep_truncate(pos_ + from, n, win_);
         if (from < n) {
             pos_ += from;
             on_keep_replay(true);
@@ -11139,6 +11178,7 @@ void Engine::keep(int n) {
     }
     if (draft_) draft_rows(win_tok_, ahead_pos_ == pos_ && win_tok_[0] == ahead_tok_ ? 1 : 0, n);
     on_keep(pos_, n);
+    on_after_keep(pos_ + n);
     if (next_) next_->keep(n);
     pos_ += n;
     stats_.tokens += n;
