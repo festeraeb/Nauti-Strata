@@ -2090,7 +2090,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 331,
+     "line": 340,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -9495,7 +9495,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 1028,
+     "line": 1037,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -9541,7 +9541,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 1032,
+     "line": 1041,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35277,7 +35277,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 477,
+     "line": 486,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -35570,7 +35570,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 503,
+     "line": 512,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -42531,11 +42531,11 @@
    "doc_mentions": [
     "docs/models/inkling.md:436"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "26971b1066",
+   "first_date": "2026-12-05",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "26971b1066",
+   "last_date": "2026-12-05",
    "status": "rollback",
    "owner": "kernels/cpu",
    "note": "0: no four-row NVFP4 CPU kernel (the one-row one, the same bits)",
@@ -42572,6 +42572,39 @@
    "status": "rollback",
    "owner": "poly",
    "note": "AVX2 CPU dot products: an IQ4_XS or Q4_K weight row against 2 to 8 activation rows goes through the several-rows kernels (dot_rows_kernel(): rows_iq4_xs_q8_K, rows_q4_K_q8_K), which decode the weight blocks once for all the rows and give each row the one-row kernel's bits; cpu_experts() takes them for an expert used by more than one token row of a call. Default on; =0 keeps the four-weight-row kernel per activation row, as before (engine/src/quant/x86/dot_avx2.cpp)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_QWEN4_KERNEL_TABLES",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/qwen4.cpp",
+     "line": 333,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "rollback",
+   "owner": "poly",
+   "note": "Qwen4 (qwen4exp) on CUDA: in a prompt read of several calls, moe_rows() hands a call's row tables to the card by a kernel (copy2) that reads them from pinned memory, as Inkling 2's STRATA_INK_KERNEL_TABLES, instead of a copy that waits behind the layer's expert uploads on the card's one upload copy engine. Same bits, no extra VRAM. Default on; =0 keeps the copies, as before. HIP and Metal never take it (engine/src/poly/qwen4.cpp, engine.cpp moe_rows())",
    "retire_after": "",
    "retired_in": ""
   },
