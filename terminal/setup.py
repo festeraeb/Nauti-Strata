@@ -150,6 +150,8 @@ HF_REVISIONS = {
     "ornith-ai/Ornith-1.5-122B": "dfa07bab90e90746ffbfc0b0cba3126eb9265de2",                              # 2026-10-20
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": "1ada08422e404aca51ab9df665f089f34c419c6b",           # 2026-10-13
     "bartowski/GrootTeam_Groot-19B-A3B-261023-GGUF": "0025df0d03fb385344394f4e5afd73ce47da0680",
+    "unsloth/Qwen4-35B-A3B-GGUF": "742bc191ff171a5678cc369d5d82436612426e23",
+    "RadixArk/Qwen4-35B-A3B-Dflash2": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7",
 }
 
 
@@ -1392,6 +1394,105 @@ HY4_FAMILIES = {
     }
 }
 
+# Qwen4-35B-A3B (architecture qwen4exp: hidden 2048, 40 trunk layers + 1 embedded MTP layer, 256 experts top-8,
+# ff 512, 16:2 GQA, 32 GDN value heads, 248K tiktoken vocabulary with ignore_merges=true, PLE n-gram table).
+# Runs on strata-poly (native 2-shard GGUF mmap, no iq_pack.py repack).
+# Not in FAMILIES or OWN_PATH_FAMILIES (whose exact membership and menu order are pinned by existing tests): QWEN4_FAMILIES.
+QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+QWEN4_DFLASH2_REPO = "RadixArk/Qwen4-35B-A3B-Dflash2"
+QWEN4_FILES = {
+    "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf":
+        (12954108000, "cce1a248ac223b741c02c8acb73d50686ce45b9fd2f6ee803a97900217272569"),
+    "Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf":
+        (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+    "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf":
+        (16161538144, "3f2281d1735242bfc7d44d28f151e54a3b3d963c2796b320a2621eca7ef0f75a"),
+    "Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf":
+        (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+    "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf":
+        (19360743520, "3ecae346a732f093669d01389afa4f2c3a2cf5cc0642a4fc58e4cc2733050967"),
+    "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf":
+        (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+    "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf":
+        (20516282464, "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c"),
+    "Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf":
+        (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf":
+        (24719106144, "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"),
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf":
+        (11520258240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"),
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf":
+        (30450999392, "078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d"),
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf":
+        (21760487616, "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"),
+    "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf":
+        (40530169952, "fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7"),
+    "Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf":
+        (21760487616, "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"),
+    "mtp-Qwen4-35B-A3B-Q8_0.gguf":
+        (2006805984, "397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89"),
+    "mmproj-BF16.gguf":
+        (902822144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"),
+}
+QWEN4_DFLASH2_FILES = {
+    "model.safetensors":
+        (790326352, "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"),
+    "config.json":
+        (2072, "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"),
+}
+QWEN4_FAMILIES = {
+    "qwen4": {
+        "title": "Qwen4-35B-A3B",
+        "by": "Qwen; Dynamic GGUFs by Unsloth",
+        "engine": "poly",
+        "arch": "qwen4exp",
+        "tag": "qwen4-",
+        "name": "qwen4-35b-a3b",
+        "about": "35B mixture-of-experts (3B active, 256 experts top-8, 40 layers + PLE n-gram table) on the "
+                 "strata-poly engine; fits 16-48 GB PCs with compact thinking and tool calling",
+        "license": "Apache 2.0: https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "hf": hf(QWEN4_REPO) + "{q}/",
+        "file": "Qwen4-35B-A3B-{q}-0000{i}-of-00002.gguf",
+        "shards": 2,
+        "mmproj_hf": hf(QWEN4_REPO),
+        "mmproj": "mmproj-BF16.gguf",
+        "vision_gb": 0.9,
+        "vision_vram_gb": 1.6,
+        "mtp_hf": hf(QWEN4_REPO) + "MTP/",
+        "mtp_file": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        "dflash2_repo": QWEN4_DFLASH2_REPO,
+        "dflash2_hf": hf(QWEN4_DFLASH2_REPO),
+        "dflash2_files": QWEN4_DFLASH2_FILES,
+        "sha256": QWEN4_FILES,
+        "vision": True,
+        "windows": True,
+        "custom_sizes": True,
+        "models": {
+            "UD-IQ2_XS": {"about": "~2-bit i-quant (Unsloth Dynamic), smallest; fits 16 GB RAM PCs",
+                          "download_gb": 24.5, "arena_gb": 10.18, "dense_gb": 2.27, "ple_gb": 11.52,
+                          "vram_beside_gb": 4.0, "ram_gb": 16},
+            "UD-Q2_K_XL": {"about": "2-3-bit i-quant (Unsloth Dynamic), good balance for 20-24 GB RAM",
+                           "download_gb": 27.7, "arena_gb": 13.27, "dense_gb": 2.39, "ple_gb": 11.52,
+                           "vram_beside_gb": 4.2, "ram_gb": 20},
+            "UD-Q3_K_XL": {"about": "3-4-bit mixed (Unsloth Dynamic), strong quality for 24-32 GB RAM",
+                           "download_gb": 30.9, "arena_gb": 16.14, "dense_gb": 2.72, "ple_gb": 11.52,
+                           "vram_beside_gb": 4.5, "ram_gb": 24},
+            "UD-IQ4_XS": {"about": "~4-bit i-quant/K-quant mix (Unsloth Dynamic), compact 4-bit",
+                          "download_gb": 32.0, "arena_gb": 17.45, "dense_gb": 2.46, "ple_gb": 11.52,
+                          "vram_beside_gb": 4.5, "ram_gb": 24},
+            "UD-Q4_K_XL": {"about": "4-6-bit K-quant (Unsloth Dynamic), recommended for 32+ GB RAM",
+                           "download_gb": 36.2, "arena_gb": 21.39, "dense_gb": 2.72, "ple_gb": 11.52,
+                           "vram_beside_gb": 4.8, "ram_gb": 32},
+            "UD-Q6_K_XL": {"about": "6-bit K-quant experts with Q8_0 PLE table, near-lossless",
+                           "download_gb": 52.2, "arena_gb": 26.42, "dense_gb": 3.10, "ple_gb": 21.76,
+                           "vram_beside_gb": 5.2, "ram_gb": 40},
+            "UD-Q8_K_XL": {"about": "8-bit reference quality (Q8_0 experts + Q8_0 PLE table)",
+                           "download_gb": 62.3, "arena_gb": 34.23, "dense_gb": 4.58, "ple_gb": 21.76,
+                           "vram_beside_gb": 6.5, "ram_gb": 48},
+        },
+    }
+}
+
 # Every model file PolyStrata downloads has a fixed size and SHA-256: (repository, file name) -> (bytes, sha256).  download()
 # checks the file against it as soon as it is whole (a wrong file is deleted and setup stops), and stops before the
 # download when the server's size is not the pinned one.  The files are fetched from the commits in HF_REVISIONS.
@@ -1402,6 +1503,8 @@ REPO_PINS = {
     UNSLOTH_REPO: {**UNSLOTH_V31_SHARDS, **UNSLOTH_SHARDS, **UNSLOTH_IQ4_XS_SHARDS, **UNSLOTH_BIG_SHARDS},
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": QWEN36_FILES,
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": GYRO_FILES,
+    QWEN4_REPO: QWEN4_FILES,
+    QWEN4_DFLASH2_REPO: QWEN4_DFLASH2_FILES,
 }
 # the files of a repository at a commit other than HF_REVISIONS' (UNSLOTH_V31_REVISION): (repository, commit) -> name -> (bytes, sha256); file_pin looks here first
 REV_PINS = {(UNSLOTH_REPO, UNSLOTH_V31_REVISION): {**UNSLOTH_V31_SHARDS, **UNSLOTH_Q4_V31_SHARDS}}
@@ -2919,7 +3022,7 @@ def split_mmap(cfg: dict) -> bool:
 
 def family_models(family: str) -> dict:
     """A family's sizes, each name with what MODELS says of a size.  A family may name its own ("models")."""
-    fam = FAMILIES[family]
+    fam = FAMILIES.get(family) or QWEN4_FAMILIES[family]
     return fam["models"] if "models" in fam else \
         {m: d for m, d in MODELS.items() if family in d.get("families", ("qwen", "swift"))}
 
@@ -8614,20 +8717,25 @@ def choices_from_config(cfg_path: Path) -> dict:
     """The setup answers a config was written with (family, size, context, KV, images, projection, network)."""
     cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
     tag = cfg_path.stem[len("strata-"):]
-    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES}
-    own = next((f for f, d in special_fams.items() if tag.startswith(d["tag"])), None)
-    if own is not None:                                # Qwen3.6 / Hy4-Flash: own sizes; no Flash-Next KV / projection settings
+    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}
+    all_tagged = [(len(d["tag"]), f) for f, d in {**FAMILIES, **special_fams}.items()
+                  if d.get("tag") and tag.startswith(d["tag"])]
+    best = max(all_tagged, key=lambda x: x[0])[1] if all_tagged else None
+    own = best if best in special_fams else None
+    if own is not None:                                # Qwen3.6 / Hy4-Flash / Qwen4-35B-A3B: own sizes
         d = special_fams[own]
         size = next((m for m in d["models"] if m.lower() == tag[len(d["tag"]):].lower()), None)
         a = cfg.get("args", [])
         ctx = a[a.index("--max-context") + 1] if "--max-context" in a and a.index("--max-context") + 1 < len(a) else None
+        kv = a[a.index("--kv") + 1] if "--kv" in a and a.index("--kv") + 1 < len(a) else None
         vis = cfg.get("vision")
-        return {"family": own, "model": size, "context": int(ctx) if ctx and ctx.isdigit() else None, "kv": None,
+        return {"family": own, "model": size, "context": int(ctx) if ctx and ctx.isdigit() else None,
+                "kv": kv if own in QWEN4_FAMILIES and kv in ("fp16", "q8_0", "q4_0") else None,
                 "vision": ("yes" if "--vision" in a else "none") if d.get("hy4") else (("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) else "none"),
                 "esp": "off", "host": cfg.get("host"), "api_key": cfg.get("api_key"),
-                "port": cfg.get("port"), "gpu": cfg.get("gpu"), "layer_split": None,
+                "port": cfg.get("port"), "gpu": cfg.get("gpu"), "layer_split": cfg.get("layer_split"),
                 "cuda": 12 if config_toolkit(cfg) == 12 else None, "vram_reserve_mib": None}
-    family = next((f for f, d in FAMILIES.items() if d["tag"] and tag.startswith(d["tag"])), "qwen")
+    family = best if best in FAMILIES else "qwen"
     model = (tag[len(FAMILIES[family]["tag"]):] if tag.startswith(FAMILIES[family]["tag"]) else tag).upper()
     sizes = FAMILIES[family].get("models", MODELS)     # a family's own sizes, where it has them
     # Some published quant names are lowercase (MiniCPM-V's mix_q3gud_im).
@@ -8654,7 +8762,7 @@ def choices_from_config(cfg_path: Path) -> dict:
 
 def calibration_targets(have: list, model: str | None, family: str | None) -> list:
     """#2036: the installed configs `--calibrate --model X` (and/or --family) means; every config with neither."""
-    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES)
+    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(QWEN4_FAMILIES)
     if not (model or family):
         return [c for c in have if choices_from_config(c)["family"] not in skip]
     out = []
@@ -11592,7 +11700,7 @@ def shape_engine_fetch(a):
     return found
 
 
-def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool = False) -> Path | None:
+def build_shape_engine(shape: str, gpu: dict, hip: bool) -> Path | None:
     """Compile a shape engine (`hy4` -> `strata-hy4`) locally from `engine/` when `--build` is passed (#6588).
     Returns the installed engine directory containing the built executable + `BUILD.json`, or None if unsupported."""
     from strata_control import shape_engine
@@ -11647,12 +11755,12 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     if getattr(a, "build", False) and not CONTROL:
         from strata_control import shape_engine
         if shape == shape_engine.HY4_SHAPE:
-            eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False))
+            eng = build_shape_engine(shape, gpu, hip)
             if eng is not None:
                 exe_path = eng / shape_engine.exe_name(shape)
                 SHAPE_ENGINE["local_exe"] = str(exe_path)
                 meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
-                lib_dirs = cuda_lib_dirs(cuda_tk) if (not hip and not sys.platform == "darwin") else []
+                lib_dirs = cuda_lib_dirs(cuda_tk) if (not hip and sys.platform != "darwin") else []
                 return llama, eng, meta, lib_dirs, gpu, "none"
     found = shape_engine_fetch(a)
     if found is None:
@@ -12542,6 +12650,306 @@ def preview_family(a) -> int:
     return 0
 
 
+def qwen4_recommended_size(fam: dict, ram: float) -> str:
+    """Largest recommended Qwen4-35B-A3B tier that fits `ram` (defaulting up to UD-Q4_K_XL on 32+ GB PCs)."""
+    for m in ("UD-Q4_K_XL", "UD-Q3_K_XL", "UD-Q2_K_XL", "UD-IQ2_XS"):
+        if m in fam["models"] and ram >= fam["models"][m]["ram_gb"]:
+            return m
+    return "UD-IQ2_XS" if "UD-IQ2_XS" in fam["models"] else next(iter(fam["models"]))
+
+
+def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, adopted):
+    """Steps 2-7 for Qwen4-35B-A3B (--family qwen4) on strata-poly: uses the standard strata-poly engine
+    (prebuilt release archive or local --build), pinned 2-shard Unsloth Dynamic GGUFs (read natively by strata-poly
+    with no iq_pack.py repack), shard-2 PLE hardlink sharing, optional mmproj-BF16.gguf vision encoder, optional
+    RadixArk DFlash2 drafter (--draft-model), and strata_tokenizer.py tokenizer extraction."""
+    _sg = getattr(a, "_custom_gguf_shards", None)
+    fam = QWEN4_FAMILIES[family]
+    title = fam["title"]
+    say()
+    say(f"  {title} - {fam['by']}: {fam['about']}")
+    ok(f"model: {title}")
+    if fam.get("license"):
+        say(f"  Its license: {fam['license']}")
+    if cuda_tk == 12:
+        warn(f"{title}'s engine with CUDA 12 is compiled here (the ready-made one is CUDA 13)" +
+             (": on Pascal / Volta it is untested" if int(gpu.get("arch", 100)) < CUDA13_MIN_ARCH else ""))
+    names = list(fam["models"])
+    if a.model and a.model not in names:
+        fail(f"{title} has no {a.model} model file", "choose one of: " + ", ".join(names))
+    vram_gb = float(gpu.get("vram_gb") or 0.0)
+    if multi:
+        cards = {g["index"]: g for g in (amd_gpus() if hip else gpus())}
+        vram_gb = sum(cards[i]["vram_gb"] for i in multi) - 2.0 * (len(multi) - 1)
+    say()
+    rec = qwen4_recommended_size(fam, ram)
+    for i, m in enumerate(names, 1):
+        d = fam["models"][m]
+        from strata_control import fit_label
+        fit = f"   <- {fit_label.label(d['arena_gb'] + d.get('dense_gb', 2.5), ram, low_ram_vram(gpu))}"
+        tag_rec = " (recommended)" if m == rec else ""
+        say(f"  {i}) {m:10s}{tag_rec} {d['about']}; download {d['download_gb']:.1f} GB, RAM ~{d['ram_gb']} GB{fit}")
+    model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)],
+                                     str(names.index(rec) + 1), a.yes)) - 1]
+    md = fam["models"][model]
+    if ram < md["ram_gb"] - 2:
+        confirm_risk(f"{model} needs about {md['ram_gb']} GB of RAM; this PC has {ram:.0f} GB: the OS may page and "
+                     "it may run slowly", bool(a.model), a.yes,
+                     f"{model} needs about {md['ram_gb']} GB of RAM",
+                     f"choose a smaller size (e.g. UD-IQ2_XS), or --model {model} --yes to install it anyway",
+                     "  Install it anyway?")
+        warn(f"installing {model} with {ram:.0f} GB of RAM, as you chose")
+    ok(f"size: {model}")
+    tag = fam["tag"] + custom_gguf_tag(_sg, model)
+
+    sees = fam.get("vision") is True
+    if sees and hip:
+        say("  Images: the image encoder is a CUDA program: on the AMD card images are off (text answers).")
+        sees = False
+    vision = "none"
+    if sees:
+        auto = "gpu" if vram_gb >= POLY_VISION_GPU_GB else "cpu"
+        if a.vision:
+            vision = {"yes": auto, "no": "none"}.get(a.vision, a.vision)
+        else:
+            say()
+            say(f"  Images: {title} can also read pictures (mmproj-BF16.gguf, ~{fam['vision_gb']} GB download).")
+            vision = auto if ask("Do you want images?", ["y", "n"], "n", a.yes) == "y" else "none"
+        ok("images: " + {"none": "off", "gpu": "on", "cpu": "on (encoder on the CPU)"}[vision])
+
+    rdna1 = bool(hip) and gpu.get("arch") == "gfx1012"
+    if a.context is not None:
+        ctx = a.context
+        if not 16 <= ctx <= 1048576:
+            fail(f"--context {ctx}: {title} takes 16 to 1048576 tokens")
+    elif rdna1:
+        ctx = 65536
+        say("  Context: 64K tokens (--context sets it)")
+    else:
+        say()
+        say(f"  Context length = how much text {title} can see at once (trained up to 262,144 tokens).")
+        for i, c in enumerate(POLY_CONTEXTS, 1):
+            note = "   (recommended)" if c == 32768 else ""
+            say(f"  {i}) {c // 1024}K tokens{note}")
+        ctx = POLY_CONTEXTS[int(ask("Context?", [str(i) for i in range(1, len(POLY_CONTEXTS) + 1)],
+                                   str(POLY_CONTEXTS.index(32768) + 1), a.yes)) - 1]
+    ok(f"context: {ctx} tokens")
+
+    cfg_path = ROOT / f"strata-{tag.lower()}.json"
+    earlier = adopted if adopted is not None and adopted.name == cfg_path.name else None
+    kv = a.kv or poly_saved_kv([cfg_path, earlier])
+    if kv and kv not in ("fp16", "q8_0", "q4_0"):
+        warn(f"--kv {kv} is not used with {title} on strata-poly: keeping fp16 attention caches")
+        kv = None
+    elif kv == "fp16":
+        kv = None
+
+    conv = poly_saved_conv([cfg_path, earlier])
+    if conv is None:
+        room = ram >= md["ram_gb"] + POLY_CONV_CACHE_MIB / 1024
+        conv = "auto" if ask("Keep several conversations in RAM?", ["y", "n"], "y" if room else "n",
+                             a.yes) == "y" else 0
+
+    drafter = getattr(a, "drafter", None)
+    draft_choice = poly_draft_on(a, [cfg_path, earlier])
+    if drafter == "dflash2" and draft_choice:
+        ok("drafter: DFlash2 (RadixArk/Qwen4-35B-A3B-Dflash2)")
+    elif not draft_choice:
+        ok("drafting: off (--no-draft; kept in the run config until --mtp on)")
+    else:
+        ok("drafter: embedded MTP layer (native strata-poly)")
+
+    folder = Path(a.gguf_dir) if a.gguf_dir else Path(a.models_dir) / tag
+    shards = list(_sg) if _sg else [folder / fam["file"].format(q=model, i=i) for i in range(1, fam["shards"] + 1)]
+    if not a.gguf_dir and not _sg and not all(s.exists() and done(s) for s in shards):
+        for r in elsewhere:
+            cand = [r / "models" / tag / s.name for s in shards]
+            if all(c.exists() and done(c) for c in cand):
+                folder, shards = cand[0].parent, cand
+                ok(f"model files found in {folder}")
+                break
+    for s in shards:
+        if s.exists() and not done(s) and whole_shard(s):
+            mark(s, "whole (checked against its own tensor directory)")
+    have_all = all(s.exists() and (done(s) or bool(a.gguf_dir) or bool(_sg)) for s in shards)
+    on_disk = sum(f.stat().st_size for s in shards for f in (s, s.with_name(s.name + ".part")) if f.is_file()) / 1e9
+    to_fetch = 0.0 if (a.gguf_dir or _sg or have_all) else max(md["download_gb"] - on_disk, 0.0)
+    if to_fetch and free_gb(folder) < to_fetch:
+        fail(f"not enough free disk space in {folder}: need ~{to_fetch:.0f} GB, {free_gb(folder):.0f} GB free",
+             "use --models-dir on a bigger drive")
+
+    step(3, "Python packages")
+    pip_install(requirement_lines() if REQUIREMENTS.exists() else PY_PACKAGES,
+                "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil")
+
+    step(4, "the strata-poly engine")
+    llama = get_llama_cpp()
+    if llama:
+        ok(f"llama.cpp checkout {llama} (STRATA_GGML_DIR)")
+    if not a.build:
+        if hip:
+            get_poly_prebuilt_hip(gpu)
+        elif cuda_tk != 12:
+            get_poly_prebuilt(gpu)
+    prev = ROOT / ENGINE_POLY_DIR / "BUILD.json"
+    prev_meta = json.loads(prev.read_text(encoding="utf-8")) if prev.exists() else {}
+    portable = bool(WIN and (getattr(a, "max_compatibility", False) or
+                             (not a.build and prev_meta.get("portable"))))
+    fb = {"force_build": True} if a.build and prev_meta.get("source") in ("release", "release-hip") else {}
+    eng = build_engine_poly_hip(gpu, llama, portable, **fb) if hip else \
+        build_engine_poly(gpu, a.yes, llama, vision, cuda_tk, portable, **fb)
+    lib_dirs = engine_lib_dirs(eng)
+    ok(f"engine: {eng / POLY_EXE}")
+
+    step(5, f"downloading {title} {model}")
+    if _sg:
+        for s in shards:
+            ok(f"{s.name} present")
+    elif not a.gguf_dir:
+        folder.mkdir(parents=True, exist_ok=True)
+        for s in shards:
+            if s.exists() and done(s):
+                ok(f"{s.name} already downloaded")
+                continue
+            pin = fam["sha256"].get(s.name)
+            if s.name.endswith("00002-of-00002.gguf") and pin is not None and not s.exists():
+                # Share the identical 11.52 GB IQ4_NL or 21.76 GB Q8_0 PLE shard across Qwen4 tiers via hardlink
+                same_names = {k for k, v in fam["sha256"].items() if v == pin and k.endswith("00002-of-00002.gguf")}
+                other = [p for p in Path(a.models_dir).glob("qwen4-*/Qwen4-35B-A3B-*-00002-of-00002.gguf")
+                         if p.name in same_names and done(p)]
+                if other:
+                    try:
+                        os.link(other[0], s)
+                        mark(s)
+                        ok(f"{s.name} shared with {other[0].parent.name} (identical PLE shard)")
+                        continue
+                    except OSError:
+                        pass
+            download(fam["hf"].format(q=model) + s.name, s)
+    else:
+        for s in shards:
+            if not s.exists():
+                fail(f"{s} is missing", f"put {s.name} in {folder}, or drop --gguf-dir to download it")
+    check_shards(shards)
+    for s in shards:
+        if not _sg and s.name in fam["sha256"]:
+            verify_sha256(s, *fam["sha256"][s.name], own=bool(a.gguf_dir))
+    ok("model files present")
+
+    mmproj = None
+    if vision != "none" and fam.get("mmproj"):
+        mmproj = folder / fam["mmproj"]
+        if _sg and not mmproj.is_file():
+            cands = list(folder.glob("*mmproj*.gguf"))
+            if len(cands) == 1:
+                mmproj = cands[0]
+        if not _sg and not a.gguf_dir and not (mmproj.exists() and done(mmproj)):
+            if share_sibling_file(mmproj, Path(a.models_dir), mmproj.name, fam["sha256"][mmproj.name][0]):
+                say(f"  {mmproj.name}: reused from another Qwen4 size (no download)")
+        if not (mmproj.exists() and (done(mmproj) or bool(a.gguf_dir) or bool(_sg))):
+            if a.gguf_dir:
+                fail(f"{mmproj} is missing", f"put {mmproj.name} in {folder}, or pass --vision no")
+            download(fam["mmproj_hf"] + mmproj.name, mmproj, "vision encoder")
+        if not _sg and mmproj.name in fam["sha256"]:
+            verify_sha256(mmproj, *fam["sha256"][mmproj.name], own=bool(a.gguf_dir))
+        ok(f"vision encoder: {mmproj}")
+
+    dflash2_dir = None
+    if drafter == "dflash2" and draft_choice:
+        dflash2_dir = data / "drafters" / "qwen4-dflash2"
+        dflash2_dir.mkdir(parents=True, exist_ok=True)
+        for fname, (fsize, fsha) in fam["dflash2_files"].items():
+            dst = dflash2_dir / fname
+            if not (dst.exists() and done(dst)):
+                download(fam["dflash2_hf"] + fname, dst, f"DFlash2 drafter ({fname})")
+            verify_sha256(dst, fsize, fsha)
+        ok(f"DFlash2 drafter: {dflash2_dir}")
+
+    step(6, "preparing the model for PolyStrata")
+    pack = find_in([data, *elsewhere], f"packs/{tag.lower()}") or data / "packs" / tag.lower()
+    if not (pack / "tokenizer" / "vocab.json").exists():
+        run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(shards[0]), "--out", str(pack)],
+            env=dict(os.environ, **gguf_py_env()))
+    profile = pack / "expert-profile.txt"
+    ok(f"model prepared: {pack}")
+
+    step(7, "writing the start script")
+    args = ["--model", str(shards[0]), "--max-context", str(ctx), "--expert-profile", str(profile)]
+    if dflash2_dir is not None:
+        args += ["--draft-model", str(dflash2_dir / "model.safetensors")]
+    elif not draft_choice:
+        args.append("--no-draft")
+    if conv:
+        args += ["--conversation-cache-mib", str(conv)]
+    if kv:
+        args += ["--kv", kv]
+    if a.vram_reserve_mib is not None:
+        args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
+    cores = cpu_cores()
+    threads = hybrid_pool_workers(cores)
+    if threads is not None:
+        args += ["--threads", str(threads)]
+    elif rdna1:
+        args += rdna1_poly_args()
+    base = custom_gguf_tag(_sg, model) if _sg else None
+    cfg = {"exe": str(eng / POLY_EXE), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
+           "model_name": base.lower() if base else f"{fam['name']}-{model.lower()}",
+           "display_name": base if base else f"{title} {model}",
+           "arch": fam["arch"],
+           "log": str(ROOT / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port}
+    if not draft_choice:
+        cfg["mtp"] = False
+    elif dflash2_dir is not None:
+        cfg["drafting"] = "dflash2"
+    if multi:
+        cfg["gpu"], cfg["gpus_asked"] = multi, True
+        cfg["layer_split"] = a.layer_split or "auto"
+        ok(f"layer split across GPUs {multi} ({cfg['layer_split']})")
+    elif gpu.get("count", 1) > 1 or a.gpu is not None:
+        cfg["gpu"] = gpu["index"]
+        cfg["gpus_asked"] = True
+    if hip:
+        cfg["backend"] = "hip"
+        if WIN and not multi and gpu.get("driver") == "hip":
+            cfg["hip_ordinal"] = gpu["index"]
+    if cuda_tk == 12 and not hip:
+        cfg["cuda"] = 12
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    if a.browser is not None:
+        cfg["open_browser"] = a.browser
+    if vision != "none" and mmproj is not None:
+        vt = vision_tokens(getattr(a, "vision_tokens", None), vision, cfg_path if cfg_path.is_file() else earlier)
+        cfg["vision"] = {"exe": str(eng / VEXE), "mmproj": str(mmproj), "model": str(shards[0]),
+                         "gpu": vision == "gpu", "max_tokens": vt}
+        if vision == "cpu":
+            cfg["vision"]["threads"] = max(1, (os.cpu_count() or 8) // 2)
+    if a.parallel is not None:
+        cfg["parallel"] = a.parallel if a.parallel >= 2 else 1
+    poly_kv_whole(cfg)
+    warm_start_into(cfg, a)
+
+    def _after_carry(done: dict) -> None:
+        if draft_choice:
+            done.pop("mtp", None)
+
+    write_setup_config(cfg_path, cfg, earlier, after_carry=_after_carry)
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is True)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set.")
+    say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: anything)")
+    say(f"  API (Anthropic):  http://127.0.0.1:{port}/v1/messages")
+    if vision != "none":
+        say("  Images:           send them over the API (your app) or in chat.py (/image <path>)")
+    say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
+    if a.no_start:
+        return 0
+    return start(cfg_path, port)
+
+
 def resolve_custom_gguf(path_str: str, check: bool = False) -> tuple[str, str, list[Path]]:
     """--custom-gguf PATH: inspect the GGUF header, match it to a family/model,
     and return (family, model, [shard paths]).  `check`: --check (nothing is installed)."""
@@ -12604,11 +13012,12 @@ def resolve_custom_gguf(path_str: str, check: bool = False) -> tuple[str, str, l
         return fam_model[0], fam_model[1], files
 
     if kind == "family":
-        # prefer the strata-poly engine (FAMILIES) over the Strata project's own path (OWN_PATH_FAMILIES)
+        # prefer the strata-poly engine (FAMILIES) over the Strata project's own path (OWN_PATH_FAMILIES) and Qwen4 shapes
         from strata_inspect import PREVIEW_ARCHS, POLY_ARCHS
-        title = PREVIEW_ARCHS.get(fp["arch"], "") or POLY_ARCHS.get(fp["arch"], "")
+        shape_archs = getattr(sys.modules.get("strata_inspect"), "SHAPE_ARCHS", {})
+        title = shape_archs.get(fp.get("shape") or "", "") or PREVIEW_ARCHS.get(fp["arch"], "") or POLY_ARCHS.get(fp["arch"], "")
         fam, models_dict = None, None
-        for table in (FAMILIES, OWN_PATH_FAMILIES):
+        for table in (FAMILIES, OWN_PATH_FAMILIES, QWEN4_FAMILIES):
             for k, v in table.items():
                 if v.get("title") == title:
                     fam = k
@@ -12621,7 +13030,7 @@ def resolve_custom_gguf(path_str: str, check: bool = False) -> tuple[str, str, l
             fail("cannot install this GGUF with --custom-gguf",
                  "use --inspect to read the full explanation, or give it to --gguf-dir")
         # derive the size from the filename's quant token (e.g. "Q4_K_M" in "...-Q4_K_M.gguf")
-        own_sizes = FAMILIES.get(fam, {}).get("custom_sizes")
+        own_sizes = (FAMILIES.get(fam) or QWEN4_FAMILIES.get(fam) or {}).get("custom_sizes")
         name = files[0].name
         if own_sizes:                                  # a rewritten file's ".loop" before ".gguf": the quant is before it
             name = re.sub(r"\.loop(?=(-\d{5}-of-\d{5})?\.gguf$)", "", name, flags=re.I)
@@ -13075,14 +13484,14 @@ def main() -> int:
     _hy4_ask = _peek("--family") in HY4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in HY4_FAMILIES["hy4-flash"]["models"])
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode) and Hy4-Flash go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
-    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES}) \
+    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
-                and not any(model_alias(_peek("--model")) in f["models"] for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES}.values())):
+                and not any(model_alias(_peek("--model")) in f["models"] for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}.values())):
         feed_models_setup(_peek("--feed"))             # a name the built-in tables do not know may be a model of the signed feed
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(QWEN4_FAMILIES),
                     help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, glm = GLM 5.3 Flash (docs/GLM.md), deepseek = "
                          "DeepSeek V4 Flash, lfm25 = LFM2.5-24B-A2B, flint = Flint 40B-A2.5B, qwen36 = "
                          "Qwen3.6-35B-A3B on strata-poly, groot = Groot 19B-A3B (experimental; docs/models/groot.md), "
@@ -13092,11 +13501,13 @@ def main() -> int:
                          "docs/models/inkling.md), qwen36-strata = Qwen3.6-35B-A3B on the Strata project's "
                          "own engine (UD-Q4_K_XL and up, 32 GB of RAM or more; pictures with --vision, several "
                          "requests at once with --parallel; docs/QWEN36.md), hy4-flash = Tencent Hy4-Flash on "
-                         "the Strata project's own engine (SQ-64 / SQ-96 / SQ-128)")
+                         "the Strata project's own engine (SQ-64 / SQ-96 / SQ-128), qwen4 = Qwen4-35B-A3B on "
+                         "strata-poly (docs/models/qwen4.md)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys(
         [*MODELS, *(m for f in FAMILIES.values() for m in f.get("models", {})),
          *(m for f in PREVIEW_FAMILIES.values() for m in f["models"]),
-         *(m for f in HY4_FAMILIES.values() for m in f["models"])])))
+         *(m for f in HY4_FAMILIES.values() for m in f["models"]),
+         *(m for f in QWEN4_FAMILIES.values() for m in f["models"])])))
     ap.add_argument("--context", type=int)
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],
                     help="the RoPE extension for a context past the model's trained 262144: linear (position "
@@ -13287,8 +13698,9 @@ def main() -> int:
         say("  " + retired.NOT_OFFERED)
         return 2
     # a strata-poly family's own size (FAMILIES[f]["models"]) is checked by poly_setup, which names the family
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and             not any(a.model in d.get("models", {}) for d in FAMILIES.values()):
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES}.items()
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and \
+            a.family not in QWEN4_FAMILIES and not any(a.model in d.get("models", {}) for d in FAMILIES.values()):
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}.items()
                                                               if a.model in d["models"]))
     if a.source:
         os.environ["STRATA_SOURCE"] = a.source
@@ -13310,6 +13722,8 @@ def main() -> int:
         # validate the resolved pair: this engine path must be able to install that size
         if _fam in OWN_PATH_FAMILIES:
             ok_models = OWN_PATH_FAMILIES[_fam]["models"]
+        elif _fam in QWEN4_FAMILIES:
+            ok_models = QWEN4_FAMILIES[_fam]["models"]
         elif _fam in FAMILIES and "models" in FAMILIES[_fam]:
             ok_models = FAMILIES[_fam]["models"]
         else:
@@ -13361,7 +13775,7 @@ def main() -> int:
             a.gpus = ",".join(str(i) for i in order)
         else:
             a.gpu = order[0]
-    say("PolyStrata - " + ({**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES}.get(a.family) or {}).get("title",
+    say("PolyStrata - " + ({**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}.get(a.family) or {}).get("title",
                                                                                   "Qwen3.8-Flash-Next, GLM 5.3 Flash and smaller MoE models")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -13607,7 +14021,7 @@ def main() -> int:
     need = min(d["ram_gb"] for d in MODELS.values() if not d.get("mem_total"))   # Gyro counts VRAM + RAM: not a RAM floor
     low_ok = low_ram_fits("IQ1_M", ram, low_ram_vram(gpu)) and a.low_ram != "off"   # the smallest model, mapped
     # a family of strata-poly has its own estimate of the RAM it wants, by size and card (poly_setup)
-    own_ram = FAMILIES.get(a.family, {}).get("engine") == "poly"   # an OWN_PATH_FAMILIES name is not in FAMILIES
+    own_ram = FAMILIES.get(a.family, {}).get("engine") == "poly" or a.family in QWEN4_FAMILIES   # OWN_PATH_FAMILIES / QWEN4_FAMILIES are not in FAMILIES
     if ram < need - 4 and not a.check and not low_ok and not own_ram:
         # every model keeps ALL its experts in RAM (23+ GB); VRAM only holds a copy of the most-used ones, so a
         # bigger GPU does not lower this.  The owner's rule: a stop by default, a risk the user can take (--model
@@ -13674,6 +14088,12 @@ def main() -> int:
             for m, d in fd.get("models", {}).items():
                 any_fits = any_fits or poly_fits(d, ram, gpu["vram_gb"], hip)
                 say(f"  {fd['title']} {m}: {poly_verdict(d, ram, gpu['vram_gb'], hip, bool(fd.get('windows')))}")
+        for f, fd in QWEN4_FAMILIES.items():
+            for m, d in fd.get("models", {}).items():
+                q4_fits = ram >= d["ram_gb"]
+                any_fits = any_fits or q4_fits
+                q4_verdict = "fits" if q4_fits else f"needs ~{d['ram_gb']} GB of RAM"
+                say(f"  {fd['title']} {m}: {q4_verdict} ({d['download_gb']:.1f} GB download)")
         if not any_fits:
             # #977: every size says "does not fit", so the verdict says so too (and the exit code, for scripts). It only
             # reports: --model NAME --yes still installs one anyway.
@@ -13708,9 +14128,10 @@ def main() -> int:
                 + (f"   (recommended for Strix Halo: {STRIX_HALO_MODEL})" if f == rec_fam and rec_fam != fams[0] else ""))
         rest = [*(f for f in OWN_PATH_FAMILIES if not OWN_PATH_FAMILIES[f].get("feed")),
                 *(f for f in OWN_PATH_FAMILIES if OWN_PATH_FAMILIES[f].get("feed")), *feed_late,
-                *(f for f in HY4_FAMILIES if hy4_offered(a))]       # Hy4-Flash: listed where an engine, and files or a source, exist (hy4_offered)
+                *(f for f in HY4_FAMILIES if hy4_offered(a)),
+                *QWEN4_FAMILIES]
         for j, f in enumerate(rest, len(fams) + 1):    # families with an engine path of their own
-            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES}[f]
+            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **QWEN4_FAMILIES}[f]
             say(f"  {j}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}   [new]" + (f"   ({FEED_UNAVAILABLE[f]['reason']})" if f in FEED_UNAVAILABLE else ""))
         for u in FEED_UNAVAILABLE.values():            # a feed model this engine does not run: said, never offered (unless the owner's rule allows it, above)
             if not u.get("allowed"):
@@ -13724,6 +14145,8 @@ def main() -> int:
         return install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in HY4_FAMILIES:                         # Hy4-Flash: its own engine program (strata-hy4), its own files, its own steps 2-7
         return install_hy4_flash(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in QWEN4_FAMILIES:                       # Qwen4-35B-A3B: strata-poly engine (native 2-shard GGUF)
+        return install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, adopted)
     fam = FAMILIES[family]
     SHAPE_ENGINE.clear()
     if fam.get("shape"):                               # a feed model of its own shape: its own engine component (strata_control/shape_engine.py)

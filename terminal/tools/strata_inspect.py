@@ -41,6 +41,8 @@ PREVIEW_ARCHS = {"qwen35moe": "Qwen3.6-35B-A3B"}         # model families PolySt
 POLY_ARCHS = {"gemma4": "Gemma 4 26B-A4B", "glm5-next": "GLM 5.3 Flash", "glm5next": "GLM 5.3 Flash",
               "deepseek4": "DeepSeek V4 Flash", "lfm2moe": "LFM2.5-24B-A2B", "flint": "Flint 40B-A2.5B",
               "inkling2_loop": "Inkling 2 Mini", "inkling2": "Inkling 2 Mini"}
+# Qwen4-35B-A3B on strata-poly (distinguished from Qwen3.8-Flash-Next by embedding_length=2048, 40-41 blocks)
+SHAPE_ARCHS = {"q4_lite": "Qwen4-35B-A3B"}
 
 # the files setup installs: (family, model, ModelScope repository, file name prefix) - for --fingerprints
 KNOWN = [
@@ -83,6 +85,33 @@ def roles(tensors: list[dict]) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in sorted(out.items())}
 
 
+def detect_qwen4_shape(arch: str | None, tensors: list[dict], meta: dict | None = None) -> str | None:
+    """Distinguish Qwen4-35B-A3B (q4_lite: n_embd=2048, 40 trunk layers + optional MTP layer 40) from
+    Qwen3.8-Flash-Next (flash_next: n_embd=2560, 48 layers) when both carry general.architecture='qwen4exp'."""
+    if arch != ARCH:
+        return None
+    embd = meta.get("qwen4exp.embedding_length") if isinstance(meta, dict) else None
+    blocks = meta.get("qwen4exp.block_count") if isinstance(meta, dict) else None
+    if embd is None or blocks is None:
+        max_blk = -1
+        for t in tensors:
+            name = t.get("name", "")
+            m = re.match(r"^blk\.(\d+)\.", name)
+            if m:
+                max_blk = max(max_blk, int(m.group(1)))
+            if embd is None:
+                dims = t.get("dims")
+                if name == "output_norm.weight":
+                    embd = int(dims[0]) if dims else int(t.get("elements") or 0) or None
+                elif name in ("token_embd.weight", "blk.0.attn_norm.weight") and dims:
+                    embd = int(dims[0])
+        if blocks is None and max_blk >= 0:
+            blocks = max_blk + 1
+    if embd == 2048 and blocks in (40, 41):
+        return "q4_lite"
+    return None
+
+
 def fingerprint(arch: str | None, tensors: list[dict]) -> dict:
     """What the comparison needs from a model's shards: architecture, tensor count, bytes, routed experts' bytes per
     quantization type and their bits per weight."""
@@ -94,9 +123,13 @@ def fingerprint(arch: str | None, tensors: list[dict]) -> dict:
         if qs.category(t["name"]) == "routed experts":
             experts[t["type"]] += t["bytes"]
             exp_e += t["elements"]
-    return {"arch": arch, "tensors": n, "bytes": total_b, "expert_bytes": dict(sorted(experts.items())),
-            "experts_bpw": round(8 * sum(experts.values()) / exp_e, 3) if exp_e else None,
-            "bpw": round(8 * total_b / total_e, 3) if total_e else None, "roles": roles(tensors)}
+    out = {"arch": arch, "tensors": n, "bytes": total_b, "expert_bytes": dict(sorted(experts.items())),
+           "experts_bpw": round(8 * sum(experts.values()) / exp_e, 3) if exp_e else None,
+           "bpw": round(8 * total_b / total_e, 3) if total_e else None, "roles": roles(tensors)}
+    shape = detect_qwen4_shape(arch, tensors)
+    if shape is not None:
+        out["shape"] = shape
+    return out
 
 
 def load_fingerprints(path: Path = FINGERPRINTS) -> dict:
@@ -125,6 +158,10 @@ def verdict(fp: dict, table: dict) -> tuple[str, str]:
                if POLY_ARCHS[fp["arch"]] == "Inkling 2 Mini" else "give its folder with --gguf-dir")
         return "family", (f"{POLY_ARCHS[fp['arch']]} (architecture {fp['arch']!r}): PolyStrata runs it on the "
                           f"strata-poly engine; {how}")
+    if fp.get("shape") in SHAPE_ARCHS:
+        shape = fp["shape"]
+        return "family", (f"{SHAPE_ARCHS[shape]} (architecture {fp['arch']!r}, geometry {shape!r}): PolyStrata runs it "
+                          "on the strata-poly engine; install it with --family qwen4 or --custom-gguf <file>")
     if fp["arch"] != ARCH:
         return "no", f"not Qwen3.8-Flash-Next (architecture {fp['arch']!r}): PolyStrata runs only that model"
     exact = [k for k, v in known.items() if v["expert_bytes"] == fp["expert_bytes"] and v["bytes"] == fp["bytes"]

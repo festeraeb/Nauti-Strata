@@ -70,6 +70,10 @@ UD_SHARDS = {
 # Keep their files, revisions, sizes and checksums in setup.py's single catalog.
 # The native port is opt-in through --family; the existing Qwen3.8 defaults stay unchanged.
 MAC_POLY_FAMILIES = tuple(f for f, d in S.FAMILIES.items() if d.get("engine") == "poly")
+QWEN4_MAC_UNSUPPORTED = (
+    "Qwen4-35B-A3B on Apple Silicon Metal is not supported yet "
+    "(coming soon; Windows/Linux NVIDIA CUDA & AMD HIP are supported today)"
+)
 
 
 def smaller_model_catalog() -> dict:
@@ -715,7 +719,15 @@ def _feed_models(argv, interactive: bool) -> None:
 
 
 def main(argv=None) -> int:
-    given = argv if argv is not None else sys.argv[1:]
+    given = list(argv if argv is not None else sys.argv[1:])
+    peek = lambda flag: next((v.split("=", 1)[1] if v.startswith(flag + "=") else given[i + 1] if i + 1 < len(given) else None   # noqa: E731
+                              for i, v in enumerate(given) if v == flag or v.startswith(flag + "=")), None)
+    q4_fams = getattr(S, "QWEN4_FAMILIES", {})
+    q4_only_models = {m for f in q4_fams.values() for m in f.get("models", {})} - set(MAC_MODELS) - {
+        m for f in {**S.FAMILIES, **S.OWN_PATH_FAMILIES}.values() for m in f.get("models", {})
+    }
+    if peek("--family") in q4_fams or (not peek("--family") and peek("--model") in q4_only_models):
+        S.fail(QWEN4_MAC_UNSUPPORTED)
     _feed_models(argv, not any(x in given for x in ("--yes", "--model", "--check", "--family")) and ("--setup" in given or not mac_configs()))   # (a plain start of an installed model reads nothing)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--list-models", action="store_true",

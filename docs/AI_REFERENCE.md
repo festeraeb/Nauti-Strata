@@ -41,6 +41,7 @@ The installer's `--family` names (`START-HERE.bat --help`). Each model's sizes, 
 | Kolibri 1 | `strata-poly` | `kolibri` | [kolibri.md](models/kolibri.md) |
 | Ornith 1.5 122B (offered, not in the README's list) | `strata-poly` | `ornith122` | [ORNITH.md](ORNITH.md) |
 | Qwen3.6-35B-A3B on the Strata project's engine | `strata` | `qwen36-strata` | [QWEN36.md](QWEN36.md) |
+| Qwen4-35B-A3B (Windows/Linux CUDA & HIP; macOS Metal coming soon) | `strata-poly` | `qwen4` | [qwen4.md](models/qwen4.md) |
 
 Coder, Swift, Gyro, NVFP4 and OrcaRouter are Qwen3.8-Flash-Next variants, not separate models. `qwen36` and
 `qwen36-strata` are the same model on the two engines ([BACKENDS.md](BACKENDS.md#qwen36-on-two-engines)).
@@ -85,6 +86,7 @@ models of `strata-poly` are in the README's "Which model should I pick?" table a
 | Qwen3.8-Flash-Next | OrcaRouter Uncensored | Manual conversion | IQ3_XXS; not an installer menu choice ([ORCA.md](ORCA.md)) |
 | Qwen3.6-35B-A3B | Unsloth, on `strata-poly` | `qwen36` | UD-Q3_K_M, UD-Q2_K_XL, UD-Q4_K_M |
 | Qwen3.6-35B-A3B | Unsloth, on the Strata project's engine | `qwen36-strata` | UD-Q4_K_XL, UD-Q6_K_XL, Q8_0 |
+| Qwen4-35B-A3B | Unsloth Dynamic, on `strata-poly` (CUDA & HIP; Metal coming soon) | `qwen4` | UD-IQ2_XS, UD-Q2_K_XL, UD-Q3_K_XL, UD-IQ4_XS, UD-Q4_K_XL, UD-Q6_K_XL, UD-Q8_K_XL (benchmarks TBD) |
 
 ## Hardware and sizing
 

@@ -569,11 +569,15 @@ def inkling_template_kwargs(kwargs: dict, default=0.4) -> dict:
     return {**rest, "reasoning_effort": level}
 
 
-def closed_with(text: str, think_end: str) -> str:
+def closed_with(text: str, think_end: str, compact: bool = False) -> str:
     """REASONING_CLOSE or REASONING_WRAP_UP for a model whose thinking ends with think_end (OutputParser).  Gemma 4
     ends it with <channel|>, its answer right after: a </think> there is text inside the thought, and the model
-    thought on until max_tokens (Discussion 60)."""
-    return text if think_end == THINK_END else text.replace(THINK_END + "\n\n", think_end)
+    thought on until max_tokens (Discussion 60).  Qwen4 uses compact `</think>` with no newline padding."""
+    if think_end != THINK_END:
+        return text.replace(THINK_END + "\n\n", think_end)
+    if compact:
+        return text.replace("\n" + THINK_END + "\n\n", THINK_END).replace(THINK_END + "\n\n", THINK_END)
+    return text
 
 
 # #4271: a streaming client that stops reading (a hung process, a network that dropped) leaves the thread that writes to
@@ -4267,29 +4271,53 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     # guesses ahead. ONE drafter per run: DFlash2 alone (no --mtp, --draft-fallback none) or the MTP alone (no DFlash2 option). Auto is DFlash2 where the engine
     # has it, on one card and on a layer split over several cards. A choice that cannot be applied (no drafter file yet, several requests at once) starts the other one if it is on this computer,
     # else none, and says why in the engine's /metrics ("drafting_note"). The start never downloads.
-    shaped = {**cfg, "args": args, **({"user_args": mine} if mine else {})}
+    poly = poly_engine(cfg)
     backend, archs = drafting.hardware_for(cfg.get("backend"))   # #5109: the config's engine family, not an idle card of another vendor
     parallel_n = cfg.get("parallel")
-    decision = drafting.apply(shaped, klass=drafting.card_class(archs) if archs else drafting_card_class(), data_dir=drafting.data_dir_of(args), backend=backend, archs=archs,
-                              vram_mib=drafting_vram_mib(cfg, backend, archs),
-                              slots=parallel_n if isinstance(parallel_n, int) and not isinstance(parallel_n, bool) else 0,
-                              engine=engine_binary(exe, cfg) if exe else exe,
-                              stages=len(gpu_list(cfg)) if layer_split_of(cfg) else 1)
-    args = shaped["args"]
-    if announce:
-        drafting.remember_note(decision.note)
-        if decision.note:
-            print(f"[strata] {drafting.line(decision.drafter, decision.note)}", flush=True)
-            hint = drafting.fetch_hint(decision, model_name=cfg.get("model_name"), backend=backend, archs=archs, data_dir=drafting.data_dir_of(args), args=args,
-                                       vram_mib=drafting_vram_mib(cfg, backend, archs))
-            if hint:
-                print(f"[strata] {hint}", flush=True)
-        elif decision.flags and drafting.slot_drafts_run(args, parallel_n, layer_split_of(cfg)):
-            print(f"[strata] {drafting.SLOT_DRAFTS_LINE}", flush=True)
-        elif decision.flags:
-            print(f"[strata] drafting: DFlash2 alone ({' '.join(decision.flags[:2])}, --draft-conf {args[args.index('--draft-conf') + 1] if '--draft-conf' in args else '-'})", flush=True)
-        if decision.vocab:                                   # log only (a support log shows which draft vocabulary was used and why)
-            print(f"[strata] drafting: {decision.vocab}", flush=True)
+    if poly:
+        # strata-poly manages its own embedded MTP (--no-draft) and external drafter (--draft-model, e.g. Inkling
+        # DSpark / Qwen4 DFlash2 safetensors); Flash-Next's drafting.apply() would strip --draft-model as unsupported.
+        asked = drafting.normalize(cfg.get("drafting"))
+        if asked == "off" or cfg.get("mtp") is False:
+            args = drafting.strip_draft_flags(args)
+            if "--no-draft" not in args:
+                args.append("--no-draft")
+            decision = drafting.Decision(asked, "off")
+        elif asked == "mtp":
+            # Explicit override to embedded MTP: strip a DFlash2 --draft-model (safetensors or Qwen4 non-GGUF)
+            # and drop any stale --no-draft so strata-poly falls back to its native embedded MTP layer.
+            dm = None
+            if "--draft-model" in args and args.index("--draft-model") + 1 < len(args):
+                dm = str(args[args.index("--draft-model") + 1])
+            if dm and (dm.lower().endswith(".safetensors")
+                       or (cfg.get("arch") == "qwen4exp" and not dm.lower().endswith(".gguf"))):
+                args = drafting.strip_draft_flags(args)
+            args = [x for x in args if x != "--no-draft"]
+            decision = drafting.Decision(asked, "mtp")
+        else:
+            decision = drafting.Decision(asked, "dflash2" if asked == "dflash2" and "--draft-model" in args else "mtp")
+    else:
+        shaped = {**cfg, "args": args, **({"user_args": mine} if mine else {})}
+        decision = drafting.apply(shaped, klass=drafting.card_class(archs) if archs else drafting_card_class(), data_dir=drafting.data_dir_of(args), backend=backend, archs=archs,
+                                  vram_mib=drafting_vram_mib(cfg, backend, archs),
+                                  slots=parallel_n if isinstance(parallel_n, int) and not isinstance(parallel_n, bool) else 0,
+                                  engine=engine_binary(exe, cfg) if exe else exe,
+                                  stages=len(gpu_list(cfg)) if layer_split_of(cfg) else 1)
+        args = shaped["args"]
+        if announce:
+            drafting.remember_note(decision.note)
+            if decision.note:
+                print(f"[strata] {drafting.line(decision.drafter, decision.note)}", flush=True)
+                hint = drafting.fetch_hint(decision, model_name=cfg.get("model_name"), backend=backend, archs=archs, data_dir=drafting.data_dir_of(args), args=args,
+                                           vram_mib=drafting_vram_mib(cfg, backend, archs))
+                if hint:
+                    print(f"[strata] {hint}", flush=True)
+            elif decision.flags and drafting.slot_drafts_run(args, parallel_n, layer_split_of(cfg)):
+                print(f"[strata] {drafting.SLOT_DRAFTS_LINE}", flush=True)
+            elif decision.flags:
+                print(f"[strata] drafting: DFlash2 alone ({' '.join(decision.flags[:2])}, --draft-conf {args[args.index('--draft-conf') + 1] if '--draft-conf' in args else '-'})", flush=True)
+            if decision.vocab:                                   # log only (a support log shows which draft vocabulary was used and why)
+                print(f"[strata] drafting: {decision.vocab}", flush=True)
     # A card that is short of VRAM for this start (a single request on a small card, or "parallel" 2 or more, every request slot a session of its own) gets work moved off
     # the GPU, never a smaller context and never fewer requests (owner, 2026-11-02): a smaller KV window on CUDA, a smaller prompt chunk and reserve on Arc, and the
     # engine sizes the rest; one plain note says it is slower (strata_control/vram_fit.py fit_start).  The person's own values are kept.  Nothing changes without one
@@ -4934,6 +4962,10 @@ class Service:
     def _read_tokenizer(self, tokenizer) -> None:
         """What the model's tokenizer says of the model: the texts that stay text inside a message, the tokens that
         end a reply, and how it writes a tool call."""
+        with self._prompt_cache_lock:
+            self._exact_prompt_cache.clear()
+            self._render_inc_cache.clear()
+            self._tpl_const_cache.clear()
         self.parser_cls = parser_for_template(getattr(self.template, "source", None))   # reads the model's output (reasoning, content, tool calls): by the template's tool-call form
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))
         im_end = tokenizer.encode(IM_END, parse_special=True)
@@ -4961,6 +4993,8 @@ class Service:
             if key in special}
         # how the model writes a tool call (serve/frontend.py's OutputParser)
         pre = getattr(tokenizer, "pre", "")
+        self.compact_think = bool(getattr(self.template, "compact_think", False))
+        self.qwen4 = (pre == "qwen4") or bool(getattr(self.template, "_is_qwen4", False))
         self.call_format = "glm" if pre in ("glm4", "glm5", "flint", "laguna") else "gemma" if pre == "gemma4" else \
             "dsml" if pre in ("joyai-llm", "deepseek-v3") else "lfm2" if pre == "lfm2" else \
             "inkling" if pre == "inkling2" else "function"
@@ -4969,7 +5003,8 @@ class Service:
             self.parser_cls = InklingOutputParser
             self.text_open_ids = tokenizer.encode(INK_TEXT_OPEN, parse_special=True)
             self._force_text = inkling_forced_call
-        self.set_family("hy4" if self.hy4 else "inkling" if self.call_format == "inkling" else None)
+        self.set_family("hy4" if self.hy4 else "inkling" if self.call_format == "inkling"
+                        else "qwen4" if self.qwen4 else None)
         openers = TURN_OPENERS_OF_PRE.get(pre) or TURN_OPENERS[self.call_format]
         # templates that read a tool as OpenAI sends it, {"type": "function", "function": {...}}: Gemma's and DeepSeek's
         # look inside it, and Laguna's prints it whole (vLLM and llama.cpp give it the request's tools as they are)
@@ -5644,7 +5679,7 @@ class Service:
         try:
             self.shared = clean_shared_defaults(
                 json.loads(Path(self.shared_path).read_text(encoding="utf-8")),
-                hy4=self.hy4, inkling=self.call_format == "inkling")
+                hy4=self.hy4, inkling=self.call_format == "inkling", qwen4=self.qwen4)
             if self.shared:
                 print("[strata] other apps use the settings: " +
                       ", ".join(f"{k}={v}" for k, v in self.shared.items()), flush=True)
@@ -6206,7 +6241,8 @@ class Service:
 
     def set_shared(self, defaults) -> dict:
         """The settings every client gets for what it leaves out; {} / None = clients use their own again."""
-        self.shared = clean_shared_defaults(defaults, hy4=self.hy4, inkling=self.call_format == "inkling")
+        self.shared = clean_shared_defaults(defaults, hy4=self.hy4, inkling=self.call_format == "inkling",
+                                            qwen4=self.qwen4)
         if self.shared_path:
             try:
                 if self.shared:
@@ -6243,7 +6279,7 @@ class Service:
                         "enable_thinking" not in ctk and "reasoning_effort" not in ctk:
                     req["reasoning_effort"] = effort
             elif not req.get("thinking") and not req.get("output_config"):
-                if effort == "none" or effort == 0:
+                if effort in ("none", "off") or effort == 0:
                     req["thinking"] = {"type": "disabled"}
                 else:                       # "thinking" too: under "on_request" an effort alone does not think
                     req["thinking"], req["output_config"] = {"type": "adaptive"}, {"effort": effort}
@@ -6506,8 +6542,12 @@ class Service:
             while len(cache) > limit:
                 cache.popitem(last=False)
 
+    def _prompt_cache_scope(self) -> tuple:
+        """Model + template + tokenizer identity so prompt/template caches never cross-pollinate on switch (#415)."""
+        return (self.model, id(self.template), id(self.tok))
+
     def _inkling_effort_banner(self, ink_kw: dict) -> str:
-        ckey = ("inkling_banner", tuple(sorted(ink_kw.items())))
+        ckey = ("inkling_banner", self.model, id(self.template), tuple(sorted(ink_kw.items())))
         banner = self._tpl_const_cache.get(ckey)
         if banner is None:
             probe = self.template.render([{"role": "user", "content": ""}], tools=None, **ink_kw)
@@ -6517,7 +6557,7 @@ class Service:
         return banner
 
     def _qwen_const_parts(self, kw_no_agp: dict) -> tuple[str, str]:
-        ckey = ("qwen_const", _freeze_val(sorted(kw_no_agp.items())))
+        ckey = ("qwen_const", self.model, id(self.template), _freeze_val(sorted(kw_no_agp.items())))
         got = self._tpl_const_cache.get(ckey)
         if got is None:
             sentinel = [{"role": "user", "content": "__STRATA_SENTINEL__"}]
@@ -6532,7 +6572,7 @@ class Service:
         filtered = _filter_empty_turns(messages)
         ink_kw = inkling_template_kwargs(kwargs, default=self.inkling_default_effort())
         tools_key = _freeze_val(tools) if tools else ()
-        eff_key = (tools_key, _freeze_val(sorted(ink_kw.items())))
+        eff_key = (self.model, id(self.template), tools_key, _freeze_val(sorted(ink_kw.items())))
         n_msg = len(filtered)
         hit = None
         if self._render_inc_cache is not None:
@@ -6588,11 +6628,12 @@ class Service:
         filtered = _filter_empty_turns(messages)
         kw_no_agp = {k: v for k, v in kw.items() if k != "add_generation_prompt"}
         tools_key = _freeze_val(tools) if tools else ()
-        preserve = bool(kw_no_agp.get("preserve_thinking"))
+        preserve = (kw_no_agp.get("preserve_thinking") is not False) if self.qwen4 else bool(kw_no_agp.get("preserve_thinking"))
         # Only cache immutable prefix when preserve_thinking is explicitly present or not using template default True
-        # (both qwen36 and serve/chat_template.jinja keep preserve=True when preserve_thinking=True, and
-        # boundary K = last_query_index + 1 ending on a non-tool_response user message works for both!).
-        cache_key = ("qwen", tools_key, _freeze_val(sorted(kw_no_agp.items())))
+        # (both qwen36 and serve/chat_template.jinja keep preserve=True when preserve_thinking=True; Qwen4 defaults
+        # preserve_thinking=True and also reorders tool-result runs against the preceding assistant's tool_calls, so
+        # we never split an incremental suffix starting on a tool message).
+        cache_key = ("qwen", self.model, id(self.template), tools_key, _freeze_val(sorted(kw_no_agp.items())))
         n_msg = len(filtered)
         num_sys = 0
         while num_sys < n_msg and isinstance(filtered[num_sys], dict) and filtered[num_sys].get("role") in ("system", "developer"):
@@ -6612,7 +6653,9 @@ class Service:
         if hit is not None:
             k_len, prefix_no_agp = hit
             last_m = filtered[k_len - 1]
-            if isinstance(last_m, dict) and last_m.get("role") != "tool" and not any(
+            if isinstance(last_m, dict) and last_m.get("role") != "tool" \
+                    and not (isinstance(filtered[k_len], dict) and filtered[k_len].get("role") == "tool") \
+                    and not any(
                 isinstance(m, dict) and m.get("role") in ("system", "developer") for m in filtered[k_len:]
             ):
                 if preserve or (last_m.get("role") == "user" and not (
@@ -6653,11 +6696,15 @@ class Service:
         if self.hy4:                                   # Hy4's template reads reasoning_effort no_think | high | max (serve/hy4_dialect.py)
             return self.template.render(messages, tools=tools, **hy4_dialect.template_kwargs(kwargs))
         effort = kwargs.get("reasoning_effort")
-        off = kwargs.get("enable_thinking") is False
+        off = kwargs.get("enable_thinking") is False or str(effort or "").strip().lower() in ("off", "none")
         # said either way: Gemma's template thinks only when told to, the others unless told not to.  The config's
         # preserve_thinking is the default; a request's chat_template_kwargs can still turn it off.
         kwargs = {**self.template_tokens, **({"preserve_thinking": True} if self.preserve_thinking else {}), **kwargs,
                   "enable_thinking": not off}
+        if off:
+            kwargs.pop("reasoning_effort", None)
+        elif self.qwen4 and kwargs.get("reasoning_effort") == "medium":
+            kwargs["reasoning_effort"] = "high"
         if self.openai_tools and tools:   # their templates read a tool as OpenAI sends it (_read_tokenizer())
             tools = [{"type": "function", "function": t} for t in tools]
         if self.call_format == "inkling":
@@ -6703,7 +6750,7 @@ class Service:
         A control token's text (<|im_start|>, <|im_end|>, <|endoftext|>, ...) inside a message is text as well: only
         the control tokens the template writes are control tokens.  `store=False` (a token count) reuses the kept
         prompts without adding or replacing one."""
-        exact_key = (_freeze_val(messages), _freeze_val(tools), _freeze_val(kwargs),
+        exact_key = (self._prompt_cache_scope(), _freeze_val(messages), _freeze_val(tools), _freeze_val(kwargs),
                      bool(self.effort_end), bool(self.preserve_thinking))
         with self._prompt_cache_lock:
             hit = self._exact_prompt_cache.get(exact_key)
@@ -6712,7 +6759,8 @@ class Service:
                 if self.prompts is not None:
                     self.prompts.last_reused = hit[1]
                 return list(hit[0])
-        marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
+        marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals,
+                                                            keep_tool_wrap=not self.qwen4)
         prompt = self.render_prompt(marked, marked_tools, kwargs)
         plain = ()
         if changed:
@@ -6863,7 +6911,9 @@ class Service:
         if self.drop_oldest:
             messages, ids = self.drop_oldest_turns(messages, tools, kwargs, ids, max_new)
             encoded_ids = ids
-        if force and kwargs.get("enable_thinking", True) is False:
+        thinking_on = (kwargs.get("enable_thinking", True) is not False
+                       and str(kwargs.get("reasoning_effort") or "").strip().lower() not in ("off", "none"))
+        if force and not thinking_on:
             # (Inkling 2: the forced call is the reply's block, in place of the text block render_prompt() opened)
             if self.text_open_ids and ids[-len(self.text_open_ids):] == self.text_open_ids:
                 ids = ids[:-len(self.text_open_ids)]
@@ -6963,7 +7013,7 @@ class Service:
                     raise ContextOverflow("request exceeds the context window: "
                                           f"pinned prefix ({len(prefix_ids)} tokens) exceeds context ({ctx})",
                                           prompt=len(prefix_ids), context=ctx)
-                return ids, kwargs.get("enable_thinking", True) is not False, 0
+                return ids, thinking_on, 0
         room = ctx - CTX_SLACK - len(ids)
         fit = self.fit_max_tokens or self.drop_oldest
         if max_new is None or max_new <= 0 or (fit and room < 1):
@@ -7024,15 +7074,16 @@ class Service:
                     write_temporary(combined, [p for p, _ in encoded])
         if req is not None and req.get("strata_prefix") is not None:
             req["strata_prefix"] = self.resolve_prefix(req["strata_prefix"], messages, tools, kwargs, ids, bool(images))
-        return ids, kwargs.get("enable_thinking", True) is not False, max_new
+        return ids, thinking_on, max_new
 
     PREFIX_END = "\u0001strata-prefix-end\u0001"          # marks where a message's shared part ends in the rendered prompt
 
     def _head_prefix_ids(self, head_msgs, tools, kwargs, strip_inkling_effort: bool = False) -> list[int]:
         """Token ids for rendered `head_msgs` + `tools`, trimmed at `PREFIX_END` (and Inkling 2's effort turn)."""
-        marked, marked_tools, changed = mark_think_literals(head_msgs, tools, self.literals)
+        marked, marked_tools, changed = mark_think_literals(head_msgs, tools, self.literals,
+                                                            keep_tool_wrap=not self.qwen4)
         effort = kwargs.get("reasoning_effort")
-        off = kwargs.get("enable_thinking") is False
+        off = kwargs.get("enable_thinking") is False or str(effort or "").strip().lower() in ("off", "none")
         kw = ({k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
               if self.effort_end and (off or effort not in (None, "", "xhigh", "high")) else dict(kwargs))
         if self.call_format == "inkling":
@@ -7042,6 +7093,10 @@ class Service:
         else:
             kw = {**self.template_tokens, **({"preserve_thinking": True} if self.preserve_thinking else {}), **kw,
                   "enable_thinking": not off}
+            if off:
+                kw.pop("reasoning_effort", None)
+            elif self.qwen4 and kw.get("reasoning_effort") == "medium":
+                kw["reasoning_effort"] = "high"
         if self.openai_tools and marked_tools:
             marked_tools = [{"type": "function", "function": t} for t in marked_tools]
         kw["add_generation_prompt"] = False
@@ -7430,7 +7485,7 @@ class Service:
         parser = self.parser_cls(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
                                  recover=self.tool_call_recovery, declared_only=declared_only,
                                  deferred=deferred or self.undeclared_tool_calls == "call",   # #4622: opt-in, as for a deferred tool
-                                 call_format=self.call_format, opened=opened)
+                                 call_format=self.call_format, opened=opened, compact_think=self.compact_think)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
@@ -7442,7 +7497,7 @@ class Service:
                     if isinstance(t, dict) and isinstance(t.get("name"), str)]
         # (a): armed for a request with tools, on the template's own call form (the Qwen form; a JSON-form parser or another
         # family keeps sending the text as it is)
-        hold = ToolMarkupHold(bool(self.tool_markup_retry and declared and self.family is None
+        hold = ToolMarkupHold(bool(self.tool_markup_retry and declared and self.family in (None, "qwen4")
                                    and self.parser_cls is OutputParser))
         parser_done, markup_retried = False, None
 
@@ -7808,7 +7863,8 @@ class Service:
                             # #1053: the model wrote its reasoning and stopped before </think>: the client would get
                             # an empty answer.  Close the thinking once and let it answer.
                             close_retried = True
-                            extra = self.tok.encode(closed_with(REASONING_CLOSE, parser.think_end), parse_special=True)
+                            extra = self.tok.encode(closed_with(REASONING_CLOSE, parser.think_end,
+                                                                compact=self.compact_think), parse_special=True)
                             if max_new - n - len(extra) >= 1:
                                 print("[strata] the reply ended inside its thinking with no answer: closing the "
                                       "thinking once and continuing (reasoning_close_retry)", flush=True)
@@ -7845,8 +7901,9 @@ class Service:
                                 kind = "rejected" if names else dead[1]
                                 near = closest_declared(names[0], declared) if names else None
                                 note = tool_retry_note(kind, names[:3], declared, near)
+                                think_off = "<think></think>" if self.compact_think else "<think>\n\n</think>\n\n"
                                 extra = self.tok.encode(IM_END + "\n<|im_start|>user\n" + note + IM_END
-                                                        + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+                                                        + "\n<|im_start|>assistant\n" + think_off
                                                         + (forced_text or ""), parse_special=True)
                                 if max_new - n - len(extra) >= TOOL_RETRY_MIN_ROOM:
                                     dropped = hold.drop()
@@ -7867,7 +7924,8 @@ class Service:
                                                              stream_tools=True, recover=self.tool_call_recovery,
                                                              declared_only=declared_only,
                                                              deferred=deferred or self.undeclared_tool_calls == "call",
-                                                             call_format=self.call_format)
+                                                             call_format=self.call_format,
+                                                             compact_think=self.compact_think)
                                     detok, tail, parser_done, force, budget = Detokenizer(self.tok), "", False, None, None
                                     if forced_text:     # a forced call (tool_choice): its opening again, read as
                                         for ev in cut(parser.feed(forced_text)):     # if the model had written it
@@ -7891,7 +7949,8 @@ class Service:
                                 text = (REASONING_WRAP_UP.partition("\n" + THINK_END)[0] + INK_END
                                         + (force or INK_MSG))
                             else:
-                                text = closed_with(REASONING_WRAP_UP, parser.think_end) + (force or "")
+                                text = closed_with(REASONING_WRAP_UP, parser.think_end,
+                                                   compact=self.compact_think) + (force or "")
                         elif self.call_format == "inkling":     # a block of its own: no blank line before it
                             text = force
                         else:
@@ -10686,8 +10745,11 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
     if cfg.get("reasoning_effort") is not None:        # #1641: the thinking level of requests that name none
         is_ink = ("inkling" in str(cfg.get("model_name") or "").lower()
                   or any("inkling" in str(x).lower() for x in (cfg.get("args") or ())))
+        is_q4 = ("qwen4" in str(cfg.get("model_name") or "").lower()
+                 or (poly_engine(cfg) and cfg.get("arch") == "qwen4exp")
+                 or any("qwen4" in str(x).lower() for x in (cfg.get("args") or ())))
         effort = clean_shared_defaults({"reasoning_effort": cfg["reasoning_effort"]},
-                                       hy4=hy4_kind.is_hy4(cfg), inkling=is_ink).get("reasoning_effort")
+                                       hy4=hy4_kind.is_hy4(cfg), inkling=is_ink, qwen4=is_q4).get("reasoning_effort")
     mode = str(cfg.get("anthropic_thinking") or "model")   # #278: "on_request" = only when the request asks
     if mode not in ("model", "on_request"):
         raise ValueError(f"anthropic_thinking must be \"model\" or \"on_request\", not {mode!r}")
@@ -10739,9 +10801,11 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "before_load_ignore_failure": cfg.get("before_load_ignore_failure") is True,
         "before_load_strict": cfg.get("before_load_strict") is True,
         "memory_debug": bool(os.environ.get("STRATA_MEMORY_DEBUG")) or cfg.get("memory_debug") is True,
-        # 0.1.45: the model card's sampling (MODEL_CARD_SAMPLING) for the Strata project's families; the models on
-        # strata-poly have no "arch" and keep their own defaults
-        "model_arch": None if poly_engine(cfg) else cfg.get("arch") or "qwen4exp",
+        # 0.1.45: the model card's sampling (MODEL_CARD_SAMPLING) for the Strata project's families and Qwen4 on
+        # strata-poly (which declares "arch": "qwen4exp"); other models on strata-poly have no "arch" and keep
+        # their own defaults
+        "model_arch": "qwen4exp" if cfg.get("arch") == "qwen4exp" else (
+            None if poly_engine(cfg) else cfg.get("arch") or "qwen4exp"),
         "answer_room": cfg.get("answer_room") is not False,                 # 0.1.45: see ANSWER_ROOM_MIN_CAP
     }
 
@@ -11305,7 +11369,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.queue_timeout_s = float(queue_timeout) if queue_timeout is not None else None
     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
         svc.model_arch = cfg.get("arch") or "qwen4exp"
-        svc.set_family("hy4" if svc.hy4 else "inkling" if svc.call_format == "inkling" else None)
+        svc.set_family("hy4" if svc.hy4 else "inkling" if svc.call_format == "inkling"
+                       else "qwen4" if svc.qwen4 else None)
         if svc.hy4:
             svc._force_text = hy4_dialect.force_text
         requested = cfg.get("parallel")
@@ -11324,7 +11389,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     # some of the same attributes from the config as the Strata project's server does
     svc.overrides, svc.cfg_overrides = overrides, cfg_overrides
     svc.apply_settings(settings)                        # (the lines below say some of them; applied again before serve())
-    if a.engine != "strata" or poly_engine(cfg):        # the mock engine and strata-poly's models: no model card's sampling
+    if a.engine != "strata" or (poly_engine(cfg) and cfg.get("arch") != "qwen4exp"):
         svc.model_arch = None
     svc.answer_room = cfg.get("answer_room") is not False
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default

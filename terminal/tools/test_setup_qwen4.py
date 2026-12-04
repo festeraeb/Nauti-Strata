@@ -1,0 +1,369 @@
+"""Tests for Qwen4-35B-A3B on strata-poly (--family qwen4, pinned Unsloth 2-shard GGUF & DFlash2 hashes,
+strata-poly installer config, shard-2 PLE hardlink reuse, --inspect / --custom-gguf, and
+strata_control.models.plan_import). No GPU or network needed.
+
+    python -m pytest terminal/tools/test_setup_qwen4.py
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import re
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+import setup  # noqa: E402
+import strata_inspect as SI  # noqa: E402
+from strata_control import drafting, gguf_preflight, models as sc_models  # noqa: E402
+from serve import server as S  # noqa: E402
+
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+GPU_NV = {"index": 0, "name": "RTX 4090", "vram_gb": 24.0, "arch": 89, "driver": "581.57", "count": 1}
+GPU_AMD = {"index": 0, "name": "Radeon RX 9070 XT", "vram_gb": 16.0, "arch": "gfx1201", "archs": ["gfx1201"], "count": 1}
+
+
+def quiet(fn, *args, **kw):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        return fn(*args, **kw), out.getvalue()
+
+
+def _gguf_str(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return struct.pack("<Q", len(b)) + b
+
+
+def _write_synthetic_gguf(
+    path: Path,
+    *,
+    arch: str = "qwen4exp",
+    embd: int = 2048,
+    blocks: int = 41,
+    nextn: int = 1,
+    experts: int = 256,
+    pre: str = "qwen4",
+    include_merges: bool = True,
+) -> None:
+    """Write a minimal valid GGUF v3 file with bounded metadata + small F32/Q8_0 tensors for inspect & preflight tests."""
+    kvs: list[tuple[str, int, bytes]] = [
+        ("general.architecture", 8, _gguf_str(arch)),
+        ("general.alignment", 4, struct.pack("<I", 32)),
+        (f"{arch}.embedding_length", 4, struct.pack("<I", embd)),
+        (f"{arch}.block_count", 4, struct.pack("<I", blocks)),
+        (f"{arch}.expert_count", 4, struct.pack("<I", experts)),
+        ("tokenizer.ggml.model", 8, _gguf_str("gpt2")),
+        ("tokenizer.ggml.pre", 8, _gguf_str(pre)),
+        ("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, 2) + _gguf_str("a") + _gguf_str("b")),
+    ]
+    if nextn:
+        kvs.append((f"{arch}.nextn_predict_layers", 4, struct.pack("<I", nextn)))
+    if include_merges:
+        kvs.append(("tokenizer.ggml.merges", 9, struct.pack("<IQ", 8, 1) + _gguf_str("a b")))
+
+    last_blk = blocks - 1
+    tensor_specs = [
+        ("output_norm.weight", [embd], 0, embd * 4),
+        ("blk.0.ffn_gate_exps.weight", [32, 1, 1], 8, 34),
+        (f"blk.{last_blk}.ffn_gate_exps.weight", [32, 1, 1], 8, 34),
+    ]
+    buf = bytearray()
+    buf += b"GGUF" + struct.pack("<IQQ", 3, len(tensor_specs), len(kvs))
+    for k, vtype, raw in kvs:
+        buf += _gguf_str(k) + struct.pack("<I", vtype) + raw
+    off = 0
+    payload = bytearray()
+    for name, dims, ttype, nbytes in tensor_specs:
+        buf += _gguf_str(name) + struct.pack("<I", len(dims))
+        for d in dims:
+            buf += struct.pack("<Q", d)
+        buf += struct.pack("<IQ", ttype, off)
+        payload += b"\x00" * nbytes
+        pad = (-nbytes) % 32
+        payload += b"\x00" * pad
+        off += nbytes + pad
+    pad_hdr = (-len(buf)) % 32
+    buf += b"\x00" * pad_hdr
+    buf += payload
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(buf))
+
+
+class Qwen4CatalogAndPins(unittest.TestCase):
+    def test_qwen4_is_isolated_from_pinned_tables_and_uses_strata_poly(self):
+        self.assertNotIn("qwen4", setup.FAMILIES)
+        self.assertNotIn("qwen4", setup.OWN_PATH_FAMILIES)
+        self.assertIn("qwen4", setup.QWEN4_FAMILIES)
+        self.assertEqual(setup.QWEN4_FAMILIES["qwen4"]["engine"], "poly")
+        self.assertFalse(hasattr(setup, "ENGINE_Q4_LITE_DIR"))
+        self.assertFalse(hasattr(setup, "get_q4_lite_prebuilt"))
+
+    def test_revisions_and_all_file_pins_are_valid(self):
+        fam = setup.QWEN4_FAMILIES["qwen4"]
+        self.assertRegex(setup.HF_REVISIONS[setup.QWEN4_REPO], HEX40)
+        self.assertRegex(setup.HF_REVISIONS[setup.QWEN4_DFLASH2_REPO], HEX40)
+        self.assertIn(setup.QWEN4_REPO, setup.REPO_PINS)
+        self.assertIn(setup.QWEN4_DFLASH2_REPO, setup.REPO_PINS)
+        self.assertEqual(fam["arch"], "qwen4exp")
+        self.assertEqual(fam["tag"], "qwen4-")
+
+        for m in ("UD-IQ2_XS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-IQ4_XS", "UD-Q4_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL"):
+            self.assertIn(m, fam["models"])
+            for i in (1, 2):
+                fname = fam["file"].format(q=m, i=i)
+                self.assertIn(fname, fam["sha256"])
+                sz, sha = fam["sha256"][fname]
+                self.assertGreater(sz, 10_000_000_000)
+                self.assertRegex(sha, HEX64)
+                url = fam["hf"].format(q=m) + fname
+                self.assertEqual(setup.file_pin(url), (sz, sha))
+
+        # Shared 11.52 GB IQ4_NL PLE shard across UD-IQ2_XS..UD-Q4_K_XL
+        iq4_ple = {fam["sha256"][fam["file"].format(q=m, i=2)]
+                   for m in ("UD-IQ2_XS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-IQ4_XS", "UD-Q4_K_XL")}
+        self.assertEqual(len(iq4_ple), 1)
+        # Shared 21.76 GB Q8_0 PLE shard across UD-Q6_K_XL & UD-Q8_K_XL
+        q8_ple = {fam["sha256"][fam["file"].format(q=m, i=2)] for m in ("UD-Q6_K_XL", "UD-Q8_K_XL")}
+        self.assertEqual(len(q8_ple), 1)
+        self.assertNotEqual(iq4_ple, q8_ple)
+
+        # Vision mmproj, optional standalone MTP, and DFlash2 drafter pins (verified LF bytes for config.json)
+        self.assertEqual(setup.file_pin(fam["mmproj_hf"] + fam["mmproj"])[0], 902822144)
+        self.assertEqual(setup.file_pin(fam["mtp_hf"] + fam["mtp_file"])[0], 2006805984)
+        self.assertEqual(
+            setup.file_pin(fam["dflash2_hf"] + "config.json"),
+            (2072, "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"),
+        )
+        self.assertEqual(
+            setup.file_pin(fam["dflash2_hf"] + "model.safetensors"),
+            (790326352, "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"),
+        )
+
+    def test_recommended_size_by_ram(self):
+        fam = setup.QWEN4_FAMILIES["qwen4"]
+        self.assertEqual(setup.qwen4_recommended_size(fam, 16.0), "UD-IQ2_XS")
+        self.assertEqual(setup.qwen4_recommended_size(fam, 20.0), "UD-Q2_K_XL")
+        self.assertEqual(setup.qwen4_recommended_size(fam, 24.0), "UD-Q3_K_XL")
+        self.assertEqual(setup.qwen4_recommended_size(fam, 32.0), "UD-Q4_K_XL")
+        self.assertEqual(setup.qwen4_recommended_size(fam, 64.0), "UD-Q4_K_XL")
+
+
+class Qwen4InspectCustomGgufAndPreflight(unittest.TestCase):
+    def test_inspect_and_plan_import_identify_qwen4_on_strata_poly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q4 = Path(tmp) / "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+            fn = Path(tmp) / "Qwen3.8-Flash-Next-Q2_0-00001-of-00002.gguf"
+            _write_synthetic_gguf(q4, embd=2048, blocks=41, nextn=1, experts=256, pre="qwen4")
+            _write_synthetic_gguf(fn, embd=2560, blocks=48, nextn=0, experts=512, pre="qwen35")
+
+            from quantscope import Source
+            arch_q4, ts_q4 = SI.read_headers([Source(q4.name, q4.stat().st_size, path=str(q4))])
+            fp_q4 = SI.fingerprint(arch_q4, ts_q4)
+            self.assertEqual(fp_q4.get("shape"), "q4_lite")
+            kind, sentence = SI.verdict(fp_q4, SI.load_fingerprints())
+            self.assertEqual(kind, "family")
+            self.assertIn("Qwen4-35B-A3B", sentence)
+            self.assertIn("strata-poly", sentence)
+            self.assertNotIn("strata-q4-lite", sentence)
+            self.assertIn("--family qwen4", sentence)
+
+            arch_fn, ts_fn = SI.read_headers([Source(fn.name, fn.stat().st_size, path=str(fn))])
+            fp_fn = SI.fingerprint(arch_fn, ts_fn)
+            self.assertNotIn("shape", fp_fn)
+
+            # setup.resolve_custom_gguf resolves Qwen4-35B-A3B -> ("qwen4", "UD-Q4_K_XL", [q4])
+            fam, model, shards = setup.resolve_custom_gguf(str(q4))
+            self.assertEqual((fam, model, shards), ("qwen4", "UD-Q4_K_XL", [q4]))
+
+            # gguf_preflight + models.plan_import recognize Qwen4 on strata-poly even with empty merges
+            q4_no_merges = Path(tmp) / "Qwen4-35B-A3B-UD-IQ2_XS.gguf"
+            _write_synthetic_gguf(q4_no_merges, embd=2048, blocks=41, nextn=1, experts=256, pre="qwen4", include_merges=False)
+            self.assertEqual(gguf_preflight.qwen4_geometry(q4_no_merges), (2048, 41))
+            plan = sc_models.plan_import(str(q4_no_merges))
+            self.assertEqual(plan["issues"], [])
+            self.assertEqual(plan["candidate_selection"]["family"], "qwen4")
+            self.assertEqual(plan["candidate_selection"]["model"], "UD-IQ2_XS")
+            self.assertEqual(plan["candidate_selection"]["engine"], "strata-poly")
+
+
+class InstallQwen4OnStrataPoly(unittest.TestCase):
+    def _base_args(self, t: Path, **overrides) -> argparse.Namespace:
+        defaults = dict(
+            family="qwen4", model="UD-Q4_K_XL", check=False, yes=True, vision="gpu",
+            models_dir=str(t / "models"), gguf_dir=None, context=65536, rope_scaling=None,
+            rope_scale=None, kv=None, resident_budget_gib=None, low_ram="auto",
+            vram_reserve_mib=None, host=None, api_key=None, browser=None, no_start=True,
+            data_dir=str(t / "data"), gpu=None, build=False, drafter=None, mtp=None,
+            no_draft=False, max_compatibility=False, _custom_gguf_shards=None, warm_start=None,
+            vision_tokens=None, parallel=None, layer_split=None,
+        )
+        defaults.update(overrides)
+        return argparse.Namespace(**defaults)
+
+    def _run_install(self, t: Path, a: argparse.Namespace, *, gpu=None, hip: bool = False):
+        gpu = gpu or GPU_NV
+        eng = t / setup.ENGINE_POLY_DIR
+        eng.mkdir(parents=True, exist_ok=True)
+        (eng / setup.POLY_EXE).write_text("strata-poly", encoding="utf-8")
+        (eng / setup.VEXE).write_text("strata-vision", encoding="utf-8")
+        (eng / "BUILD.json").write_text(json.dumps({
+            "source": "release", "backend": "hip" if hip else "cuda", "archs": [89], "version": "0.1.66",
+        }), encoding="utf-8")
+
+        ran_cmds: list[list[str]] = []
+        downloaded: list[tuple[str, Path]] = []
+
+        def fake_download(url, dst, what=None):
+            downloaded.append((url, dst))
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(b"stub")
+            setup.mark(dst)
+
+        def fake_run(cmd, **kw):
+            ran_cmds.append([str(c) for c in cmd])
+            if any("strata_tokenizer.py" in str(c) for c in cmd):
+                out_dir = Path(cmd[cmd.index("--out") + 1])
+                (out_dir / "tokenizer").mkdir(parents=True, exist_ok=True)
+                (out_dir / "tokenizer" / "vocab.json").write_text("{}", encoding="utf-8")
+
+        with mock.patch.object(setup, "ROOT", t), \
+                mock.patch.object(setup, "home", lambda: t), \
+                mock.patch.object(setup, "free_gb", lambda p: 500.0), \
+                mock.patch.object(setup, "pip_install", lambda *a, **k: None), \
+                mock.patch.object(setup, "get_llama_cpp", lambda: None), \
+                mock.patch.object(setup, "get_poly_prebuilt", lambda g: True), \
+                mock.patch.object(setup, "get_poly_prebuilt_hip", lambda g: True), \
+                mock.patch.object(setup, "build_engine_poly", lambda *a, **k: eng), \
+                mock.patch.object(setup, "build_engine_poly_hip", lambda *a, **k: eng), \
+                mock.patch.object(setup, "engine_lib_dirs", lambda e: []), \
+                mock.patch.object(setup, "download", fake_download), \
+                mock.patch.object(setup, "check_shards", lambda shards: None), \
+                mock.patch.object(setup, "verify_sha256", lambda *a, **k: None), \
+                mock.patch.object(setup, "run", fake_run), \
+                mock.patch.object(setup, "write_run_script", lambda tag, cfg, port, *_: t / f"run-{tag}.bat"):
+            rc, out = quiet(setup.install_qwen4, a, "qwen4", gpu, hip, 13, [], 64.0, t / "data", [], 8080, None)
+        return rc, out, eng, ran_cmds, downloaded
+
+    def test_install_qwen4_uses_strata_poly_tokenizer_and_no_iq_pack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            a = self._base_args(t, drafter="dflash2", vision="gpu", kv="q8_0")
+            rc, _out, eng, ran_cmds, _dl = self._run_install(t, a)
+            self.assertEqual(rc, 0)
+
+            # Uses strata_tokenizer.py directly, NEVER iq_pack.py
+            self.assertTrue(any("strata_tokenizer.py" in " ".join(c) for c in ran_cmds))
+            self.assertFalse(any("iq_pack.py" in " ".join(c) for c in ran_cmds))
+
+            cfg_path = t / "strata-qwen4-ud-q4_k_xl.json"
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg["exe"], str(eng / setup.POLY_EXE))
+            self.assertEqual(cfg["arch"], "qwen4exp")
+            self.assertNotIn("shape", cfg)
+            self.assertEqual(cfg["model_name"], "qwen4-35b-a3b-ud-q4_k_xl")
+            self.assertEqual(cfg["drafting"], "dflash2")
+            self.assertEqual(drafting.normalize(cfg["drafting"]), "dflash2")
+            self.assertIn("--model", cfg["args"])
+            self.assertTrue(cfg["args"][cfg["args"].index("--model") + 1].endswith("00001-of-00002.gguf"))
+            self.assertNotIn("--pack", cfg["args"])
+            self.assertNotIn("--ple-gguf", cfg["args"])
+            self.assertNotIn("--vision", cfg["args"])   # strata-poly has no --vision CLI flag
+            self.assertIn("--draft-model", cfg["args"])
+            self.assertTrue(cfg["args"][cfg["args"].index("--draft-model") + 1].endswith("model.safetensors"))
+            # server.engine_args() must preserve strata-poly's --draft-model when cfg["drafting"] == "dflash2"
+            resolved_args = S.engine_args(cfg, announce=False)
+            self.assertIn("--draft-model", resolved_args)
+            self.assertEqual(resolved_args[resolved_args.index("--draft-model") + 1],
+                             cfg["args"][cfg["args"].index("--draft-model") + 1])
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv") + 1], "q8_0")
+            self.assertEqual(cfg["vision"]["exe"], str(eng / setup.VEXE))
+            self.assertTrue(cfg["vision"]["gpu"])
+
+            # Roundtrip via choices_from_config
+            ch = setup.choices_from_config(cfg_path)
+            self.assertEqual((ch["family"], ch["model"], ch["context"], ch["kv"], ch["vision"]),
+                             ("qwen4", "UD-Q4_K_XL", 65536, "q8_0", "gpu"))
+
+    def test_mtp_off_passes_no_draft_and_shard2_hardlink_reuses_ple_across_tiers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # Pre-seed UD-IQ2_XS shard 2 (same 11.52 GB IQ4_NL PLE hash as UD-Q4_K_XL)
+            other_dir = t / "models" / "qwen4-ud-iq2_xs"
+            other_dir.mkdir(parents=True)
+            other_ple = other_dir / "Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf"
+            other_ple.write_bytes(b"ple-table-data")
+            setup.mark(other_ple)
+
+            a = self._base_args(t, mtp="off", vision="no")
+            rc, _out, _eng, _cmds, dl = self._run_install(t, a)
+            self.assertEqual(rc, 0)
+            cfg = json.loads((t / "strata-qwen4-ud-q4_k_xl.json").read_text(encoding="utf-8"))
+            self.assertIn("--no-draft", cfg["args"])
+            self.assertFalse(cfg.get("mtp", True))
+            self.assertNotIn("vision", cfg)
+            # Only shard 1 was downloaded; shard 2 was hardlinked from UD-IQ2_XS
+            dl_names = [p.name for _url, p in dl]
+            self.assertEqual(dl_names, ["Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"])
+            s2 = t / "models" / "qwen4-ud-q4_k_xl" / "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+            self.assertEqual(s2.read_bytes(), b"ple-table-data")
+
+    def test_choices_from_config_prefers_longest_tag_without_shadowing_feed_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            feed_cfg = t / "strata-qwen4-test-iq3_s.json"
+            feed_cfg.write_text(json.dumps({"args": ["--max-context", "32768"], "port": 8080}), encoding="utf-8")
+            fake_fam = {
+                "title": "Feed Test", "tag": "qwen4-test-", "models": {"IQ3_S": {}},
+            }
+            with mock.patch.dict(setup.FAMILIES, {"qwen4-test": fake_fam}):
+                ch = setup.choices_from_config(feed_cfg)
+            self.assertEqual((ch["family"], ch["model"]), ("qwen4-test", "IQ3_S"))
+
+    def test_macos_setup_mac_rejects_qwen4_before_any_download(self):
+        metal_dir = str(ROOT.parent / "engine" / "metal")
+        if metal_dir not in sys.path:
+            sys.path.insert(0, metal_dir)
+        import setup_mac as M  # noqa: E402
+
+        # qwen4 is not advertised as a runnable Metal family in --list-models
+        self.assertNotIn("qwen4", M.MAC_POLY_FAMILIES)
+        with mock.patch.dict(os.environ, {"STRATA_FEED_MODELS": "0"}):
+            rc_list, out_list = quiet(M.main, ["--list-models"])
+        self.assertEqual(rc_list, 0)
+        self.assertNotIn("qwen4:", out_list)
+
+        # Explicit --family qwen4, --family=qwen4, and Qwen4-only --model UD-Q8_K_XL fail immediately before any download
+        for argv in (
+            ["--family", "qwen4", "--model", "UD-Q4_K_XL", "--yes", "--no-start"],
+            ["--family=qwen4", "--yes"],
+            ["--model", "UD-Q8_K_XL", "--yes"],
+        ):
+            with self.subTest(argv=argv), \
+                    mock.patch.dict(os.environ, {"STRATA_FEED_MODELS": "0"}), \
+                    mock.patch.object(M, "mac_info", side_effect=AssertionError("should fail before mac_info")), \
+                    mock.patch.object(setup, "download", side_effect=AssertionError("should never download")):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        M.main(argv)
+                self.assertEqual(cm.exception.code, 1)
+                msg = buf.getvalue()
+                self.assertIn("Qwen4-35B-A3B on Apple Silicon Metal is not supported yet", msg)
+                self.assertIn("Windows/Linux NVIDIA CUDA & AMD HIP", msg)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -186,7 +186,7 @@ def read_gguf(src: Source) -> tuple[dict, list[dict]]:
         for d in dims:
             count *= d
         tensors.append({"name": name, "type": GGML_TYPES.get(ttype, f"type#{ttype}"),
-                        "elements": count, "offset": offset})
+                        "elements": count, "dims": dims, "offset": offset})
     align = int(meta.get("general.alignment") or 32)
     data_start = (r.pos + align - 1) // align * align
     # Actual stored bytes from the offsets: exact for every type, including unknown ones.
