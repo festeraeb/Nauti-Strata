@@ -116,3 +116,9 @@ kernel void poly_gdn_out(constant Args& a [[buffer(0)]],uint head [[threadgroup_
     float inv=rsqrt(warp_sum(ss)/a.dim+a.eps);
     for(int i=lane;i<a.dim;i+=32) {float z=a.p[6][base+i];a.p[8][base+i]*=inv*a.p[7][i]*(z/(1.0f+exp(-z)));}
 }
+kernel void poly_gdn_out_sigmoid(constant Args& a [[buffer(0)]],uint head [[threadgroup_position_in_grid]],uint lane [[thread_index_in_threadgroup]]) {
+    ulong base=ulong(head)*a.dim;float ss=0;
+    for(int i=lane;i<a.dim;i+=32) {float v=a.p[8][base+i];ss+=v*v;}
+    float inv=rsqrt(warp_sum(ss)/a.dim+a.eps);
+    for(int i=lane;i<a.dim;i+=32) {float z=a.p[6][base+i];a.p[8][base+i]*=inv*a.p[7][i]*(1.0f/(1.0f+exp(-z)));}
+}

@@ -11,9 +11,9 @@
 #include "lfm2moe.hpp"
 #include "flint.hpp"
 #include "inkling2.hpp" // its kernels: inkling2.cu, and metal/src/poly/inkling.cpp on Metal
+#include "qwen4.hpp"    // its kernels: qwen4.cu, and metal/src/poly/qwen4.cpp on Metal
 #if !defined(STRATA_GPU_METAL)
 #include "laguna.hpp"   // CUDA and HIP: its YaRN turn and softplus gate have no Metal kernels yet
-#include "qwen4.hpp"
 #include "expert_card.hpp"
 #endif
 #include "mmq.hpp"
@@ -2495,9 +2495,9 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         if (name == "flint") return std::make_unique<Flint>();
         if (name == "kolibri1") return std::make_unique<Kolibri1>();
         if (inkling) return std::make_unique<Inkling2>();
+        if (qwen4) return std::make_unique<Qwen4>();
 #if !defined(STRATA_GPU_METAL)
         if (name == "laguna") return std::make_unique<Laguna>();
-        if (qwen4) return std::make_unique<Qwen4>();
 #endif
         throw std::runtime_error(o.model + " is a '" + name + "' model, which this engine does not run");
     };
@@ -3976,7 +3976,7 @@ void Engine::load(const Options& o) {
 #if defined(STRATA_GPU_METAL)
     std::fprintf(stderr, "strata-poly: Metal optimize=%s memory=%s kv=%s\n",
                  opt_.metal_optimize ? "on" : "off", opt_.metal_balanced ? "balanced" : "legacy",
-                 opt_.kv_format == KvFmt::kQ8_0 ? "q8_0" : "fp16");
+                 opt_.kv_format == KvFmt::kQ8_0 ? "q8_0" : opt_.kv_format == KvFmt::kQ4_0 ? "q4_0" : "fp16");
 #endif
     if (block_ != dg_.get()) dg_.reset();
     hi_ = end_ < 0 ? n_layer_ : end_;

@@ -3,9 +3,10 @@
 #include <cstdlib>
 #include <string>
 namespace strata::poly {
-void gdn_step(float* qkv,float* alpha,float* beta,const float* dt,const float* a,float* state,const float* z,
-              const float* norm,float* out,int dim,int heads,int keys,int rows,float eps,void* s,
-              float* snap,size_t stride,unsigned snaps) {
+namespace {
+void gdn_step_impl(float* qkv,float* alpha,float* beta,const float* dt,const float* a,float* state,const float* z,
+                   const float* norm,float* out,int dim,int heads,int keys,int rows,float eps,void* s,
+                   float* snap,size_t stride,unsigned snaps,bool sigmoid_gate) {
     if(dim<=0 || dim>256 || dim%32 || keys<=0 || heads%keys) throw std::invalid_argument("Metal GDN shape");
     if(rows<=0) return;
     struct Args { const void* p[10]; uint64_t stride; int dim,heads,keys,rows; float eps; unsigned snaps; }
@@ -73,7 +74,30 @@ void gdn_step(float* qkv,float* alpha,float* beta,const float* dt,const float* a
         const void* r[3]={z,norm,out};
         const gpu::metal::Access m[3]={gpu::metal::Access::R,gpu::metal::Access::R,gpu::metal::Access::RW};
         const size_t sz[3]={out_b,norm_b,out_b};
-        run("poly_gdn_out",rows*heads,32,{r,3,true,nullptr,m,sz});
+        run(sigmoid_gate?"poly_gdn_out_sigmoid":"poly_gdn_out",rows*heads,32,{r,3,true,nullptr,m,sz});
+    }
+}
+}
+void gdn_step(float* qkv,float* alpha,float* beta,const float* dt,const float* a,float* state,const float* z,
+              const float* norm,float* out,int dim,int heads,int keys,int rows,float eps,void* s,
+              float* snap,size_t stride,unsigned snaps) {
+    gdn_step_impl(qkv,alpha,beta,dt,a,state,z,norm,out,dim,heads,keys,rows,eps,s,snap,stride,snaps,false);
+}
+void gdn_step_sigmoid(float* qkv,float* alpha,float* beta,const float* dt,const float* a,float* state,const float* z,
+                      const float* norm,float* out,int dim,int heads,int keys,int rows,float eps,void* s,
+                      float* snap,size_t stride,unsigned snaps) {
+    gdn_step_impl(qkv,alpha,beta,dt,a,state,z,norm,out,dim,heads,keys,rows,eps,s,snap,stride,snaps,true);
+}
+void gdn_step_seqs_sigmoid(float* qkv,float* alpha,float* beta,const float* dt,const float* a,const SeqStates& seqs,
+                           const float* z,const float* norm,float* out,int dim,int heads,int keys,int rows,
+                           float eps,void* s) {
+    if(seqs.n<1 || seqs.n>SeqStates::kMax) throw std::invalid_argument("gdn_step_seqs_sigmoid: 1 to 32 sequences");
+    if(rows<=0) return;
+    const size_t row_n=size_t(2*keys+heads)*size_t(dim),inner=size_t(heads)*size_t(dim);
+    for(int k=0;k<seqs.n;++k) {
+        const size_t f=size_t(seqs.first[k]);
+        gdn_step_impl(qkv+f*row_n,alpha+f*size_t(heads),beta+f*size_t(heads),dt,a,seqs.state[k],z+f*inner,norm,
+                      out+f*inner,dim,heads,keys,seqs.rows[k],eps,s,seqs.snap[k],0,seqs.snap[k]?1u:0u,true);
     }
 }
 }

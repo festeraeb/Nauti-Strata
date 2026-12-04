@@ -8,13 +8,13 @@ runs it on **`strata-poly`**, reading Unsloth's 2-shard GGUF files directly with
 alongside existing models without changing Flash-Next installs.
 
 > **Status:** Setup, tokenizer, chat template, compact thinking, tool calling and server APIs are wired for `strata-poly`
-> on **Windows / Linux (NVIDIA CUDA 13 & AMD HIP)**. **macOS Apple Silicon (Metal):** coming soon (not yet in Metal
-> `strata-poly`). End-to-end GPU speed and memory benchmarks are **TBD** (pending hardware validation runs).
+> on **Windows / Linux (NVIDIA CUDA 13 & AMD HIP)** and **macOS Apple Silicon (Metal)**. Real-model Apple Silicon Metal
+> benchmarks (`UD-IQ2_XS` on Apple M5 Ultra) are recorded below; Windows / Linux CUDA & HIP full-model benchmarks are
+> **TBD**.
 
 ## Quick install
 
-Run the installer with `--family qwen4` on Windows or Linux (NVIDIA CUDA 13 or AMD HIP; macOS Apple Silicon Metal is
-coming soon):
+Run the installer with `--family qwen4` on Windows, Linux or macOS (Apple Silicon):
 
 ```powershell
 # Windows (NVIDIA CUDA or AMD HIP)
@@ -22,7 +22,7 @@ START-HERE.bat --family qwen4 --model UD-Q4_K_XL --yes --no-start
 ```
 
 ```bash
-# Linux (NVIDIA CUDA 13 or AMD HIP)
+# Linux (NVIDIA CUDA 13 or AMD HIP) or macOS (Apple Silicon Metal)
 ./setup.sh --family qwen4 --model UD-Q4_K_XL --yes --no-start
 ```
 
@@ -33,9 +33,10 @@ Useful options:
   `strata-poly` release archive.
 - **Vision (images, NVIDIA CUDA):** pass `--vision yes` (or `--vision gpu` / `--vision cpu`) to fetch Unsloth's pinned
   `mmproj-BF16.gguf` (902.8 MB, `qwen3vl_merger`). Uses the GPU encoder at 15.5 GB+ VRAM and the CPU encoder below that.
-- **Speculative decoding:** embedded MTP is enabled by default on `strata-poly`; pass `--mtp off` or `--no-draft` to
-  disable it (`--no-draft` in the run config). To fetch the optional DFlash2 drafter
-  (`RadixArk/Qwen4-35B-A3B-Dflash2`, 790 MB), pass `--drafter dflash2` (passed via `--draft-model`).
+- **Speculative decoding:** embedded MTP (`blk.40`) is enabled by default on `strata-poly` (CUDA, HIP and Metal); pass
+  `--mtp off` or `--no-draft` to disable it (`--no-draft` in the run config). On Windows / Linux (CUDA & HIP), pass
+  `--drafter dflash2` to fetch the optional DFlash2 drafter (`RadixArk/Qwen4-35B-A3B-Dflash2`, 790 MB, passed via
+  `--draft-model`); DFlash2 on Metal is not ported yet.
 - **Bring your own GGUF:** pass `--custom-gguf <path>` or inspect headers without downloading via
   `START-HERE.bat --inspect <file-or-folder>`.
 
@@ -102,19 +103,31 @@ Optional helper files (all pinned and SHA-256 verified):
 
 ## Engine (`strata-poly`)
 
-Qwen4-35B-A3B shares PolyStrata's standard `strata-poly` engine folder (`engine-poly/`) and release archives
-(`strata-poly-windows-x64-{src}.zip`, `strata-poly-linux-x64-cuda13-{src}.tar.gz`, and the AMD HIP family archives
-`strata-poly-*-hip-{family}-{src}.*`). macOS Apple Silicon Metal support in `strata-poly` is coming soon (the macOS
-installer refuses `--family qwen4` before downloading any model files). See [docs/BACKENDS.md](../BACKENDS.md) for
-`strata-poly` details.
+Qwen4-35B-A3B shares PolyStrata's standard `strata-poly` engine folder (`engine-poly/` on Windows/Linux, built from
+source in `engine/metal/` on macOS Apple Silicon) and release archives (`strata-poly-windows-x64-{src}.zip`,
+`strata-poly-linux-x64-cuda13-{src}.tar.gz`, and the AMD HIP family archives `strata-poly-*-hip-{family}-{src}.*`). On
+Apple Silicon Metal, native MSL kernels implement Qwen4's gated residual, PLE dilated convolution, QSA indexer and
+top-512 sparse attention (FP16 and Q8_0 KV), sigmoid-gated GDN recurrence, and embedded MTP. See
+[docs/BACKENDS.md](../BACKENDS.md) and [docs/MAC.md](../MAC.md) for `strata-poly` details.
 
-## Measured speeds (TBD)
+## Measured speeds
 
-No hardware benchmark has been recorded yet for Qwen4-35B-A3B on `strata-poly`. Once measured, this table will list
-exact hardware, quantization, prompt length, engine version and decode / prefill throughput:
+Apple Silicon Metal numbers below were measured on an **Apple M5 Ultra (256 GB unified memory, macOS 27.2.1)** with
+`Qwen4-35B-A3B-UD-IQ2_XS` (`--max-context 8192 --metal-optimize --metal-memory balanced`, 100% routed experts resident in
+GPU unified memory, greedy decoding). On the 22-token prompt, Metal matched all 40/40 tokens of the CUDA / `llama.cpp`
+golden prefix identically across `--no-draft`, embedded MTP (`blk.40`), and `--kv q8_0`; on the 2,914-token and
+4,810-token needle prompts (exercising QSA top-512 sparse attention above the 2,051-token dense limit and balanced KV
+growth past 4,096 tokens), Metal recalled the needle accurately and matched 48/48 tokens between `--no-draft` and
+embedded MTP.
 
-| Hardware | Backend | Size | Context | Prefill (tokens/s) | Decode (tokens/s) | Peak VRAM / RAM |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| TBD (NVIDIA CUDA) | CUDA 13 | UD-Q4_K_XL | 32K | TBD | TBD | TBD |
-| TBD (AMD HIP) | HIP | UD-Q4_K_XL | 32K | TBD | TBD | TBD |
-| Coming soon (not yet in Metal `strata-poly`) | Metal | UD-Q4_K_XL | 32K | Coming soon | Coming soon | Coming soon |
+| Hardware | Backend | Size | Prompt / Max Context | Mode | Prefill (tokens/s) | Decode (tokens/s) | Peak Memory Footprint |
+| --- | --- | --- | --- | --- | ---: | ---: | --- |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | `--no-draft --lookup 0` (FP16 KV) | 73.2 | 62.1 | 12.5 GiB (13.4 GB) |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | Embedded MTP (FP16 KV, 37/45 acc.) | 67.8 | 96.3 | 13.3 GiB (14.3 GB) |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | Embedded MTP (`--kv q8_0`, 36/46 acc.) | 69.5 | 93.9 | 13.3 GiB (14.3 GB) |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | `--no-draft --lookup 0` (FP16 KV) | 1,922.3 | 57.7 | 12.8 GiB (13.7 GB) |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | Embedded MTP (FP16 KV, 39/42 acc.) | 2,315.1 | 123.6 | 13.5 GiB (14.5 GB) |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | Embedded MTP (`--kv q8_0`, 39/41 acc.) | 2,027.1 | 126.3 | 13.5 GiB (14.4 GB) |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 4,810 / 8K (QSA) | Embedded MTP (FP16 KV, balanced grow) | 2,196.6 | 107.3 | 13.6 GiB (14.6 GB) |
+| TBD (NVIDIA CUDA) | CUDA 13 | UD-Q4_K_XL | 32K | TBD | TBD | TBD | TBD |
+| TBD (AMD HIP) | HIP | UD-Q4_K_XL | 32K | TBD | TBD | TBD | TBD |
