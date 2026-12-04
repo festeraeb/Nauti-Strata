@@ -2772,10 +2772,17 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
                 cudaError_t esk = (ev == cudaSuccess) ? cudaHostAlloc(&st.host_k_scale, host_sc_bytes, flags) : ev;
                 cudaError_t esv = (esk == cudaSuccess) ? cudaHostAlloc(&st.host_v_scale, host_sc_bytes, flags) : esk;
                 if (esv == cudaSuccess) {
-                    ek  = cudaHostGetDevicePointer(&st.dev_host_k_i8, st.host_k_i8, 0);
-                    ev  = (ek == cudaSuccess) ? cudaHostGetDevicePointer(&st.dev_host_v_i8, st.host_v_i8, 0) : ek;
-                    esk = (ev == cudaSuccess) ? cudaHostGetDevicePointer(&st.dev_host_sk, st.host_k_scale, 0) : ev;
-                    esv = (esk == cudaSuccess) ? cudaHostGetDevicePointer(&st.dev_host_sv, st.host_v_scale, 0) : esk;
+                    void *pk = nullptr, *pv = nullptr, *psk = nullptr, *psv = nullptr;
+                    ek  = cudaHostGetDevicePointer(&pk, st.host_k_i8, 0);
+                    ev  = (ek == cudaSuccess) ? cudaHostGetDevicePointer(&pv, st.host_v_i8, 0) : ek;
+                    esk = (ev == cudaSuccess) ? cudaHostGetDevicePointer(&psk, st.host_k_scale, 0) : ev;
+                    esv = (esk == cudaSuccess) ? cudaHostGetDevicePointer(&psv, st.host_v_scale, 0) : esk;
+                    if (esv == cudaSuccess) {
+                        st.dev_host_k_i8 = static_cast<decltype(st.dev_host_k_i8)>(pk);
+                        st.dev_host_v_i8 = static_cast<decltype(st.dev_host_v_i8)>(pv);
+                        st.dev_host_sk   = static_cast<decltype(st.dev_host_sk)>(psk);
+                        st.dev_host_sv   = static_cast<decltype(st.dev_host_sv)>(psv);
+                    }
                 }
                 if (esv != cudaSuccess) {
                     cudaGetLastError();

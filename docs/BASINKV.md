@@ -9,7 +9,7 @@ step and prefetches the highest-scoring blocks asynchronously over PCIe before t
 
 Supported in v1:
 - **Architectures**: `qwen35moe`, `clover_moe`, and `qwen4exp` (`Qwen3.6-35B-A3B`, `Qwen4-35B-A3B`, `Ornith 1.5`, `Tiel Coder`, `Clover`) on `strata-poly`.
-- **Backends**: CUDA (validated on NVIDIA RTX 4070 Laptop 8 GB on Windows and NVIDIA RTX 4090 D 24 GB on Linux) and HIP (shared `hip_compat` code; not yet built or tested on AMD hardware). Not supported on Metal unified memory.
+- **Backends**: CUDA (validated on NVIDIA RTX 4070 Laptop 8 GB on Windows and NVIDIA RTX 4090 D 24 GB on Linux) and HIP (shared `hip_compat` code; compiled and linked cleanly under ROCm `10.2.0a20260930`, not yet executed on physical AMD GPU hardware). Not supported on Metal unified memory (stubbed in `engine/metal/src/poly/unported.cpp`, compiled and passed 8/8 Metal `ctest` parity checks on Apple M5 Ultra).
 - **Limits**: single sequence (`--batch 0`), not combined with `--kv-resident` or `--kv` (BasinKV manages its own FP16 hot slab and quantized host tier).
 - **Speculative decoding**: compatible with embedded MTP (`qwen35moe` and `qwen4exp` `blk.40`) and external DFlash2 (`qwen4exp` `--draft-model`).
 
@@ -149,7 +149,7 @@ NIAH runs passed).
 ### Known quality boundaries & untested areas
 
 - **Quality boundary**: Sparse working-set attention preserves retrieval, NIAH, and coding well on hybrid GDN + full-attention models at `2,048` hot tokens, but uniform whole-document aggregation tasks (e.g., counting every word occurrence across 200K+ tokens at `< 1%` budget) can degrade; increase `--basinkv-resident` (e.g., `4096`) or use `--kv-resident` when exact full-document aggregation is required.
-- **Not yet tested on hardware**: AMD HIP build/execution and Apple Metal compile check (stubbed in `engine/metal/src/poly/unported.cpp`).
+- **Not yet tested on hardware**: physical AMD GPU execution under HIP (ROCm `10.2.0a20260930` compilation and link verified; Apple Metal stub compiled and passed 8/8 Metal `ctest` parity checks on M5 Ultra).
 
 ## Acknowledgements
 
