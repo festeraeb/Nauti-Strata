@@ -120,15 +120,21 @@ All numbers below were measured directly on `strata-poly` with greedy decoding u
 - **RTX PRO 6000 Blackwell (96 GB VRAM, Linux CUDA 13, `UD-Q4_K_XL`, RAM-hot PLE):** all four modes (`--no-draft`,
   embedded MTP, DFlash2 `Q8_0`, and QSA sparse prefill) matched 100% bit-for-bit; embedded MTP (`301.1 tok/s`) ran
   **2.05×** and DFlash2 `Q8_0` (`294.3–305.0 tok/s`) ran **2.08×** a same-machine `llama-server` MTP run (`146.8 tok/s`).
-- **RTX 4090 D (24 GB VRAM, Linux CUDA 13, `UD-IQ2_XS`):** verified end-to-end across OpenAI Chat Completions
-  (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), and Anthropic Messages (`/v1/messages`).
+- **RTX 4090 D (24 GB VRAM, Linux CUDA 13, `UD-IQ2_XS` & `UD-Q4_K_XL`):** `UD-IQ2_XS` verified end-to-end across
+  OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), and Anthropic Messages
+  (`/v1/messages`). `UD-Q4_K_XL` on local NVMe holds 9,859/10,240 (96.3%) routed experts in VRAM (99.7%–100% hit rate),
+  matching 256/256 (`code`), 128/128 (`short`), and 8/8 (`long_qsa`) tokens bit-for-bit across `--no-draft`, MTP, and
+  DFlash2, and passing 8K–256K NIAH 100% (`--kv q8_0`, peak `23.7 GiB` VRAM / `8.1 GiB` RSS, 0 OOM).
 - **RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows Blackwell `sm_120`, `UD-IQ2_XS`, 8K context):** peak `6.6 GiB` VRAM
-  / `8.8 GiB` RAM with zero OOM, matching 8/8 greedy outputs bit-for-bit against the RTX 4090 D.
-- **Apple M5 Ultra (256 GB unified memory, macOS 27.2.1 Metal, `UD-IQ2_XS`):** `--max-context 8192 --metal-optimize
-  --metal-memory balanced` with 100% routed experts resident in unified GPU memory (~12.5–13.6 GiB base/MTP footprint;
-  DFlash2 adds 542 MiB for `Q8_0` or 414 MiB for `Q4_0`). Matched 40/40 tokens of the CUDA / `llama.cpp` golden prefix
-  across all modes (64-token and 256-token runs) and 48/48 tokens on the 2,914-token QSA prompt (> 2,051-token dense
-  limit).
+  / `8.8 GiB` RAM with zero OOM, matching 8/8 greedy outputs bit-for-bit against the RTX 4090 D. Tuning with
+  `--vram-pool --kv q8_0 --expert-profile --tail-skip 4 --defer-rank 4` reaches `82.6 tok/s` (`code`) with `0.0 MiB`
+  inference disk IO. On 32 GB RAM PCs with the 11.52 GiB PLE shard, leave `--cold-lut` and `--lock-experts` off so the
+  PLE shard stays resident in the OS file cache.
+- **Apple M5 Ultra (256 GB unified memory, macOS 27.2.1 Metal, `UD-IQ2_XS` & `UD-Q4_K_XL`):** `--metal-optimize
+  --metal-memory balanced` with 100% routed experts resident in unified GPU memory (~12.5–13.6 GiB for `UD-IQ2_XS`,
+  20.0–20.5 GiB for `UD-Q4_K_XL`; DFlash2 adds 542 MiB for `Q8_0` or 414 MiB for `Q4_0`). Matched 40/40 golden tokens
+  and 48/48 QSA tokens on `UD-IQ2_XS`, and passed 8K–256K NIAH 100% on `UD-Q4_K_XL` (FP16 KV, ~5.5 GiB KV growth from
+  8K to 256K).
 - **AMD HIP:** passed source-level portability checks (no inline PTX); not yet measured on physical AMD GPU hardware.
 
 | Hardware | Backend | Size | Prompt / Max Context | Mode | Prefill (tokens/s) | Decode (tokens/s) | Peak Memory / Notes |
@@ -141,8 +147,13 @@ All numbers below were measured directly on `strata-poly` with greedy decoding u
 | RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | Short | Embedded MTP (`blk.40`) | — | 257.0–277.2 | 3-API HTTP E2E passed |
 | RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | Short | DFlash2 `Q8_0` | — | 280.3–313.6 | 3-API HTTP E2E passed |
 | RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | 7,075 (QSA) | QSA sparse prefill | 4,988.5 | — | Long-context QSA verified |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | `--no-draft` | 2,820.6 | 137.5–143.1 | 96.3% experts in VRAM, 256/256 bit-exact |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | Embedded MTP (`--kv q8_0` / FP16) | — | 139.6–188.5 | Up to 188.5 (`code`) / 179.4 (`short`) tok/s |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | DFlash2 `Q8_0` | — | 149.4–198.5 | Up to 198.5 (`code`) / 155.3 (`long_qsa`) tok/s |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K → 256K NIAH | `--no-draft --kv q8_0` | 3,433.3 → 2,894.3 | 111.0 → 90.8 | 100% PASS (8K/32K/64K/128K/256K), 23.7 GiB VRAM |
 | RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | `--no-draft` | — | 54.8 | Peak 6.6 GiB VRAM / 8.8 GiB RAM, 0 OOM |
 | RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | Embedded MTP (`blk.40`) | — | 72.1–72.4 | +32.2% vs `--no-draft`, 8/8 bit-exact vs 4090 D |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | 8K (`code` / `short` / 2,943 QSA) | MTP + `--vram-pool --kv q8_0 --defer-rank 4` | — | 68.9–82.6 | Up to 82.6 (`code`) / 74.9 (`long_qsa`), 0.0 MiB disk IO |
 | RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | DFlash2 `Q8_0` + `--kv q8_0` | — | 69.4 | Peak 6.6 GiB VRAM / 8.8 GiB RAM, 0 OOM |
 | RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | 2,943 / 8K (QSA) | QSA sparse prefill | 1,152–1,300 | — | 8/8 bit-exact vs 4090 D |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | `--no-draft --lookup 0` (FP16 KV, 64 tok) | 79.1–83.3 | 107.3–107.8 | 2 runs, 40/40 golden |
@@ -157,4 +168,9 @@ All numbers below were measured directly on `strata-poly` with greedy decoding u
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | `--no-draft --lookup 0` (FP16 KV, 48 tok) | 2,634.8 | 99.8 | 48/48 parity |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | Embedded MTP (FP16 KV, 48 tok) | 2,599.8 | 205.4 | 42/42 acc. (repetitive prompt), 48/48 parity |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | Native DFlash2 `Q8_0` (FP16 KV, 48 tok) | 2,240.3 | 295.7 | 42/42 acc. (repetitive prompt), 48/48 parity |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | `--no-draft` (FP16 KV) | 3,020.6 | 101.3–109.1 | 20.0–20.5 GiB unified memory, 256/256 bit-exact |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | Embedded MTP (FP16 KV) | — | 124.0–148.3 | Up to 148.3 (`code`) / 137.4 (`short`) tok/s |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | Native DFlash2 `Q8_0` (FP16 KV) | — | 97.0–143.2 | Up to 143.2 (`code`) tok/s, 256/256 bit-exact |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K → 256K NIAH | Embedded MTP (FP16 KV) | 2,206.5 → 1,228.8 | 120.8 → 105.0 | 100% PASS (8K/32K/64K/128K/256K), ~5.5 GiB KV growth |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 256K NIAH | `--no-draft` (FP16 KV) | 1,235.0 | 75.3 | 100% PASS (`AMBER-4921`) |
 | AMD HIP (not yet measured on hardware) | HIP | — | — | Source-level portability check | — | — | No inline PTX; awaiting physical AMD GPU run |
