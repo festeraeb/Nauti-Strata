@@ -1713,7 +1713,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5135,
+     "line": 5238,
      "value": "\"1\""
     }
    ],
@@ -2541,7 +2541,7 @@
    "reads": [
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2621,
+     "line": 2622,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -3258,7 +3258,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4131,
+     "line": 4149,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -3274,11 +3274,11 @@
    "doc_mentions": [
     "docs/BACKENDS.md:1303"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "eb5ff835a6",
+   "first_date": "2026-12-03",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "eb5ff835a6",
+   "last_date": "2026-12-03",
    "status": "opt-in",
    "owner": "poly",
    "note": "[reviewed] off unless =1: a model that guesses its own draft blocks (Clover) runs a block call a round; slower in the measurement there, 157 against 204 tokens/s after a 30K prompt on an RTX PRO 6000 (engine/src/poly/engine.cpp:3030, docs/BACKENDS.md:1266)",
@@ -4134,7 +4134,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4205,
+     "line": 4223,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -4726,7 +4726,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5133,
+     "line": 5236,
      "value": "\"1\""
     }
    ],
@@ -5216,6 +5216,11 @@
    "doc_mentions": [
     "docs/models/inkling.md:338"
    ],
+   "first_commit": "13a254a3b4",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "13a254a3b4",
+   "last_date": "2026-11-30",
    "status": "rollback",
    "owner": "",
    "note": "AngelSpec D-cut adaptive verification depth is on by default for speculative drafting; STRATA_DCUT=0 disables it.",
@@ -5380,7 +5385,7 @@
    "launch_reads": [
     {
      "file": "terminal/setup.py",
-     "line": 9825
+     "line": 9933
     }
    ],
    "doc_mentions": [
@@ -5476,6 +5481,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "ec9567cd82",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "ec9567cd82",
+   "last_date": "2026-11-30",
    "status": "opt-in",
    "owner": "",
    "note": "Selects cross-layer expert deferral injection mode (exact or fo) when --defer-rank is enabled.",
@@ -5496,7 +5506,7 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2643,
+     "line": 2644,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -5510,6 +5520,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "ec9567cd82",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "ed6d5898cb",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "",
    "note": "Overrides --defer-rank for cross-layer CPU expert deferral (-1 disables, default off).",
@@ -5538,6 +5553,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "ec9567cd82",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "ec9567cd82",
+   "last_date": "2026-11-30",
    "status": "opt-in",
    "owner": "",
    "note": "Selects cross-layer expert deferral scope (same_pass, block, post, no_loop, or all) when --defer-rank is enabled.",
@@ -6227,6 +6247,12 @@
      "line": 1908,
      "backend": "cuda-hip",
      "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3520,
+     "backend": "cuda-hip",
+     "fn": "getenv"
     }
    ],
    "parse": "int",
@@ -6241,8 +6267,8 @@
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
-   "last_commit": "4058aa782b",
-   "last_date": "2026-11-17",
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
    "status": "default",
    "owner": "kernels/cuda",
    "note": "[auto] tunable with a built-in default 1 (src/kernels/cuda/dflash2.cu:1080)",
@@ -7093,6 +7119,12 @@
      "line": 544,
      "backend": "hip",
      "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3506,
+     "backend": "hip",
+     "fn": "getenv"
     }
    ],
    "parse": "flag",
@@ -7114,8 +7146,8 @@
    "first_commit": "34b82b5409",
    "first_date": "2026-11-21",
    "since": "v0.2.19",
-   "last_commit": "7c3f971e11",
-   "last_date": "2026-11-22",
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
    "status": "opt-in",
    "owner": "kernels/cuda",
    "note": "[auto] new in the Strata project's 0.2.19: off unless set (the scan finds no default that turns it on)",
@@ -7780,6 +7812,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "982469cc8c",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "982469cc8c",
+   "last_date": "2026-11-30",
    "status": "rollback",
    "owner": "",
    "note": "Quantizes raw BF16 DFlash2 drafter weights to Q8_0 on load by default; set bf16, 0, or none to keep BF16.",
@@ -7810,6 +7847,11 @@
    "doc_mentions": [
     "docs/models/inkling.md:336"
    ],
+   "first_commit": "dc5468a08e",
+   "first_date": "2026-11-27",
+   "since": null,
+   "last_commit": "982469cc8c",
+   "last_date": "2026-11-30",
    "status": "rollback",
    "owner": "",
    "note": "2-bit output head screening for DFlash2 is on by default for Q8_0/Q4_K/Q5_K output heads; STRATA_DS2_SCREEN=0 disables it.",
@@ -7840,6 +7882,11 @@
    "doc_mentions": [
     "docs/models/inkling.md:337"
    ],
+   "first_commit": "982469cc8c",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "982469cc8c",
+   "last_date": "2026-11-30",
    "status": "opt-in",
    "owner": "",
    "note": "Path to an optional vocabulary shortlist (.u32) file for DFlash2 head scoring.",
@@ -7868,6 +7915,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "982469cc8c",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "13a254a3b4",
+   "last_date": "2026-11-30",
    "status": "opt-in",
    "owner": "",
    "note": "Caps the speculative draft block length (2..block_size) for Inkling 2 drafters.",
@@ -8825,6 +8877,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "8cf86d5b90",
+   "first_date": "2026-11-29",
+   "since": null,
+   "last_commit": "8cf86d5b90",
+   "last_date": "2026-11-29",
    "status": "opt-in",
    "owner": "poly",
    "note": "1 batches multi-token CPU expert down projections across tokens in cpu_experts.cpp; off by default",
@@ -8853,6 +8910,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "8cf86d5b90",
+   "first_date": "2026-11-29",
+   "since": null,
+   "last_commit": "8cf86d5b90",
+   "last_date": "2026-11-29",
    "status": "opt-in",
    "owner": "poly",
    "note": "1 reuses unpacked AVX2 IQ3_S weights across multiple input rows in dot_avx2.cpp; off by default",
@@ -9173,7 +9235,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5136,
+     "line": 5239,
      "value": "\"1\""
     }
    ],
@@ -9423,6 +9485,12 @@
      "line": 434,
      "backend": "cuda-hip",
      "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/qwen4.cpp",
+     "line": 750,
+     "backend": "cuda-hip",
+     "fn": "getenv"
     }
    ],
    "parse": "int",
@@ -9441,11 +9509,11 @@
     "docs/DETAILS.md:1686",
     "docs/bench-results/2026-10-28-community-rtx4060-laptop-128k/README.md:60"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "eb5ff835a6",
+   "first_date": "2026-12-03",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "eb5ff835a6",
+   "last_date": "2026-12-03",
    "status": "rollback",
    "owner": "poly",
    "note": "[reviewed] a prompt batch's attention through the flash-attention kernel wherever it fits (Ampere or later, heads of 256), on unless =0; =1 says so where it does not fit (engine/src/poly/qwen35.cpp:317, docs/DETAILS.md:1580)",
@@ -9461,6 +9529,12 @@
     {
      "file": "engine/src/poly/qwen35.cpp",
      "line": 445,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/qwen4.cpp",
+     "line": 754,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -9485,11 +9559,11 @@
     "docs/Q8_KV.md:211",
     "docs/bench-results/2026-10-28-community-rtx4060-laptop-128k/README.md:61"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "eb5ff835a6",
+   "first_date": "2026-12-03",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "eb5ff835a6",
+   "last_date": "2026-12-03",
    "status": "rollback",
    "owner": "poly",
    "note": "[reviewed] a few tokens' attention through the tensor-core decode kernel from 4,096 positions of context, on unless =0; =1 from the first position, as the old opt-in was (engine/src/poly/qwen35.cpp:329)",
@@ -10083,8 +10157,8 @@
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
-   "last_commit": "bfb690d853",
-   "last_date": "2026-11-22",
+   "last_commit": "ec9567cd82",
+   "last_date": "2026-11-30",
    "status": "research",
    "owner": "kernels/cpu",
    "note": "[auto] not documented for users; code default not readable from the call",
@@ -10099,7 +10173,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4003,
+     "line": 4018,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -10129,8 +10203,8 @@
    "first_commit": "9e0ba9e3cc",
    "first_date": "2026-11-20",
    "since": null,
-   "last_commit": "ae70909d70",
-   "last_date": "2026-11-26",
+   "last_commit": "ed6d5898cb",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "poly",
    "note": "[reviewed] set: the split of experts between card and CPU is frozen for the whole run, so greedy answers repeat bit for bit (tests, quality comparisons) (engine/src/poly/engine.cpp:2943, docs/DETAILS.md:1052)",
@@ -10919,7 +10993,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5132,
+     "line": 5235,
      "value": "\"1\""
     }
    ],
@@ -11065,7 +11139,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5132,
+     "line": 5235,
      "value": "\"1\""
     }
    ],
@@ -11157,8 +11231,8 @@
    "first_commit": "7e9fb268a0",
    "first_date": "2026-11-19",
    "since": null,
-   "last_commit": "7e9fb268a0",
-   "last_date": "2026-11-19",
+   "last_commit": "eb5ff835a6",
+   "last_date": "2026-12-03",
    "status": "rollback",
    "owner": "poly",
    "note": "[reviewed] the chunked DeltaNet recurrence on the tensor cores for a prompt read, on where the card and shape allow it since 7e9fb268a; =0 keeps the old recurrence (engine/src/poly/gdn_mma_control.hpp:10). docs/BACKENDS.md:34 and docs/DETAILS.md:1949 still call it off by default",
@@ -11209,7 +11283,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5132,
+     "line": 5235,
      "value": "\"1\""
     }
    ],
@@ -11348,7 +11422,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5132,
+     "line": 5235,
      "value": "\"2\""
     }
    ],
@@ -11520,7 +11594,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5136,
+     "line": 5239,
      "value": "\"1\""
     }
    ],
@@ -12544,7 +12618,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4009,
+     "line": 4024,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -12570,8 +12644,8 @@
    "first_commit": "6062a58865",
    "first_date": "2026-11-23",
    "since": null,
-   "last_commit": "ae70909d70",
-   "last_date": "2026-11-26",
+   "last_commit": "ed6d5898cb",
+   "last_date": "2026-12-01",
    "status": "research",
    "owner": "poly",
    "note": "test knob: cache holds exactly the first N experts, implies freeze, no swaps",
@@ -15322,7 +15396,7 @@
    "reads": [
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 5232,
+     "line": 5234,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -15544,13 +15618,13 @@
    "reads": [
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 4283,
+     "line": 4285,
      "backend": "hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 4292,
+     "line": 4294,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -15629,7 +15703,7 @@
    "reads": [
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 4367,
+     "line": 4369,
      "backend": "hip",
      "fn": "getenv"
     },
@@ -17034,8 +17108,8 @@
    "first_commit": "9ff5570f44",
    "first_date": "2026-11-22",
    "since": null,
-   "last_commit": "b2e2a9504e",
-   "last_date": "2026-11-24",
+   "last_commit": "cbe8dfc6dc",
+   "last_date": "2026-11-29",
    "status": "rollback",
    "owner": "",
    "note": "0: Inkling 2's prompt attention goes back to attend_batch() instead of the tensor-core flash kernel (--kv fp8 then refuses to start)",
@@ -17097,6 +17171,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "e4213f5e0d",
+   "first_date": "2026-12-01",
+   "since": null,
+   "last_commit": "e4213f5e0d",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "",
    "note": "Metal Inkling 2: override GQA head-group tile width (1..4).",
@@ -17162,10 +17241,10 @@
    "doc_mentions": [
     "docs/models/inkling.md:518"
    ],
-   "first_commit": "",
+   "first_commit": "ce7010d6cd",
    "first_date": "2026-11-26",
    "since": null,
-   "last_commit": "",
+   "last_commit": "ce7010d6cd",
    "last_date": "2026-11-26",
    "status": "opt-in",
    "owner": "poly",
@@ -17195,6 +17274,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "e4213f5e0d",
+   "first_date": "2026-12-01",
+   "since": null,
+   "last_commit": "e4213f5e0d",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "",
    "note": "Inkling 2: override loop controller BF16 precision (1=on, 0=off).",
@@ -17294,8 +17378,8 @@
    "first_commit": "d3cb7d79e8",
    "first_date": "2026-11-22",
    "since": null,
-   "last_commit": "d3cb7d79e8",
-   "last_date": "2026-11-22",
+   "last_commit": "e4213f5e0d",
+   "last_date": "2026-12-01",
    "status": "research",
    "owner": "",
    "note": "Metal Inkling 2: keys a run of the token attention (default 128; 0: one threadgroup up to 2,048 keys); 0, 128 and 256 measured within noise on an M5 Ultra",
@@ -19997,13 +20081,13 @@
    "reads": [
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 4926,
+     "line": 4928,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 5008,
+     "line": 5010,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -20090,13 +20174,13 @@
    "reads": [
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 4938,
+     "line": 4940,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 5020,
+     "line": 5022,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -20744,7 +20828,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5136,
+     "line": 5239,
      "value": "\"1\""
     }
    ],
@@ -22182,6 +22266,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "d933b20468",
+   "first_date": "2026-12-01",
+   "since": null,
+   "last_commit": "d933b20468",
+   "last_date": "2026-12-01",
    "status": "rollback",
    "owner": "",
    "note": "Metal runtime: set 0 to disable Indirect Command Buffers.",
@@ -22726,6 +22815,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "e4213f5e0d",
+   "first_date": "2026-12-01",
+   "since": null,
+   "last_commit": "e4213f5e0d",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "",
    "note": "Metal strata-poly: set 1 to enable indexed row reads in prompt MMQ.",
@@ -23017,6 +23111,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "d933b20468",
+   "first_date": "2026-12-01",
+   "since": null,
+   "last_commit": "d933b20468",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "",
    "note": "Metal strata-poly: override GDN scan_128 threadgroup width (4, 8, or 16).",
@@ -23156,6 +23255,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "0a4aa5b443",
+   "first_date": "2026-12-01",
+   "since": null,
+   "last_commit": "0a4aa5b443",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "",
    "note": "Metal runtime: enable profiling output (1=summary, 2=detailed).",
@@ -23237,6 +23341,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "0a4aa5b443",
+   "first_date": "2026-12-01",
+   "since": null,
+   "last_commit": "0a4aa5b443",
+   "last_date": "2026-12-01",
    "status": "opt-in",
    "owner": "",
    "note": "Metal runtime: write STRATA_METAL_PROF profiling report to this JSON path.",
@@ -23909,7 +24018,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 12984,
+     "line": 13413,
      "value": "\"1\" if stream else \"0\""
     }
    ],
@@ -24411,7 +24520,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5416,
+     "line": 5519,
      "value": "\"1\""
     }
    ],
@@ -24730,7 +24839,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5135,
+     "line": 5238,
      "value": "\"1\""
     }
    ],
@@ -28125,7 +28234,7 @@
    "launch_reads": [
     {
      "file": "terminal/setup.py",
-     "line": 9824
+     "line": 9932
     }
    ],
    "doc_mentions": [
@@ -32010,7 +32119,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5133,
+     "line": 5236,
      "value": "\"1\""
     }
    ],
@@ -32932,8 +33041,8 @@
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
-   "last_commit": "4058aa782b",
-   "last_date": "2026-11-17",
+   "last_commit": "c7d091448e",
+   "last_date": "2026-11-29",
    "status": "opt-in",
    "owner": "kernels/cuda",
    "note": "[auto] documented for users (docs/NVIDIA_V100.md:62), 1 more",
@@ -33073,8 +33182,8 @@
     "docs/bench-results/README.md:153",
     "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:1",
     "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:8",
-    "README.md:308",
-    "README.md:314"
+    "README.md:310",
+    "README.md:316"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -34544,7 +34653,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5137,
+     "line": 5240,
      "value": "\"1\""
     }
    ],
@@ -34859,7 +34968,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8065,
+     "line": 8085,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -34892,7 +35001,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4809,
+     "line": 4828,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -34928,7 +35037,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 2506,
+     "line": 2512,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -34982,7 +35091,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8004,
+     "line": 8024,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35017,7 +35126,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 663,
+     "line": 664,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35041,6 +35150,415 @@
    "status": "research",
    "owner": "poly",
    "note": "with --layer-split auto: a,b,... gives each card's memory bandwidth in GB/s for the split plan, instead of the clock and bus width the card reports (HIP and Metal report none)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_ATTN_TC",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3511,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter attention Tensor Core kernel toggle (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_BF16_F32",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3516,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter BF16 F32 accumulation fallback toggle (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_BF16_TC",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3515,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter BF16 Tensor Core GEMM toggle (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_CB_Q4",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3412,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/qwen4.cpp",
+     "line": 358,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "eb5ff835a6",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter Q4_0 codebook quantization override for lower VRAM (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_FORK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3519,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter concurrent fork-stream toggle (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_GEMM4",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3527,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter 4-row GEMM kernel path toggle (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_GEMM_TC",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3513,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter INT8 Tensor Core GEMM toggle (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_HEAD_IL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3126,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter LM head interleaving tuning knob (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_PRIO",
+   "backends": [
+    "cuda-hip",
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3687,
+     "backend": "hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3695,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter stream priority tuning knob (internal research/tuning)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_QUANT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3402,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "740d1459f5",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter weight quantization override (bf16/q8_0/q4_0; default q8_0)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_TIMING",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/dflash2_poly.cu",
+     "line": 3717,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d9eeb35111",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "d9eeb35111",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter per-stage CUDA timing diagnostic log",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_DF2_VOCAB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/qwen4.cpp",
+     "line": 384,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "eb5ff835a6",
+   "first_date": "2026-12-03",
+   "since": null,
+   "last_commit": "eb5ff835a6",
+   "last_date": "2026-12-03",
+   "status": "research",
+   "owner": "",
+   "note": "DFlash2 drafter LM head vocabulary row cap override (internal research/tuning)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35120,7 +35638,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 7735,
+     "line": 7755,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35156,7 +35674,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 7787,
+     "line": 7807,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35173,10 +35691,10 @@
     "docs/models/inkling.md:383",
     "docs/models/inkling.md:388"
    ],
-   "first_commit": "",
+   "first_commit": "efd0222f24",
    "first_date": "2026-11-29",
    "since": null,
-   "last_commit": "",
+   "last_commit": "efd0222f24",
    "last_date": "2026-11-29",
    "status": "rollback",
    "owner": "poly",
@@ -35264,13 +35782,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8861,
+     "line": 8881,
      "backend": "cuda-hip",
      "fn": "env_every"
     },
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8991,
+     "line": 9011,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -35303,7 +35821,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8861,
+     "line": 8881,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -35336,7 +35854,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3977,
+     "line": 3992,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35372,7 +35890,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4885,
+     "line": 4904,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35405,7 +35923,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3970,
+     "line": 3985,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35421,6 +35939,11 @@
    "doc_mentions": [
     "docs/models/inkling.md:400"
    ],
+   "first_commit": "5bddf3729e",
+   "first_date": "2026-11-27",
+   "since": null,
+   "last_commit": "5bddf3729e",
+   "last_date": "2026-11-27",
    "status": "opt-in",
    "owner": "poly",
    "note": "1 splits the prompt staging buffer into two halves (--stage-ring 1) to overlap expert copies with compute; off by default",
@@ -35435,7 +35958,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9046,
+     "line": 9066,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35468,7 +35991,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9736,
+     "line": 9763,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35501,7 +36024,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9049,
+     "line": 9069,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35534,7 +36057,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 3936,
+     "line": 3942,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35569,7 +36092,7 @@
    "reads": [
     {
      "file": "engine/src/poly/kernels.cu",
-     "line": 3433,
+     "line": 3435,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -40589,7 +41112,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5135,
+     "line": 5238,
      "value": "\"1\""
     }
    ],
@@ -40866,7 +41389,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5135,
+     "line": 5238,
      "value": "\"1\""
     }
    ],
@@ -41076,7 +41599,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5137,
+     "line": 5240,
      "value": "\"1\""
     }
    ],
@@ -42177,7 +42700,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 4668,
+     "line": 4771,
      "value": "base.get(\"ramKeep\""
     }
    ],
@@ -42635,7 +43158,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 9799,
+     "line": 9907,
      "value": "6"
     }
    ],
@@ -42714,7 +43237,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 8353,
+     "line": 8456,
      "value": "frozenset({\"0\""
     }
    ],
@@ -43364,7 +43887,7 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2642,
+     "line": 2643,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -43392,17 +43915,17 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 335,
+     "line": 337,
      "value": "7"
     },
     {
      "file": "terminal/setup.py",
-     "line": 5417,
+     "line": 5520,
      "value": "\"0\""
     },
     {
      "file": "terminal/setup.py",
-     "line": 10837,
+     "line": 10964,
      "value": "0"
     }
    ],
@@ -43437,8 +43960,8 @@
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
-   "last_commit": "ee7655700a",
-   "last_date": "2026-11-23",
+   "last_commit": "ed6d5898cb",
+   "last_date": "2026-12-01",
    "status": "default",
    "owner": "core",
    "note": "[auto] on unless set to 0 (src/core/expert_source.cpp:4878)",
@@ -44812,7 +45335,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5137,
+     "line": 5240,
      "value": "\"1\""
     }
    ],
@@ -44998,6 +45521,11 @@
    "doc_mentions": [
     "docs/models/inkling.md:339"
    ],
+   "first_commit": "13a254a3b4",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "d933b20468",
+   "last_date": "2026-12-01",
    "status": "rollback",
    "owner": "",
    "note": "Single-sync fused verify+draft for DFlash2 is on by default on CUDA (=0 disables) and opt-in on Metal (=1 enables).",
@@ -45025,7 +45553,7 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2456,
+     "line": 2457,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -45040,11 +45568,11 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2458
+     "line": 2459
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2460
+     "line": 2461
     }
    ],
    "engine_defaults": [],
@@ -45057,8 +45585,8 @@
    "first_commit": "09df494fa7",
    "first_date": "2026-11-19",
    "since": null,
-   "last_commit": "ddf968552d",
-   "last_date": "2026-11-23",
+   "last_commit": "ed6d5898cb",
+   "last_date": "2026-12-01",
    "status": "default",
    "owner": "kernels/cuda",
    "note": "[reviewed] the cached experts' warp kernel, 32 a launch: on by default in HIP builds unless =0; strata-poly sets =1 at start on CUDA unless the environment names it, any other CUDA program only with =1 (engine/src/kernels/cuda/native_mmvq.cu:3998, engine/src/poly/main.cpp:1687)",
@@ -50334,6 +50862,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "ec9567cd82",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "ec9567cd82",
+   "last_date": "2026-11-30",
    "status": "opt-in",
    "owner": "",
    "note": "Overrides the CPU ISA selected for T-MAC cold-expert LUT kernels (default auto).",
@@ -50362,6 +50895,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
+   "first_commit": "ec9567cd82",
+   "first_date": "2026-11-30",
+   "since": null,
+   "last_commit": "ec9567cd82",
+   "last_date": "2026-11-30",
    "status": "opt-in",
    "owner": "",
    "note": "Overrides the group quantization mode (g32_sym, g64_sym, g32_aff, g64_aff) for --cold-q2-lut.",
@@ -51283,7 +51821,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5136,
+     "line": 5239,
      "value": "\"1\""
     }
    ],
@@ -52931,7 +53469,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1112,
+     "line": 1113,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -52951,8 +53489,8 @@
    "first_commit": "a05b176b35",
    "first_date": "2026-11-23",
    "since": null,
-   "last_commit": "ae70909d70",
-   "last_date": "2026-11-26",
+   "last_commit": "3f4d938dd4",
+   "last_date": "2026-12-01",
    "status": "research",
    "owner": "poly",
    "note": "HIP on Linux (STRATA_VMM_EQUAL_PIECES builds): which VRAM reservations map in pieces of one size. WSL2 (/dev/dxg without /dev/kfd): every one, where ROCm 7.2.4 with librocdxg refuses hipMemSetAccess on a piece mapped after a larger one. Native Linux: the expert cache's only (=arena), which native ROCm 7.2.4 refuses a shorter last piece of. =all (or =1) every reservation, =arena the expert cache's only, =0 none, on any Linux HIP build.",
@@ -52967,7 +53505,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1612,
+     "line": 1613,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53000,7 +53538,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1515,
+     "line": 1516,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
