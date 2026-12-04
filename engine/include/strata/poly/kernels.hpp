@@ -242,6 +242,11 @@ void scale_expert_rows(const float* gate_up, float* out, int n, int rows, const 
 /// swiglu_clamp for rows that each hold n gate values and then n up values; out has n values a row.
 void swiglu_clamp_rows(const float* gate_up, float* out, int n, int rows, float limit, void* stream,
                        const ExpertScales* scales = nullptr);
+#if !defined(STRATA_GPU_METAL)
+/// swiglu_clamp_rows fused with Q8_1 quantization directly into q8 (requires n % 32 == 0, bitwise native_quantize_q8_1).
+void swiglu_clamp_q8_rows(const float* gate_up, void* q8, int n, int rows, float limit, void* stream,
+                          const ExpertScales* scales = nullptr);
+#endif
 #if defined(STRATA_GPU_METAL)
 bool situ_half_rows(const float* gate_up, void* out_h, int n, int rows, float beta, float lb, void* stream,
                     const ExpertScales* scales = nullptr);

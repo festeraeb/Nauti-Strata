@@ -7263,6 +7263,9 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         kernels::native_mmvq_ids((int) L.u_type, up, rr, n_embd_, n_ff_exp_, st_);
     }
     const ExpertScales es = expert_scales(L, d_ids_);
+#if !defined(STRATA_GPU_METAL)
+    const bool fused_swiglu_q8 = swiglu_q8_ && !(situ_beta_ > 0) && !gelu_ && (n_ff_exp_ % 32 == 0);
+#endif
     // SiTU's rows come out quantized too (situ_rows()), the bytes native_quantize_q8_1() gives them
     bool fused_q8 = false;
     if (situ_beta_ > 0) {
@@ -7275,6 +7278,11 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         if ((!std::isfinite(clamp_exp_[(size_t) il]) || clamp_exp_[(size_t) il] <= 0.f) &&
             L.h_s_gate.empty() && L.h_s_up.empty() && (n_ff_exp_ % 32 == 0)) {
             swiglu_rows_quantize_q8_1(g_, q8_, n_ff_exp_, rr, st_);
+            fused_q8 = true;
+        } else
+#else
+        if (fused_swiglu_q8) {
+            swiglu_clamp_q8_rows(g_, q8_, n_ff_exp_, rr, clamp_exp_[(size_t) il], st_, &es);
             fused_q8 = true;
         } else
 #endif
