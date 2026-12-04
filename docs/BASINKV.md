@@ -8,10 +8,10 @@ KV history in pinned system RAM (`int8` or `wht_int4`). A compact GPU block inde
 step and prefetches the highest-scoring blocks asynchronously over PCIe before the next token needs them.
 
 Supported in v1:
-- **Architectures**: `qwen35moe`, `clover_moe`, and `qwen4exp` (`Qwen3.6-35B-A3B`, `Qwen4-35B-A3B`, `Groot 19B-A3B`, `Ornith 1.5`, `Tiel Coder`, `Clover`) on `strata-poly`.
+- **Architectures**: `qwen35moe`, `clover_moe`, `qwen4exp`, and `inkling2` (`Qwen3.6-35B-A3B`, `Qwen4-35B-A3B`, `Groot 19B-A3B`, `Ornith 1.5`, `Tiel Coder`, `Clover`, `Inkling 2 Mini`) on `strata-poly`.
 - **Backends**: CUDA (validated on NVIDIA RTX 4070 Laptop 8 GB on Windows and NVIDIA RTX 4090 D 24 GB on Linux) and HIP (shared `hip_compat` code; compiled and linked cleanly under ROCm `10.2.0a20260930`, not yet executed on physical AMD GPU hardware). Not supported on Metal unified memory (stubbed in `engine/metal/src/poly/unported.cpp`, compiled and passed 8/8 Metal `ctest` parity checks on Apple M5 Ultra).
 - **Limits**: single sequence (`--batch 0`), not combined with `--kv-resident` or `--kv` (BasinKV manages its own FP16 hot slab and quantized host tier).
-- **Speculative decoding**: compatible with embedded MTP (`qwen35moe` and `qwen4exp` `blk.40`) and external DFlash2 (`qwen4exp` `--draft-model`).
+- **Speculative decoding**: compatible with embedded MTP (`qwen35moe` and `qwen4exp` `blk.40`) and external DFlash2 (`qwen4exp` `--draft-model`). On `inkling2`, `--draft-model` is not yet combined with `--basinkv`.
 
 ## When to use BasinKV vs `--kv-resident`
 
@@ -33,6 +33,10 @@ strata-poly --model Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf --max-context 26
 
 # Qwen3.6-35B-A3B (128K)
 strata-poly --model Qwen3.6-35B-A3B-UD-Q3_K_M.gguf --max-context 131072 --basinkv --serve
+
+# Inkling 2 Mini (128K; local window auto-clamps to >= 65 blocks for rel_extent=1024, recommended W=3072)
+strata-poly --model Inkling-2-Mini-UD-Q2_K_XL.gguf --max-context 131072 \
+  --basinkv --basinkv-resident 3072 --basinkv-index sphere --basinkv-kv-quant wht_int4 --serve
 ```
 
 Via `terminal/setup.py`:
@@ -40,6 +44,7 @@ Via `terminal/setup.py`:
 ```bash
 python terminal/setup.py --family qwen4 --context 131072 --basinkv
 python terminal/setup.py --family qwen36 --context 131072 --basinkv
+python terminal/setup.py --family inkling --context 131072 --basinkv --basinkv-resident 3072 --basinkv-index sphere --basinkv-kv-quant wht_int4
 ```
 
 Via run config (`strata-*.json` read by `terminal/serve/server.py`):

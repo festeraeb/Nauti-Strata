@@ -14,6 +14,7 @@
 // Most layers attend a window of the last tokens, a few all of them.
 #pragma once
 
+#include "basinkv.hpp"
 #include "engine.hpp"
 #include "inkling2_kernels.hpp"
 
@@ -54,6 +55,12 @@ protected:
     int widest() const override;
     int streams() const override { return 1; }
     void reset_call() override;
+    void on_reset() override;
+    void on_keep_truncate(int64_t new_pos, int kept, int win) override;
+    bool can_record(int n) const override;
+    void on_before_capture() override;
+    void on_end_capture() override;
+    void on_graph_launch() override;
     void clear_arch_graphs() override;
     void layer_head(Layer& L, int il, int n) override;
     void layer_tail(Layer& L, int il, int n) override;
@@ -360,6 +367,16 @@ private:
     DeferScope defer_scope_ = DeferScope::kSamePass;
     bool defer_inject_fo_ = false;
     float* defer_target(int cur_il, int cur_pass) const;
+    // Opt-in BasinKV sparse KV-cache offload & lookahead prefetch (--basinkv) for global full-attention slots
+    bool basinkv_on() const noexcept { return opt_.basinkv; }
+    std::unique_ptr<BasinKvPool> basinkv_;
+    std::vector<int32_t> basin_layer_of_;   ///< slots_ index -> BasinKvPool layer index (-1 for SWA slots)
+    uint16_t* basin_prefill_k_ = nullptr;   ///< temporary 1-layer F16 NHD prefill materialization buffer
+    uint16_t* basin_prefill_v_ = nullptr;
+    int32_t basin_prefill_rows_ = 0;
+    size_t basin_prefill_cut_ = 0;          ///< VRAM temporarily borrowed from expert cache during long prefill
+    void ensure_basin_prefill(int32_t total_rows);
+    void free_basin_prefill();
 };
 
 }  // namespace strata::poly

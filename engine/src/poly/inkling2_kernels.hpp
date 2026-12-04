@@ -331,6 +331,14 @@ struct InkAttn {
     /// arithmetic, so other bits; window layers, the other tokens, the values and ink_attend_batch() ignore it.  The
     /// engine sets it for decode only (Inkling2::layer_head()).
     bool int8_dot = false;
+    /// BasinKV (--basinkv): attend over a zero-hole NHD FP16 hot slab of up to `hot_cap` rows (`W * B`).
+    /// When `hot_cap > 0`, `nk = (hot_eff_pos ? *hot_eff_pos : pos) + 1`, and `hot_slot_blk` (`gpu_to_cpu`
+    /// `[n_kv, hot_cap / 16]`) maps `(kv_head, slot)` to its logical block ID so relative-position distance
+    /// `p - (blk * 16 + (j & 15))` stays exact inside CUDA graphs.  When `hot_cap == 0` (default), stock dense
+    /// attention runs unchanged.
+    const long long* hot_eff_pos = nullptr;
+    const int32_t* hot_slot_blk = nullptr;
+    int hot_cap = 0;
 };
 void ink_attend(const InkAttn& a, void* stream);
 /// ink_attend() of a.rows tokens of different sequences: token t over keys[t] and vals[t] (a.keys and a.vals are not

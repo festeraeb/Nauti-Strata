@@ -2917,6 +2917,9 @@ uint16_t* BasinKvPool::hot_v(int32_t layer) const noexcept {
 const long long* BasinKvPool::d_eff_pos(int32_t layer) const noexcept {
     return impl_->layers[static_cast<size_t>(layer)].d_eff_pos;
 }
+const int32_t* BasinKvPool::d_gpu_to_cpu(int32_t layer) const noexcept {
+    return impl_->layers[static_cast<size_t>(layer)].gpu_to_cpu;
+}
 int64_t BasinKvPool::effective_pos(int64_t pos) const noexcept {
     const int32_t W = impl_->cfg.resident_blocks();
     const int32_t B = impl_->cfg.block_size;

@@ -93,6 +93,7 @@ void BasinKvPool::truncate_layer(int32_t, int32_t, void*) {}
 uint16_t* BasinKvPool::hot_k(int32_t) const noexcept { return nullptr; }
 uint16_t* BasinKvPool::hot_v(int32_t) const noexcept { return nullptr; }
 const long long* BasinKvPool::d_eff_pos(int32_t) const noexcept { return nullptr; }
+const int32_t* BasinKvPool::d_gpu_to_cpu(int32_t) const noexcept { return nullptr; }
 int64_t BasinKvPool::effective_pos(int64_t pos) const noexcept { return pos; }
 int32_t BasinKvPool::seq_len(int32_t) const noexcept { return 0; }
 int32_t BasinKvPool::resident_tokens() const noexcept { return 0; }

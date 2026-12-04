@@ -10408,7 +10408,7 @@ STRATA_KV = ("int8", "q4_0", "k8v4")
 # the strata-poly families --kv-streaming on gives --kv-resident (their engine streams the attention caches from RAM)
 POLY_KV_STREAMING = ("ornith122", "ornith", "qwen36", "tiel")
 # the strata-poly families that support opt-in BasinKV sparse KV-cache offload & lookahead prefetch (CUDA/HIP)
-POLY_BASINKV = ("ornith122", "ornith", "qwen36", "groot", "tiel", "clover", "qwen4")
+POLY_BASINKV = ("ornith122", "ornith", "qwen36", "groot", "tiel", "clover", "qwen4", "inkling")
 
 
 def poly_basinkv_args(family: str, a, *, is_mac: bool | None = None) -> list[str]:

@@ -1397,10 +1397,13 @@ __device__ __forceinline__ void qkv_block(const InkQkv& a, float k_norm, float v
         float* head = out + size_t(h) * a.dim;
         if (is_v) rms_head(head, a.dim, a.eps, part);
         else clip_head(head, nullptr, a.qk_thr, a.dim, 0.0f, 1.0f, p, part);
-        const long long row = a.ring > 0 ? p % a.ring : p;
-        if (KV != kKvF16) kv_store<KV>(head, is_v ? a.vals : a.keys, row, a.n_kv, a.dim, h, part);
-        else if (i < a.dim)
-            ((__half*) (is_v ? a.vals : a.keys))[size_t(row) * channels + size_t(h) * a.dim + i] = __float2half(head[i]);
+        uint16_t* dst_cache = is_v ? a.vals : a.keys;
+        if (dst_cache) {
+            const long long row = a.ring > 0 ? p % a.ring : p;
+            if (KV != kKvF16) kv_store<KV>(head, dst_cache, row, a.n_kv, a.dim, h, part);
+            else if (i < a.dim)
+                ((__half*) dst_cache)[size_t(row) * channels + size_t(h) * a.dim + i] = __float2half(head[i]);
+        }
         return;
     }
     b -= 2 * a.n_kv;
@@ -1480,11 +1483,13 @@ __global__ void ink_qkv_win_kernel(QkvArgs g, int rows, float* ksnap, float* vsn
             const long long pt = a.at ? a.at[2 * t] : (long long) a.pos + t;
             if (is_v) rms_head(head, a.dim, a.eps, part);
             else clip_head(head, nullptr, a.qk_thr, a.dim, 0.0f, 1.0f, pt, part);
-            long long cell = (a.at ? a.at[0] : (long long) a.pos) + t;
-            if (a.ring > 0) cell %= a.ring;
-            if (KV != kKvF16) kv_store<KV>(head, cache, cell, a.n_kv, a.dim, h, part);
-            else if (i < a.dim)
-                ((__half*) cache)[size_t(cell) * channels + size_t(h) * a.dim + i] = __float2half(head[i]);
+            if (cache) {
+                long long cell = (a.at ? a.at[0] : (long long) a.pos) + t;
+                if (a.ring > 0) cell %= a.ring;
+                if (KV != kKvF16) kv_store<KV>(head, cache, cell, a.n_kv, a.dim, h, part);
+                else if (i < a.dim)
+                    ((__half*) cache)[size_t(cell) * channels + size_t(h) * a.dim + i] = __float2half(head[i]);
+            }
             __syncthreads();
         }
         if (i < a.dim) {
@@ -1887,8 +1892,8 @@ __global__ void __launch_bounds__(kScoreWarps * 32) ink_score_kernel(InkAttn a, 
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int sub = lane % kScoreLanes, mine = lane / kScoreLanes;   // this lane's key of a step, and its 8th of it
     const long long p = a.at ? a.at[2 * t] : a.pos + t;
-    const long long lo = a.window > 0 ? (p - a.window + 1 > 0 ? p - a.window + 1 : 0) : 0;
-    const int nk = (int) (p - lo + 1);
+    const long long lo = a.hot_cap > 0 ? 0 : (a.window > 0 ? (p - a.window + 1 > 0 ? p - a.window + 1 : 0) : 0);
+    const int nk = a.hot_cap > 0 ? (int) ((a.hot_eff_pos ? *a.hot_eff_pos : a.pos) + 1) : (int) (p - lo + 1);
     const int jb = blockIdx.y * kScoreWarps * kScoreKeys * steps;
     if (jb >= nk) return;   // (the whole block)
     const size_t head0 = size_t(t) * a.n_head + size_t(g) * per;   // the group's heads lie together
@@ -1917,8 +1922,17 @@ __global__ void __launch_bounds__(kScoreWarps * 32) ink_score_kernel(InkAttn a, 
         const int jw = j - mine;   // the step's first key
         if (jw >= nk) break;       // (a whole warp)
         const bool here = j < nk;
-        const long long dist = p - (lo + j);
-        const bool far = p - (lo + jw + kScoreKeys - 1) >= a.extent;   // (the whole warp)
+        long long dist;
+        bool far;
+        if (a.hot_slot_blk) {
+            const int hot_W = a.hot_cap >> 4;
+            const int blk = here ? a.hot_slot_blk[g * hot_W + (j >> 4)] : -1;
+            dist = blk >= 0 ? (p - ((long long) blk * 16 + (j & 15))) : (long long) a.extent;
+            far = false;
+        } else {
+            dist = p - (lo + j);
+            far = p - (lo + jw + kScoreKeys - 1) >= a.extent;   // (the whole warp)
+        }
         // this lane's four shares of key j: its values and bias weights first, so that their reads are on their way
         float kx[kScoreShares][kLaneHalves], rb[kScoreShares];
 #pragma unroll
@@ -1933,7 +1947,7 @@ __global__ void __launch_bounds__(kScoreWarps * 32) ink_score_kernel(InkAttn a, 
 #pragma unroll
                 for (int c = 0; c < kLaneHalves; ++c) kx[k][c] = 0.0f;
             }
-            rb[k] = !far && here && vl < a.n_rel && dist < a.extent ? a.rel_bias[size_t(dist) * a.n_rel + vl] : 0.0f;
+            rb[k] = !far && here && vl < a.n_rel && dist >= 0 && dist < a.extent ? a.rel_bias[size_t(dist) * a.n_rel + vl] : 0.0f;
         }
 #pragma unroll
         for (int hp = 0; hp < kMaxPer; ++hp) {
@@ -1987,8 +2001,8 @@ __global__ void ink_softmax_kernel(InkAttn a, int t0, int nk_max, float* norm) {
     __shared__ float part[kAttnThreads / WARP];
     const int tt = blockIdx.x / a.n_head, h = blockIdx.x % a.n_head, t = t0 + tt, tid = threadIdx.x;
     const long long p = a.at ? a.at[2 * t] : a.pos + t;
-    const long long lo = a.window > 0 ? (p - a.window + 1 > 0 ? p - a.window + 1 : 0) : 0;
-    const int nk = (int) (p - lo + 1);
+    const long long lo = a.hot_cap > 0 ? 0 : (a.window > 0 ? (p - a.window + 1 > 0 ? p - a.window + 1 : 0) : 0);
+    const int nk = a.hot_cap > 0 ? (int) ((a.hot_eff_pos ? *a.hot_eff_pos : a.pos) + 1) : (int) (p - lo + 1);
     float* s = a.score + (size_t(tt) * a.n_head + h) * nk_max;
     float m = -INFINITY;
     for (int j = tid; j < nk; j += blockDim.x) m = fmaxf(m, s[j]);
@@ -2015,8 +2029,8 @@ __device__ __forceinline__ void value_block(const InkAttn& a, const void* vals, 
     const int tt = blockIdx.x / a.n_kv, g = blockIdx.x % a.n_kv, t = t0 + tt;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, warps = blockDim.x / 32;
     const long long p = a.at ? a.at[2 * t] : a.pos + t;
-    const long long lo = a.window > 0 ? (p - a.window + 1 > 0 ? p - a.window + 1 : 0) : 0;
-    const int nk = (int) (p - lo + 1);
+    const long long lo = a.hot_cap > 0 ? 0 : (a.window > 0 ? (p - a.window + 1 > 0 ? p - a.window + 1 : 0) : 0);
+    const int nk = a.hot_cap > 0 ? (int) ((a.hot_eff_pos ? *a.hot_eff_pos : a.pos) + 1) : (int) (p - lo + 1);
     const int j0 = (blockIdx.y * warps + warp) * kValueKeys, j1 = j0 + kValueKeys < nk ? j0 + kValueKeys : nk;
     const size_t head0 = size_t(tt) * a.n_head + size_t(g) * per;
     const float* s = a.score + head0 * nk_max;
@@ -4417,9 +4431,9 @@ static void attend(const InkAttn& a, const InkAttnRows* rows, void* stream) {
         throw std::invalid_argument("ink_attend: heads of 64 or 128 values, up to 4 on a key head, up to 32 relative "
                                     "values");
     // the most keys a query of the call reads: with the positions on the card, what the launches are sized for
-    const int64_t last = a.at ? a.room : a.pos + a.rows;
-    if (a.at && a.room < 1) throw std::invalid_argument("ink_attend: positions on the card need the rows to size for");
-    const int nk_max = (int) (a.window > 0 ? std::min<int64_t>(a.window, last) : last);
+    const int64_t last = a.hot_cap > 0 ? (int64_t) a.hot_cap : (a.at ? a.room : a.pos + a.rows);
+    if (a.hot_cap == 0 && a.at && a.room < 1) throw std::invalid_argument("ink_attend: positions on the card need the rows to size for");
+    const int nk_max = (int) (a.hot_cap > 0 ? a.hot_cap : (a.window > 0 ? std::min<int64_t>(a.window, last) : last));
     const int group = a.n_head / a.n_kv, warps = value_warps(a.n_head, a.n_kv, a.dim);
     const int n_parts = ink_attend_parts(a.n_head, a.n_kv, a.dim, a.window, last);
     const int score_blocks = (nk_max + kScoreWarps * kScoreKeys - 1) / (kScoreWarps * kScoreKeys);
@@ -4436,7 +4450,7 @@ static void attend(const InkAttn& a, const InkAttnRows* rows, void* stream) {
             const char* v = std::getenv("STRATA_INK_ATTN_WIN");
             return v == nullptr || v[0] != '0';
         }();
-        const bool win_full = !rows && m >= 2 && m <= 8 && a.window == 0 && a.ring == 0 && attn_win_on;
+        const bool win_full = !rows && a.hot_cap == 0 && m >= 2 && m <= 8 && a.window == 0 && a.ring == 0 && attn_win_on;
         const bool score_win = win_full && !(a.kvq8 && a.int8_dot && nk_max >= kInt8From);
 #else
         const bool win_full = false, score_win = false;

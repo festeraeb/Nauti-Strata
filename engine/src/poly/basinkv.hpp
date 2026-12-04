@@ -169,6 +169,9 @@ public:
     /// `*d_eff_pos = (pos < W * B) ? pos : ((W - 1) * B + (pos % B))`.
     const long long* d_eff_pos(int32_t layer) const noexcept;
 
+    /// Device-side page table `[H_kv, W]` mapping `(kv_head, slot)` -> logical block ID.
+    const int32_t* d_gpu_to_cpu(int32_t layer) const noexcept;
+
     /// Effective attention position on host for eager attend()/fdec_f16() at logical `pos`.
     int64_t effective_pos(int64_t pos) const noexcept;
 

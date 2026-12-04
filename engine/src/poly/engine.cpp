@@ -2556,9 +2556,11 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     if (o.kv_resident > 0)
         throw std::runtime_error("--kv-resident is not supported on Metal unified memory");
 #endif
+    // Inkling 2: the inkling2_loop files llama.cpp runs, or Unsloth's own layout of the same weights ("inkling2")
+    const bool inkling = name == "inkling2_loop" || name == "inkling2";
     if (o.basinkv) {
-        if (!qwen35 && !qwen4)
-            throw std::runtime_error("--basinkv is supported for qwen35moe / clover_moe / qwen4exp models in v1; this is a '" +
+        if (!qwen35 && !qwen4 && !inkling)
+            throw std::runtime_error("--basinkv is supported for qwen35moe / clover_moe / qwen4exp / inkling2 models in v1; this is a '" +
                                      name + "' model");
         if (!basinkv_gpu_available())
             throw std::runtime_error("--basinkv is not supported on this backend (requires CUDA or HIP)");
@@ -2569,6 +2571,8 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
                                      "--basinkv-kv-quant int8|wht_int4)");
         if (o.batch > 0)
             throw std::runtime_error("--basinkv does not support --batch > 0 in v1");
+        if (inkling && !o.draft_model.empty())
+            throw std::runtime_error("--basinkv does not yet support --draft-model on Inkling 2");
         if (o.basinkv_resident < 256 || (o.basinkv_resident % 256) != 0)
             throw std::runtime_error("--basinkv-resident must be a multiple of 256 and >= 256");
         if (o.basinkv_cap < 1 || o.basinkv_cap > 64)
@@ -2580,8 +2584,6 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
         if (!std::isfinite(o.basinkv_beta) || o.basinkv_beta < 0.f)
             throw std::runtime_error("--basinkv-beta must be >= 0");
     }
-    // Inkling 2: the inkling2_loop files llama.cpp runs, or Unsloth's own layout of the same weights ("inkling2")
-    const bool inkling = name == "inkling2_loop" || name == "inkling2";
     if (o.kv_format == KvFmt::kFp8 && !inkling)
         throw std::runtime_error("--kv fp8 is Inkling 2's; this is a '" + name + "' model");
     // int8 and int8k are Gemma 4's: their readers are not the arithmetic q8_0's are, so a model takes one
