@@ -633,4 +633,72 @@ void q4_gdn_decode_fused(const float* qkv_gate, const float* beta_alpha, const f
     }
 }
 
+void q4_shexp_gate_mul(const float* w_gate, const float* xn, float* fo, int n_embd, int rows, void* stream) {
+    if (rows <= 0 || n_embd <= 0) return;
+    Q4Args a;
+    a.p[0] = w_gate;
+    a.p[1] = xn;
+    a.p[2] = fo;
+    a.n[0] = n_embd;
+    const size_t w_b = 4ULL * size_t(n_embd);
+    const size_t row_b = 4ULL * size_t(rows) * size_t(n_embd);
+    if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, w_b + row_b * 3ULL,
+                                    3ULL * uint64_t(rows) * uint64_t(n_embd)});
+    }
+    const gpu::metal::Access modes[3] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::RW};
+    const size_t sizes[3] = {w_b, row_b, row_b};
+    run("q4_shexp_gate_mul_kernel", a, stream, {uint32_t(rows), 1, 1}, 256, {a.p, 3, true, nullptr, modes, sizes});
+}
+
+bool q4_gr_up_gate_mean_quant(const void* w_up, int w_type, const void* lo_q8, const float* gr_xn,
+                              float* out, void* out_xq, int n_embd, int hc, int hc_lr, int rows, void* stream) {
+    if (rows <= 0 || rows > 8 || hc != 4 || hc_lr != 256 || n_embd <= 0 || (n_embd % 32) != 0) return false;
+    if (!w_up || !lo_q8 || !gr_xn || !out) return false;
+    const bool r8 = rows > 4;
+    const char* name = nullptr;
+    size_t row_bytes = 0;
+    if (w_type == 14) {
+        name = r8 ? (out_xq ? "q4_gr_up_q6_K_r8_1" : "q4_gr_up_q6_K_r8_0")
+                  : (out_xq ? "q4_gr_up_q6_K_1" : "q4_gr_up_q6_K_0");
+        row_bytes = 210ULL;
+    } else if (w_type == 8) {
+        name = r8 ? (out_xq ? "q4_gr_up_q8_0_r8_1" : "q4_gr_up_q8_0_r8_0")
+                  : (out_xq ? "q4_gr_up_q8_0_1" : "q4_gr_up_q8_0_0");
+        row_bytes = 8ULL * 34ULL;
+    } else if (w_type == 12) {
+        name = r8 ? (out_xq ? "q4_gr_up_q4_K_r8_1" : "q4_gr_up_q4_K_r8_0")
+                  : (out_xq ? "q4_gr_up_q4_K_1" : "q4_gr_up_q4_K_0");
+        row_bytes = 144ULL;
+    } else {
+        return false;
+    }
+    Q4Args a;
+    a.p[0] = w_up;
+    a.p[1] = lo_q8;
+    a.p[2] = gr_xn;
+    a.p[3] = out;
+    a.p[4] = out_xq;
+    a.n[0] = n_embd;
+    a.n[1] = hc;
+    a.n[2] = hc_lr;
+    a.n[3] = rows;
+
+    const size_t w_b = row_bytes * size_t(hc) * size_t(n_embd);
+    const size_t lo_b = size_t(rows) * size_t(hc_lr / 32) * 36ULL;
+    const size_t xn_b = 4ULL * size_t(rows) * size_t(hc) * size_t(n_embd);
+    const size_t out_b = 4ULL * size_t(rows) * size_t(n_embd);
+    const size_t xq_b = out_xq ? size_t(rows) * size_t(n_embd / 32) * 36ULL : 0ULL;
+    if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+        gpu::metal::prof_push_hint({gpu::metal::ProfCat::GemvDecode, w_b + lo_b + xn_b + out_b + xq_b,
+                                    2ULL * uint64_t(rows) * uint64_t(hc) * uint64_t(n_embd) * uint64_t(hc_lr)});
+    }
+    const gpu::metal::Access modes[5] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::R,
+                                         gpu::metal::Access::W, gpu::metal::Access::W};
+    const size_t sizes[5] = {w_b, lo_b, xn_b, out_b, xq_b};
+    run(name, a, stream, {uint32_t(n_embd / 32), 1, 1}, 512,
+        {a.p, out_xq ? 5u : 4u, true, nullptr, modes, sizes});
+    return true;
+}
+
 }  // namespace strata::poly

@@ -419,6 +419,21 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
                 self.assertIn("--no-draft", cfg2["args"])
                 self.assertFalse(cfg2.get("mtp", True))
 
+                # Re-running with --mtp on --drafter dflash2 fetches DFlash2 and writes --draft-model + drafting="dflash2"
+                rc3, _ = quiet(M.main, [
+                    "--family", "qwen4", "--model", "UD-Q4_K_XL", "--models-dir", str(models_dir),
+                    "--yes", "--no-start", "--vision", "no", "--mtp", "on", "--drafter", "dflash2",
+                ])
+                self.assertEqual(rc3, 0)
+                cfg3 = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(cfg3.get("drafting"), "dflash2")
+                self.assertNotIn("--no-draft", cfg3["args"])
+                self.assertIn("--draft-model", cfg3["args"])
+                dm_val = cfg3["args"][cfg3["args"].index("--draft-model") + 1]
+                self.assertTrue(dm_val.endswith("qwen4-dflash2" + os.sep + "model.safetensors"))
+                self.assertTrue((root / "drafters" / "qwen4-dflash2" / "config.json").is_file())
+                self.assertTrue((root / "drafters" / "qwen4-dflash2" / "model.safetensors").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

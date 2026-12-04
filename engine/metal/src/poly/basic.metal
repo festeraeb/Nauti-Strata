@@ -61,6 +61,72 @@ kernel void poly_gemv(constant BasicArgs& a [[buffer(0)]], uint2 group [[threadg
     }
 }
 
+kernel void poly_gemv_v4_1(constant BasicArgs& a [[buffer(0)]], uint o [[threadgroup_position_in_grid]],
+                           uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float partial[4];
+    const uint warp = tid >> 5u, lane = tid & 31u;
+    const int n4 = a.n >> 2;
+    device const float4* x4 = reinterpret_cast<device const float4*>(a.p[1]);
+    float acc = 0.0f;
+    if (a.kind) {
+        device const ushort4* w4 = reinterpret_cast<device const ushort4*>(a.p[0]) + ulong(o) * ulong(n4);
+        for (int i = int(tid); i < n4; i += 128) {
+            const ushort4 u = w4[i];
+            const float4 wf = float4(as_type<float>(uint(u.x) << 16), as_type<float>(uint(u.y) << 16),
+                                     as_type<float>(uint(u.z) << 16), as_type<float>(uint(u.w) << 16));
+            acc += dot(wf, x4[i]);
+        }
+    } else {
+        device const float4* w4 = reinterpret_cast<device const float4*>(a.p[0]) + ulong(o) * ulong(n4);
+        for (int i = int(tid); i < n4; i += 128) acc += dot(w4[i], x4[i]);
+    }
+    const float ws = simd_sum(acc);
+    if (lane == 0u) partial[warp] = ws;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0u) a.p[2][o] = partial[0] + partial[1] + partial[2] + partial[3];
+}
+
+kernel void poly_gemv_v4_r8(constant BasicArgs& a [[buffer(0)]], uint o [[threadgroup_position_in_grid]],
+                            uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float partial[8][4];
+    const uint warp = tid >> 5u, lane = tid & 31u;
+    const int n4 = a.n >> 2;
+    const int ntok = int(a.count);
+    device const float4* x4 = reinterpret_cast<device const float4*>(a.p[1]);
+    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    if (a.kind) {
+        device const ushort4* w4 = reinterpret_cast<device const ushort4*>(a.p[0]) + ulong(o) * ulong(n4);
+        for (int i = int(tid); i < n4; i += 128) {
+            const ushort4 u = w4[i];
+            const float4 wf = float4(as_type<float>(uint(u.x) << 16), as_type<float>(uint(u.y) << 16),
+                                     as_type<float>(uint(u.z) << 16), as_type<float>(uint(u.w) << 16));
+            for (int t = 0; t < 8; ++t) {
+                if (t >= ntok) break;
+                acc[t] += dot(wf, x4[ulong(t) * ulong(n4) + uint(i)]);
+            }
+        }
+    } else {
+        device const float4* w4 = reinterpret_cast<device const float4*>(a.p[0]) + ulong(o) * ulong(n4);
+        for (int i = int(tid); i < n4; i += 128) {
+            const float4 wf = w4[i];
+            for (int t = 0; t < 8; ++t) {
+                if (t >= ntok) break;
+                acc[t] += dot(wf, x4[ulong(t) * ulong(n4) + uint(i)]);
+            }
+        }
+    }
+    for (int t = 0; t < 8; ++t) {
+        if (t >= ntok) break;
+        const float ws = simd_sum(acc[t]);
+        if (lane == 0u) partial[t][warp] = ws;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < uint(ntok)) {
+        a.p[2][ulong(tid) * ulong(a.rows) + o] =
+            partial[tid][0] + partial[tid][1] + partial[tid][2] + partial[tid][3];
+    }
+}
+
 kernel void poly_elementwise(constant BasicArgs& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     if (i >= a.count) return;
     if (a.kind == 0) a.p[1][i] = as_type<float>(uint(reinterpret_cast<device ushort*>(a.p[0])[i]) << 16);

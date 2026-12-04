@@ -113,12 +113,95 @@ kernel void poly_attention(constant Args& a [[buffer(0)]],threadgroup float* par
     long lo=a.window>0?max(0L,own-a.window+1):0,hi=a.whole?start+a.rows-1:own;
     const int splits=max(a.stride,1);
     if(splits>1) {
-        const long span=(hi-lo+splits)/splits,first=lo+long(group.z)*span;
+        const long span=max((hi-lo+splits)/splits,32L),first=lo+long(group.z)*span;
         hi=min(hi,first+span-1);lo=first;
+        if(lo>hi) {
+            if(sg==0 && lane==0) {
+                for(int hp=0;hp<nh_tile;++hp) {
+                    device float* run=static_cast<device float*>(a.p[9])+((head0+hp)*splits+group.z)*(a.dim+2);
+                    run[0]=-INFINITY;run[1]=0.0f;
+                }
+            }
+            return;
+        }
     }
     const long per=splits>1?8:128;
     const uint used=uint(clamp((hi-lo+per)/per,1L,long(groups)));
     if(used==1 && sg) return;
+    const bool is_q8=(a.p[5]!=nullptr);
+    device const half* k16=static_cast<device const half*>(a.p[1]);
+    device const half* v16=static_cast<device const half*>(a.p[2]);
+    device const char* kc=static_cast<device const char*>(a.p[5]);
+    device const half* ks=static_cast<device const half*>(a.p[6]);
+    device const char* vc=static_cast<device const char*>(a.p[7]);
+    device const half* vs=static_cast<device const half*>(a.p[8]);
+    if(G_MAX==1) {
+        float acc[PER],query[PER];
+        float maximum=-INFINITY,denom=0.0f;
+        device const float* q=static_cast<device float*>(a.p[0])+head0*a.dim;
+        for(int d=lane;d<a.dim;d+=32) { query[d/32]=q[d]; acc[d/32]=0.0f; }
+        for(long p=lo+long(sg);sg<used && p<=hi;p+=long(used)) {
+            const ulong offset=(ulong(a.ring?p%a.ring:p)*a.kv+kh)*a.dim;
+            float dot=0.0f;
+            if(is_q8) {
+                for(int d=lane;d<a.dim;d+=32) {
+                    const ulong at=offset+d;
+                    dot=fma(query[d/32],float(kc[at])*float(ks[at>>5]),dot);
+                }
+            } else {
+                for(int d=lane;d<a.dim;d+=32) dot=fma(query[d/32],float(k16[offset+d]),dot);
+            }
+            dot=simd_sum(dot)*a.scale;
+            const float next=max(maximum,dot);
+            const float kp=exp(maximum-next),wt=exp(dot-next);
+            denom=denom*kp+wt;maximum=next;
+            if(is_q8) {
+                for(int d=lane;d<a.dim;d+=32) {
+                    const ulong at=offset+d;
+                    acc[d/32]=fma(wt,float(vc[at])*float(vs[at>>5]),acc[d/32]*kp);
+                }
+            } else {
+                for(int d=lane;d<a.dim;d+=32) acc[d/32]=fma(wt,float(v16[offset+d]),acc[d/32]*kp);
+            }
+        }
+        if(used==1) {
+            if(splits>1) {
+                device float* run=static_cast<device float*>(a.p[9])+(head0*splits+group.z)*(a.dim+2);
+                if(!lane) { run[0]=maximum;run[1]=denom; }
+                for(int d=lane;d<a.dim;d+=32) run[2+d]=acc[d/32];
+            } else {
+                device float* out=static_cast<device float*>(a.p[3])+head0*a.dim;
+                const float inv_d=1.0f/denom;
+                for(int d=lane;d<a.dim;d+=32) out[d]=acc[d/32]*inv_d;
+            }
+            return;
+        }
+        threadgroup float* m=part;
+        threadgroup float* l=part+used;
+        threadgroup float* v=part+2*used;
+        if(sg<used) {
+            if(lane==0) { m[sg]=maximum;l[sg]=denom; }
+            for(int d=lane;d<a.dim;d+=32) v[ulong(sg)*a.dim+d]=acc[d/32];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if(sg==0) {
+            float top=-INFINITY,total=0.0f;
+            float w[16];
+            for(uint g=0;g<used;++g) top=max(top,m[g]);
+            for(uint g=0;g<used;++g) { w[g]=exp(m[g]-top); total+=l[g]*w[g]; }
+            device float* run=splits>1?static_cast<device float*>(a.p[9])+(head0*splits+group.z)*(a.dim+2):nullptr;
+            device float* out=static_cast<device float*>(a.p[3])+head0*a.dim;
+            if(run && !lane) { run[0]=top;run[1]=total; }
+            const float inv_t=1.0f/total;
+            for(int d=lane;d<a.dim;d+=32) {
+                float sum=0.0f;
+                for(uint g=0;g<used;++g) sum=fma(v[ulong(g)*a.dim+d],w[g],sum);
+                if(run) run[2+d]=sum;
+                else out[d]=sum*inv_t;
+            }
+        }
+        return;
+    }
     float acc[G_MAX][PER],query[G_MAX][PER],maximum[G_MAX],denom[G_MAX];
     for(int hp=0;hp<G_MAX;++hp) {
         maximum[hp]=-INFINITY;denom[hp]=0.0f;
@@ -133,20 +216,28 @@ kernel void poly_attention(constant Args& a [[buffer(0)]],threadgroup float* par
     for(long p=lo+long(sg);sg<used && p<=hi;p+=long(used)) {
         ulong offset=(ulong(a.ring?p%a.ring:p)*a.kv+kh)*a.dim;
         float kv_reg[PER];
-        for(int d=lane;d<a.dim;d+=32) kv_reg[d/32]=cache_value(a.p[1],a.p[5],a.p[6],offset+d);
+        if(is_q8) {
+            for(int d=lane;d<a.dim;d+=32) { const ulong at=offset+d; kv_reg[d/32]=float(kc[at])*float(ks[at>>5]); }
+        } else {
+            for(int d=lane;d<a.dim;d+=32) kv_reg[d/32]=float(k16[offset+d]);
+        }
         float keep[G_MAX],weight[G_MAX];
         for(int hp=0;hp<nh_tile;++hp) {
             float dot=0;
-            for(int d=lane;d<a.dim;d+=32) dot+=query[hp][d/32]*kv_reg[d/32];
+            for(int d=lane;d<a.dim;d+=32) dot=fma(query[hp][d/32],kv_reg[d/32],dot);
             dot=simd_sum(dot)*a.scale;
             float next=max(maximum[hp],dot);
             keep[hp]=exp(maximum[hp]-next);weight[hp]=exp(dot-next);
             denom[hp]=denom[hp]*keep[hp]+weight[hp];maximum[hp]=next;
         }
-        for(int d=lane;d<a.dim;d+=32) kv_reg[d/32]=cache_value(a.p[2],a.p[7],a.p[8],offset+d);
+        if(is_q8) {
+            for(int d=lane;d<a.dim;d+=32) { const ulong at=offset+d; kv_reg[d/32]=float(vc[at])*float(vs[at>>5]); }
+        } else {
+            for(int d=lane;d<a.dim;d+=32) kv_reg[d/32]=float(v16[offset+d]);
+        }
         for(int hp=0;hp<nh_tile;++hp) {
             const float kp=keep[hp],wt=weight[hp];
-            for(int d=lane;d<a.dim;d+=32) acc[hp][d/32]=acc[hp][d/32]*kp+wt*kv_reg[d/32];
+            for(int d=lane;d<a.dim;d+=32) acc[hp][d/32]=fma(wt,kv_reg[d/32],acc[hp][d/32]*kp);
         }
     }
     if(used==1) {
@@ -195,13 +286,21 @@ kernel void poly_attention_join(constant Args& a [[buffer(0)]],uint2 group [[thr
     device const float* run=static_cast<device float*>(a.p[9])+(ulong(t)*a.heads+h)*splits*n;
     device float* out=static_cast<device float*>(a.p[3])+(ulong(t)*a.heads+h)*a.dim;
     float top=-INFINITY,total=0;
+    float w[32];
     for(int s=0;s<splits;++s) top=max(top,run[s*n]);
-    for(int s=0;s<splits;++s) if(run[s*n+1]>0) total+=run[s*n+1]*exp(run[s*n]-top);
+    for(int s=0;s<splits;++s) {
+        const float den=run[s*n+1];
+        const float ws=den>0?exp(run[s*n]-top):0.0f;
+        w[s]=ws;
+        total+=den*ws;
+    }
+    const float inv_total=1.0f/total;
     for(int d=lane;d<a.dim;d+=32) {
         float sum=0;
-        for(int s=0;s<splits;++s) if(run[s*n+1]>0) sum+=run[s*n+2+d]*exp(run[s*n]-top);
-        out[d]=sum/total;
+        for(int s=0;s<splits;++s) if(w[s]!=0.0f) sum+=run[s*n+2+d]*w[s];
+        out[d]=sum*inv_total;
     }
 }
 template [[host_name("poly_attention")]] kernel decltype(poly_attention<32,1>) poly_attention<32,1>;
-template [[host_name("poly_attention_256")]] kernel decltype(poly_attention<8,4>) poly_attention<8,4>;
+template [[host_name("poly_attention_128")]] kernel decltype(poly_attention<4,4>) poly_attention<4,4>;
+template [[host_name("poly_attention_256")]] kernel decltype(poly_attention<8,1>) poly_attention<8,1>;

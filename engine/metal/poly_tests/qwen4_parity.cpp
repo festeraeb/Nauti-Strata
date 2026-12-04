@@ -160,6 +160,80 @@ int test_gr(g::Stream s) {
         bad += compare(dmix.read(ref_mix.size()), ref_mix, hcv == 4 ? "q4_gr_gate_mean hc=4" : "q4_gr_gate_mean hc=3");
         bad += compare_q8_bytes(dq, dq_ref, qb, hcv == 4 ? "q4_gr_gate_mean xq hc=4" : "q4_gr_gate_mean xq hc=3");
     }
+
+    // 5) q4_shexp_gate_mul (rows=1, 4, 8)
+    for (int sr : {1, 4, 8}) {
+        auto wg = values(n_embd, 0.7f);
+        auto x = values(sr * n_embd, 0.6f);
+        auto fo = values(sr * n_embd, 0.9f);
+        Buffer dwg(wg), dx(x), dfo(fo);
+        p::q4_shexp_gate_mul(dwg.as(), dx.as(), dfo.as(), n_embd, sr, s);
+        ck(g::stream_synchronize(s));
+        std::vector<float> ref(sr * n_embd);
+        for (int t = 0; t < sr; ++t) {
+            double dot = 0.0;
+            for (int d = 0; d < n_embd; ++d) dot += double(wg[d]) * double(x[size_t(t) * n_embd + d]);
+            const float gval = sig(float(dot));
+            for (int d = 0; d < n_embd; ++d) ref[size_t(t) * n_embd + d] = fo[size_t(t) * n_embd + d] * gval;
+        }
+        char lbl[64];
+        std::snprintf(lbl, sizeof(lbl), "q4_shexp_gate_mul rows=%d", sr);
+        bad += compare(dfo.read(ref.size()), ref, lbl, 1e-5f);
+    }
+
+    // 6) q4_gr_up_gate_mean_quant (Q6_K, Q8_0, Q4_K; rows=1, 4, 8; quant=true/false)
+    for (int wt : {int(GGML_TYPE_Q6_K), int(GGML_TYPE_Q8_0), int(GGML_TYPE_Q4_K)}) {
+        const auto gt = ggml_type(wt);
+        ggml_quantize_init(gt);
+        const int ne = 256, hcv = 4, lr = 256;
+        auto wf = values(hcv * ne * lr, 0.6f);
+        std::vector<float> imp(lr, 1.0f);
+        const size_t wb = k::native_mmvq_weight_bytes(wt, lr, hcv * ne);
+        std::vector<uint8_t> packed(wb);
+        ggml_quantize_chunk(gt, wf.data(), packed.data(), 0, hcv * ne, lr, imp.data());
+        Buffer dw(wb);
+        dw.put(packed.data(), wb);
+
+        for (int rcnt : {1, 4, 8}) {
+            auto lo = values(rcnt * lr, 0.8f);
+            auto xn = values(rcnt * hcv * ne, 0.7f);
+            const size_t lo_qb = k::native_q8_1_bytes(lr, rcnt);
+            const size_t out_qb = k::native_q8_1_bytes(ne, rcnt);
+            Buffer dlo(lo), dloq(lo_qb), dxn(xn);
+            Buffer dgate(rcnt * hcv * ne * 4), dout_ref(rcnt * ne * 4), dq_ref(out_qb);
+            Buffer dout_got(rcnt * ne * 4), dq_got(out_qb);
+
+            k::native_quantize_q8_1(dlo.as(), dloq.ptr, lr, rcnt, s);
+            k::native_mmvq(wt, dw.ptr, dloq.ptr, dgate.as(), lr, hcv * ne, rcnt, s);
+            p::q4_gr_gate_mean_quant(dxn.as(), dgate.as(), dout_ref.as(), dq_ref.ptr, ne, hcv, rcnt, s);
+            const bool ok = p::q4_gr_up_gate_mean_quant(dw.ptr, wt, dloq.ptr, dxn.as(), dout_got.as(), dq_got.ptr,
+                                                        ne, hcv, lr, rcnt, s);
+            ck(g::stream_synchronize(s));
+            if (!ok) {
+                std::printf("q4_gr_up_gate_mean_quant returned false for type=%s rows=%d\n", ggml_type_name(gt), rcnt);
+                ++bad;
+                continue;
+            }
+            char lbl[96];
+            std::snprintf(lbl, sizeof(lbl), "q4_gr_up_gate_mean %s r=%d out", ggml_type_name(gt), rcnt);
+            bad += compare(dout_got.read(rcnt * ne), dout_ref.read(rcnt * ne), lbl, 1e-4f);
+            std::snprintf(lbl, sizeof(lbl), "q4_gr_up_gate_mean %s r=%d xq", ggml_type_name(gt), rcnt);
+            bad += compare_q8_bytes(dq_got, dq_ref, out_qb, lbl);
+        }
+    }
+
+    // 7) swiglu_rows_quantize_q8_1 parity against swiglu_clamp_rows(INFINITY) + native_quantize_q8_1
+    {
+        const int nf = 512, sr = 16;
+        auto gu = values(sr * 2 * nf, 1.5f);
+        const size_t qb = k::native_q8_1_bytes(nf, sr);
+        Buffer dgu(gu), dh(sr * nf * 4), dq_ref(qb), dq_got(qb);
+        p::swiglu_clamp_rows(dgu.as(), dh.as(), nf, sr, INFINITY, s);
+        k::native_quantize_q8_1(dh.as(), dq_ref.ptr, nf * sr, 1, s);
+        p::swiglu_rows_quantize_q8_1(dgu.as(), dq_got.ptr, nf, sr, s);
+        ck(g::stream_synchronize(s));
+        bad += compare_q8_bytes(dq_got, dq_ref, qb, "swiglu_rows_quantize_q8_1");
+    }
     return bad;
 }
 

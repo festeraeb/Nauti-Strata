@@ -347,6 +347,106 @@ int main(){
         }
         bad+=compare(y1.read(size_t(r_dq)*no1),ref1,"[P1-6] DqStore GraphExec after growth",2e-2f);
     }
+
+    // Grouped MoE indirect matvec (poly_mmvq_ids_group + poly_mul_*_k1g) across all 5 grouped types,
+    // exercising group sizes 1, 3, and 9 (> 8 chunking) and both x_every = 1 and x_every = 8.
+    {
+        g::metal::set_optimize(true);
+        const int gni = 512, gno = 256, n_exp = 6, gcount = 32;  // gno * gcount = 8192 -> triggers _k1g
+        const int n_tok = 4;
+        auto gwf = values(size_t(n_exp) * gno * gni, 0.5f);
+        auto gx = values(size_t(gcount) * gni, 0.7f);
+        std::vector<float> gimp(gni, 1.f);
+        Buffer dgx(gx), gqx(k::native_q8_1_bytes(gni, gcount));
+        k::native_quantize_q8_1(dgx.as(), gqx.ptr, gni, gcount, stream);
+        ck(g::stream_synchronize(stream));
+        // Duplicate pattern: expert 0 appears 9 times (> 8 chunk!), expert 2 appears 3 times, expert 4 appears 1 time, etc.
+        std::vector<int32_t> gids = {
+            0, 1, 0, 2, 0, 3, 0, 5,
+            0, 2, 0, 1, 0, 4, 0, 5,
+            0, 3, 2, 1, 3, 5, 1, 3,
+            5, 1, 3, 5, 1, 3, 5, 1,
+        };
+        Buffer dgids(gcount * 4), dgrp(k::kMmvqIdsGroupBytes);
+        dgids.put(gids.data(), gcount * 4);
+        k::native_mmvq_ids_group(dgids.as<int32_t>(), gcount, dgrp.ptr, stream);
+
+        for (int gtype : {12, 17, 18, 22, 40}) {  // q4_K, iq2_xs, iq3_xxs, iq2_s, nvfp4
+            auto gt = ggml_type(gtype);
+            ggml_quantize_init(gt);
+            const size_t ebytes = k::native_mmvq_weight_bytes(gtype, gni, gno);
+            std::vector<uint8_t> gpacked(ebytes * n_exp);
+            ggml_quantize_chunk(gt, gwf.data(), gpacked.data(), 0, n_exp * gno, gni, gimp.data());
+            Buffer dgw(gpacked.size());
+            dgw.put(gpacked.data(), gpacked.size());
+            std::vector<const void*> gtab(n_exp);
+            for (int e = 0; e < n_exp; ++e) gtab[e] = static_cast<uint8_t*>(dgw.ptr) + size_t(e) * ebytes;
+            Buffer dgtab(n_exp * sizeof(void*));
+            dgtab.put(gtab.data(), n_exp * sizeof(void*));
+            Buffer gy_ung(size_t(gcount) * gno * 4), gy_grp(size_t(gcount) * gno * 4);
+            for (int every : {1, 8}) {
+                k::MmvqIds a_ung{dgtab.as<const void*>(), dgids.as<int32_t>(), 0, gqx.ptr,
+                                 k::native_q8_1_bytes(gni), every, gy_ung.as(), gno};
+                k::MmvqIds a_grp = a_ung;
+                a_grp.y = gy_grp.as();
+                a_grp.group_buf = dgrp.ptr;
+                a_grp.group_ready = true;
+                k::native_mmvq_ids(gtype, a_ung, gcount, gni, gno, stream);
+                k::native_mmvq_ids(gtype, a_grp, gcount, gni, gno, stream);
+                ck(g::stream_synchronize(stream));
+                char glbl[96];
+                std::snprintf(glbl, sizeof(glbl), "native_mmvq_ids_group %s every=%d", ggml_type_name(gt), every);
+                bad += compare(gy_grp.read(size_t(gcount) * gno), gy_ung.read(size_t(gcount) * gno), glbl, 1e-4f);
+            }
+        }
+        (void) n_tok;
+    }
+
+    // Bit-exact simdgroup_half8x8 -> simdgroup_float8x8 MMA & float4 k4 multi-row kernels:
+    // exercises k4 (no=256, ni=2048), _mmas (no=512, ni=2048), and _mma (no=2112, ni=256) across Q8_0, Q5_K, Q6_K.
+    for (auto [sni, sno] : {std::pair{2048, 256}, std::pair{2048, 512}, std::pair{256, 2112}}) {
+        g::metal::set_optimize(true);
+        auto swf = values(size_t(sno) * sni, 0.4f);
+        auto sx = values(size_t(8) * sni, 0.6f);
+        std::vector<float> simp(sni, 1.f);
+        Buffer dsx(sx), sqx(k::native_q8_1_bytes(sni, 8));
+        k::native_quantize_q8_1(dsx.as(), sqx.ptr, sni, 8, stream);
+        ck(g::stream_synchronize(stream));
+        auto sqb = sqx.read<uint8_t>(k::native_q8_1_bytes(sni, 8));
+        std::vector<float> sxq(sx.size());
+        for (size_t i = 0; i < sx.size(); ++i) {
+            _Float16 d;
+            std::memcpy(&d, sqb.data() + (i / 32) * 36, 2);
+            sxq[i] = float(d) * reinterpret_cast<int8_t*>(sqb.data())[(i / 32) * 36 + 4 + i % 32];
+        }
+        for (int stype : {8, 13, 14}) {  // q8_0, q5_K, q6_K
+            auto st = ggml_type(stype);
+            ggml_quantize_init(st);
+            const size_t sb = k::native_mmvq_weight_bytes(stype, sni, sno);
+            std::vector<uint8_t> spacked(sb);
+            ggml_quantize_chunk(st, swf.data(), spacked.data(), 0, sno, sni, simp.data());
+            std::vector<float> sdwf(swf.size());
+            ggml_get_type_traits(st)->to_float(spacked.data(), sdwf.data(), sdwf.size());
+            Buffer dsw(sb);
+            dsw.put(spacked.data(), sb);
+            for (int r : {1, 2, 4, 7, 8}) {
+                Buffer sy(size_t(r) * sno * 4);
+                k::native_mmvq(stype, dsw.ptr, sqx.ptr, sy.as(), sni, sno, r, stream);
+                ck(g::stream_synchronize(stream));
+                std::vector<float> sref(size_t(r) * sno);
+                for (int t = 0; t < r; ++t) {
+                    for (int o = 0; o < sno; ++o) {
+                        double acc = 0.0;
+                        for (int i = 0; i < sni; ++i) acc += double(sdwf[size_t(o) * sni + i]) * sxq[size_t(t) * sni + i];
+                        sref[size_t(t) * sno + o] = float(acc);
+                    }
+                }
+                char slbl[96];
+                std::snprintf(slbl, sizeof(slbl), "mma/k4 mmvq %s %dx%d r=%d", ggml_type_name(st), sno, sni, r);
+                bad += compare(sy.read(size_t(r) * sno), sref, slbl, 1e-3f);
+            }
+        }
+    }
     p::metal_detail::allow_mm_rows(true);
     ck(g::stream_synchronize(stream));ck(g::stream_destroy(stream));ggml_quantize_free();return bad?1:0;
 }
