@@ -8,9 +8,9 @@ runs it on **`strata-poly`**, reading Unsloth's 2-shard GGUF files directly with
 alongside existing models without changing Flash-Next installs.
 
 > **Status:** Setup, tokenizer, chat template, compact thinking, tool calling and server APIs are wired for `strata-poly`
-> on **Windows / Linux (NVIDIA CUDA 13 & AMD HIP)** and **macOS Apple Silicon (Metal)**. Real-model Apple Silicon Metal
-> benchmarks (`UD-IQ2_XS` on Apple M5 Ultra) are recorded below; Windows / Linux CUDA & HIP full-model benchmarks are
-> **TBD**.
+> on **Windows / Linux (NVIDIA CUDA 13 & AMD HIP)** and **macOS Apple Silicon (Metal)**. Real-model benchmarks on four
+> platforms (RTX PRO 6000 Blackwell, RTX 4090 D, RTX 5060 Laptop 8 GB, and Apple M5 Ultra) are recorded below; **AMD HIP**
+> has passed source-level portability checks (no inline PTX) and has not yet been measured on physical AMD GPU hardware.
 
 ## Quick install
 
@@ -106,7 +106,8 @@ Optional helper files (all pinned and SHA-256 verified):
 
 Qwen4-35B-A3B shares PolyStrata's standard `strata-poly` engine folder (`engine-poly/` on Windows/Linux, built from
 source in `engine/metal/` on macOS Apple Silicon) and release archives (`strata-poly-windows-x64-{src}.zip`,
-`strata-poly-linux-x64-cuda13-{src}.tar.gz`, and the AMD HIP family archives `strata-poly-*-hip-{family}-{src}.*`). On Apple Silicon Metal, native MSL kernels implement Qwen4's gated residual (including fused up-projection + gate +
+`strata-poly-linux-x64-cuda13-{src}.tar.gz`, and the AMD HIP family archives `strata-poly-*-hip-{family}-{src}.*`). On
+Apple Silicon Metal, native MSL kernels implement Qwen4's gated residual (including fused up-projection + gate +
 mean + Q8_1 quantization), PLE dilated convolution, QSA indexer and top-512 sparse attention (FP16 and Q8_0 KV),
 sigmoid-gated GDN recurrence, embedded MTP, 64-K tiled `simdgroup_matrix` MMA for `Q5_K` multi-row decode, and the
 native DFlash2 drafter (graph-captured with zero-copy target LM-head reuse). See
@@ -114,16 +115,36 @@ native DFlash2 drafter (graph-captured with zero-copy target LM-head reuse). See
 
 ## Measured speeds
 
-Apple Silicon Metal numbers below were measured on an **Apple M5 Ultra (256 GB unified memory, macOS 27.2.1)** with
-`Qwen4-35B-A3B-UD-IQ2_XS` (`--max-context 8192 --metal-optimize --metal-memory balanced`, 100% routed experts resident in
-GPU unified memory, greedy decoding). On the 22-token prompt, Metal matched all 40/40 tokens of the CUDA / `llama.cpp`
-golden prefix identically across `--no-draft`, embedded MTP (`blk.40`), `--kv q8_0`, and native Metal DFlash2 (`Q8_0`
-and `Q4_0`) for both 64-token and 256-token runs. On the 2,914-token prompt (repeated 22-token prompt exercising QSA
-top-512 sparse attention above the 2,051-token dense limit), Metal matched 48/48 tokens identically across `--no-draft`,
-embedded MTP, and native Metal DFlash2 (`Q8_0`).
+All numbers below were measured directly on `strata-poly` with greedy decoding unless noted otherwise:
 
-| Hardware | Backend | Size | Prompt / Max Context | Mode | Prefill (tokens/s) | Decode (tokens/s) | Notes |
+- **RTX PRO 6000 Blackwell (96 GB VRAM, Linux CUDA 13, `UD-Q4_K_XL`, RAM-hot PLE):** all four modes (`--no-draft`,
+  embedded MTP, DFlash2 `Q8_0`, and QSA sparse prefill) matched 100% bit-for-bit; embedded MTP (`301.1 tok/s`) ran
+  **2.05×** and DFlash2 `Q8_0` (`294.3–305.0 tok/s`) ran **2.08×** a same-machine `llama-server` MTP run (`146.8 tok/s`).
+- **RTX 4090 D (24 GB VRAM, Linux CUDA 13, `UD-IQ2_XS`):** verified end-to-end across OpenAI Chat Completions
+  (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), and Anthropic Messages (`/v1/messages`).
+- **RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows Blackwell `sm_120`, `UD-IQ2_XS`, 8K context):** peak `6.6 GiB` VRAM
+  / `8.8 GiB` RAM with zero OOM, matching 8/8 greedy outputs bit-for-bit against the RTX 4090 D.
+- **Apple M5 Ultra (256 GB unified memory, macOS 27.2.1 Metal, `UD-IQ2_XS`):** `--max-context 8192 --metal-optimize
+  --metal-memory balanced` with 100% routed experts resident in unified GPU memory (~12.5–13.6 GiB base/MTP footprint;
+  DFlash2 adds 542 MiB for `Q8_0` or 414 MiB for `Q4_0`). Matched 40/40 tokens of the CUDA / `llama.cpp` golden prefix
+  across all modes (64-token and 256-token runs) and 48/48 tokens on the 2,914-token QSA prompt (> 2,051-token dense
+  limit).
+- **AMD HIP:** passed source-level portability checks (no inline PTX); not yet measured on physical AMD GPU hardware.
+
+| Hardware | Backend | Size | Prompt / Max Context | Mode | Prefill (tokens/s) | Decode (tokens/s) | Peak Memory / Notes |
 | --- | --- | --- | --- | --- | ---: | ---: | --- |
+| RTX PRO 6000 Blackwell (96 GB, Linux) | CUDA 13 | UD-Q4_K_XL | Short / RAM-hot PLE | `--no-draft` | — | 186.9–206.7 | 4-mode 100% bit-exact |
+| RTX PRO 6000 Blackwell (96 GB, Linux) | CUDA 13 | UD-Q4_K_XL | Short / RAM-hot PLE | Embedded MTP (`blk.40`) | — | 301.1 | 2.05× same-machine `llama-server` MTP (146.8 tok/s) |
+| RTX PRO 6000 Blackwell (96 GB, Linux) | CUDA 13 | UD-Q4_K_XL | Short / RAM-hot PLE | DFlash2 `Q8_0` | — | 294.3–305.0 | 2.08× same-machine `llama-server` |
+| RTX PRO 6000 Blackwell (96 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 2,943 (QSA) | QSA sparse prefill | 10,345 | — | RAM-hot PLE, 4-mode bit-exact |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | Short | `--no-draft` | — | 174.0 | 3-API HTTP E2E passed |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | Short | Embedded MTP (`blk.40`) | — | 257.0–277.2 | 3-API HTTP E2E passed |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | Short | DFlash2 `Q8_0` | — | 280.3–313.6 | 3-API HTTP E2E passed |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | 7,075 (QSA) | QSA sparse prefill | 4,988.5 | — | Long-context QSA verified |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | `--no-draft` | — | 54.8 | Peak 6.6 GiB VRAM / 8.8 GiB RAM, 0 OOM |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | Embedded MTP (`blk.40`) | — | 72.1–72.4 | +32.2% vs `--no-draft`, 8/8 bit-exact vs 4090 D |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | DFlash2 `Q8_0` + `--kv q8_0` | — | 69.4 | Peak 6.6 GiB VRAM / 8.8 GiB RAM, 0 OOM |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | 2,943 / 8K (QSA) | QSA sparse prefill | 1,152–1,300 | — | 8/8 bit-exact vs 4090 D |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | `--no-draft --lookup 0` (FP16 KV, 64 tok) | 79.1–83.3 | 107.3–107.8 | 2 runs, 40/40 golden |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | Embedded MTP (FP16 KV, 64 tok) | 81.6–85.2 | 153.4–153.6 | 2 runs, 36/45 acc., 40/40 golden |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | Embedded MTP (`--kv q8_0`, 64 tok) | 81.1–82.0 | 157.0–157.6 | 2 runs, 36/44 acc., 40/40 golden |
@@ -136,5 +157,4 @@ embedded MTP, and native Metal DFlash2 (`Q8_0`).
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | `--no-draft --lookup 0` (FP16 KV, 48 tok) | 2,634.8 | 99.8 | 48/48 parity |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | Embedded MTP (FP16 KV, 48 tok) | 2,599.8 | 205.4 | 42/42 acc. (repetitive prompt), 48/48 parity |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 2,914 / 8K (QSA) | Native DFlash2 `Q8_0` (FP16 KV, 48 tok) | 2,240.3 | 295.7 | 42/42 acc. (repetitive prompt), 48/48 parity |
-| TBD (NVIDIA CUDA) | CUDA 13 | UD-Q4_K_XL | 32K | TBD | TBD | TBD | TBD |
-| TBD (AMD HIP) | HIP | UD-Q4_K_XL | 32K | TBD | TBD | TBD | TBD |
+| AMD HIP (not yet measured on hardware) | HIP | — | — | Source-level portability check | — | — | No inline PTX; awaiting physical AMD GPU run |
