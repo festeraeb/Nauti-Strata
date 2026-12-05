@@ -150,7 +150,11 @@ struct Options {
     std::string attn_requant;     ///< Inkling 2: its attention's six matrices quantized again to this type at load
                                   ///< (q4_0, q5_0, q5_k, q6_k or iq4_nl; --attn-requant); empty: the file's types
     bool loop_bf16 = false;       ///< Inkling 2: its loop controllers' matrices in BF16, not the file's F32 (--loop-bf16)
-    float loopcd_hidden = 0.f;    ///< Inkling 2: optional LoopCD-Hidden extrapolation weight at loop exit, 0..1 (0 = off)
+    float loopcd_hidden = 0.f;    ///< Inkling 2 & Looped Qwen4: optional LoopCD-Hidden extrapolation weight at loop exit, 0..1 (0 = off)
+    bool loopcd_set = false;      ///< true when --loopcd-hidden was explicitly supplied (lets 0 override adapter default)
+    std::string loop_adapter;     ///< Qwen4: opt-in Looped Qwen4 sidecar path (dir or .safetensors; empty = off)
+    int loop_passes = 0;          ///< Qwen4: override loop pass count T (--loop-passes / --loop-depth; 0 = adapter default)
+    std::string loopcd_ref;       ///< Qwen4: LoopCD-Hidden reference ("first" or "prev"; empty = adapter default)
     int prompt_int8 = -1;         ///< Inkling 2: its prompt products on the int8 tensor cores, as on Ampere, on Turing and
                                   ///< AMD's RDNA3 / RDNA4 (gemm_iq_i8_turing()); -1: the default (Turing off, AMD on);
                                   ///< 1: --prompt-int8; 0: --no-prompt-int8, the halves and BLAS

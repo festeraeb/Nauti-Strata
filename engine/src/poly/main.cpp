@@ -2401,8 +2401,12 @@ void usage() {
                  "                         or none says the default (the last --attn-requant counts)\n"
                  "  --loop-bf16            Inkling 2: its loop controllers' matrices in BF16, not F32;\n"
                  "                         --no-loop-bf16 says the default (F32; the last one counts)\n"
-                 "  --loopcd-hidden F      Inkling 2: optional LoopCD-Hidden extrapolation weight at loop exit (0 to 1,\n"
-                 "                         default 0 = off; STRATA_INK_LOOPCD_HIDDEN=F overrides it)\n"
+                 "  --loopcd-hidden F      Inkling 2 & Looped Qwen4: optional LoopCD-Hidden extrapolation weight at loop exit\n"
+                 "                         (0 to 1, default 0 = off; Inkling 2: STRATA_INK_LOOPCD_HIDDEN=F overrides it)\n"
+                 "  --loop-adapter PATH    Qwen4 (opt-in): Looped Qwen4 pure-recurrence sidecar (dir with\n"
+                 "                         loop_adapter_mlx.json + loop_adapter_mlx.safetensors, or .safetensors)\n"
+                 "  --loop-passes N        Qwen4: override loop pass count T (alias --loop-depth N; 1 = stock T=1 control)\n"
+                 "  --loopcd-ref MODE      Qwen4: LoopCD-Hidden reference state ('first' = s_0 or 'prev' = s_{T-2})\n"
                  "  --prompt-int8          Inkling 2 on an RTX 20 (Turing): its prompt products on the int8 tensor\n"
                  "                         cores as on RTX 30 and newer, not as halves and cuBLAS (the default on\n"
                  "                         Turing): faster prompts, and the answers move more, activations int8 a\n"
@@ -2588,7 +2592,11 @@ int main(int argc, char** argv) {
                 std::exit(2);
             }
             o.loopcd_hidden = x;
+            o.loopcd_set = true;
         }
+        else if (a == "--loop-adapter") o.loop_adapter = val();
+        else if (a == "--loop-passes" || a == "--loop-depth") o.loop_passes = std::atoi(val());
+        else if (a == "--loopcd-ref") o.loopcd_ref = val();
         else if (a == "--prompt-int8") o.prompt_int8 = 1;
         else if (a == "--no-prompt-int8") o.prompt_int8 = 0;
         else if (a == "--skip-weight") o.skip_weight = (float) std::atof(val());

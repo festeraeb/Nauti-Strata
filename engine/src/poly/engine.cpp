@@ -12,7 +12,8 @@
 #include "lfm2moe.hpp"
 #include "flint.hpp"
 #include "inkling2.hpp" // its kernels: inkling2.cu, and metal/src/poly/inkling.cpp on Metal
-#include "qwen4.hpp"    // its kernels: qwen4.cu, and metal/src/poly/qwen4.cpp on Metal
+#include "qwen4.hpp"
+#include "qwen4_loop.hpp"    // its kernels: qwen4.cu, and metal/src/poly/qwen4.cpp on Metal
 #if !defined(STRATA_GPU_METAL)
 #include "laguna.hpp"   // CUDA and HIP: its YaRN turn and softplus gate have no Metal kernels yet
 #include "expert_card.hpp"
@@ -2585,10 +2586,24 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     if (o.cache_bias > 0.f && !qwen35 && !qwen4 && !inkling)
         throw std::runtime_error("--cache-bias is supported for qwen35moe, qwen4exp and Inkling 2 models; this is a '" +
                                  name + "' model");
-    if ((!o.attn_requant.empty() || o.loop_bf16 || o.prompt_int8 >= 0 || o.loopcd_hidden != 0.f) && !inkling)
-        throw std::runtime_error("--attn-requant, --loop-bf16, --loopcd-hidden and --prompt-int8 / --no-prompt-int8 are Inkling 2's; this is a '" + name + "' model");
+    if ((!o.attn_requant.empty() || o.loop_bf16 || o.prompt_int8 >= 0) && !inkling)
+        throw std::runtime_error("--attn-requant, --loop-bf16 and --prompt-int8 / --no-prompt-int8 are Inkling 2's; this is a '" + name + "' model");
+    if ((o.loopcd_hidden != 0.f || o.loopcd_set) && !inkling && !(qwen4 && !o.loop_adapter.empty()))
+        throw std::runtime_error("--loopcd-hidden requires Inkling 2 or Qwen4 with --loop-adapter; this is a '" + name + "' model");
     if (!std::isfinite(o.loopcd_hidden) || o.loopcd_hidden < 0.f || o.loopcd_hidden > 1.f)
         throw std::runtime_error("--loopcd-hidden must be between 0 and 1");
+    if ((!o.loop_adapter.empty() || o.loop_passes > 0 || !o.loopcd_ref.empty()) && !qwen4)
+        throw std::runtime_error("--loop-adapter, --loop-passes and --loopcd-ref are Qwen4's (qwen4exp); this is a '" + name + "' model");
+    if (o.loop_passes < 0)
+        throw std::runtime_error("--loop-passes must be >= 1");
+    if ((o.loop_passes > 0 || !o.loopcd_ref.empty()) && o.loop_adapter.empty())
+        throw std::runtime_error("--loop-passes and --loopcd-ref require --loop-adapter");
+    if (!o.loopcd_ref.empty() && o.loopcd_ref != "first" && o.loopcd_ref != "prev")
+        throw std::runtime_error("--loopcd-ref takes 'first' or 'prev'");
+#if defined(STRATA_GPU_METAL)
+    if (!o.loop_adapter.empty())
+        throw std::runtime_error("--loop-adapter is currently supported on CUDA and HIP builds");
+#endif
     if (o.expert_gpu >= 0 && (!inkling || !o.layer_split.empty()))
         throw std::runtime_error("--expert-gpu is Inkling 2's, on one card beside it (no --layer-split); this is a '" +
                                  name + "' model");
@@ -2640,6 +2655,11 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
             keep_lo = (int) lo->u;
             keep_hi = (int) hi->u;
             loop_runs = count ? (int) count->u : 1;
+        } else if (qwen4 && !o.loop_adapter.empty()) {
+            const Qwen4LoopConfig lcfg = load_qwen4_loop_config(o.loop_adapter);
+            keep_lo = lcfg.core_start;
+            keep_hi = lcfg.core_end;
+            loop_runs = o.loop_passes > 0 ? o.loop_passes : lcfg.num_passes;
         }
         int was = 0;
         ck(cudaGetDevice(&was), "cudaGetDevice");
