@@ -2476,6 +2476,48 @@ void Engine::load_moe(int il, bool shared) {
     ++n_moe_;
 }
 
+PolyEngineAbiLayout Engine::core_abi_layout() const noexcept {
+    const char* const base = reinterpret_cast<const char*>(this);
+    return {
+        poly_options_abi_layout(opt_),
+        sizeof(Layer),
+        sizeof(Stats),
+        sizeof(Engine),
+        static_cast<size_t>(reinterpret_cast<const char*>(&opt_) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&dg_) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&split_) - base),
+    };
+}
+
+template <size_t OptSize, uint32_t Rev>
+void verify_poly_options_abi(const PolyOptionsAbiLayout& tu_layout, const char* tu_name) {
+    const Options ref{};
+    const PolyOptionsAbiLayout core = poly_options_abi_layout(ref);
+    if (tu_layout.opt_size != core.opt_size || tu_layout.kv_off != core.kv_off ||
+        tu_layout.draft_off != core.draft_off || tu_layout.draft_model_off != core.draft_model_off ||
+        tu_layout.attn_requant_off != core.attn_requant_off || tu_layout.batch_off != core.batch_off) {
+        throw std::logic_error(std::string("strata-poly ABI mismatch in ") + (tu_name ? tu_name : "unknown") +
+                               ": Options layout differs from engine.cpp (stale incremental build; rebuild cleanly)");
+    }
+}
+
+template <size_t OptSize, size_t LayerSize, size_t StatsSize, size_t EngSize, uint32_t Rev>
+void verify_poly_engine_abi(const Engine* self, const PolyEngineAbiLayout& tu_layout, const char* tu_name) {
+    verify_poly_options_abi<OptSize, Rev>(tu_layout.opt, tu_name);
+    if (!self) return;
+    const PolyEngineAbiLayout core = self->core_abi_layout();
+    if (tu_layout.layer_size != core.layer_size || tu_layout.stats_size != core.stats_size ||
+        tu_layout.eng_size != core.eng_size || tu_layout.eng_opt_off != core.eng_opt_off ||
+        tu_layout.eng_dg_off != core.eng_dg_off || tu_layout.eng_split_off != core.eng_split_off) {
+        throw std::logic_error(std::string("strata-poly ABI mismatch in ") + (tu_name ? tu_name : "unknown") +
+                               ": Engine layout differs from engine.cpp (stale incremental build; rebuild cleanly)");
+    }
+}
+
+template void verify_poly_options_abi<sizeof(Options), kPolyEngineAbiRev>(const PolyOptionsAbiLayout&, const char*);
+template void verify_poly_engine_abi<sizeof(Options), sizeof(Layer), sizeof(Stats), sizeof(Engine),
+                                     kPolyEngineAbiRev>(const Engine*, const PolyEngineAbiLayout&, const char*);
+
 // The engine for a model file: its general.architecture says which.
 std::unique_ptr<Engine> Engine::open(const Options& o) {
     const Shards file(o.model);
@@ -4906,7 +4948,7 @@ void Engine::alloc() {
             std::memset((void*) h_bell_, 0, sizeof(ExpertBell));
             d_bell_seq_ = (uint32_t*) dmalloc(4 * sizeof(uint32_t), "scratch");
             zero_vram(d_bell_seq_, 4 * sizeof(uint32_t));
-            d_zslots_ = (void**) dmalloc((size_t) n_layer_ * n_expert_ * sizeof(void*), "scratch");
+            d_zslots_ = (void**) dmalloc(((size_t) n_layer_ * n_expert_ + 1) * sizeof(void*), "scratch");
             most = (most + 4096 + kTail) / 256 * 256;   // past an expert's bytes, as far as a slot's padding goes
             zero_slot_ = (uint8_t*) dmalloc(most, "scratch");
             zero_vram(zero_slot_, most);
@@ -6407,7 +6449,9 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
                     continue;
                 }
                 host_rel[n_host] = w_all > 0.f ? w[k] / w_all : 1.f;
-                const size_t e = (size_t) ids[k];
+                const int id = ids[k];
+                if (id < 0 || id >= n_expert_) continue;
+                const size_t e = (size_t) id;
                 // a block's guesses are not the answer's tokens: the cache is not filled by them
                 if (!block_pass_) {
                     ++use_[(size_t) il * n_expert_ + e];
@@ -6826,7 +6870,9 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
                 continue;
             }
             const float rel = w_all > 0.f ? w[k] / w_all : 1.f;
-            const size_t e = (size_t) ids[k];
+            const int id = ids[k];
+            if (id < 0 || id >= n_expert_) continue;
+            const size_t e = (size_t) id;
             if (!block_pass_) {
                 ++use_[(size_t) il * n_expert_ + e];
                 if (n_swap_ > 0) recent_[(size_t) il * n_expert_ + e] += 1.f;
@@ -7221,10 +7267,11 @@ bool Engine::card_moe(int n) {
         }
         h2d(d_slots_, h_slots_.data(), h_slots_.size() * sizeof(void*));
         std::vector<void*> z;
-        if (d_zslots_) {   // the doorbell's table: a miss reads the expert of zeros
+        if (d_zslots_) {   // the doorbell's table: a miss reads the expert of zeros (+1 trailing sentinel slot)
             z = h_slots_;
             for (void*& p : z)
                 if (!p) p = zero_slot_;
+            z.push_back(zero_slot_);
             h2d(d_zslots_, z.data(), z.size() * sizeof(void*));
         }
         if (mirrored) h2d(d_far_, h_far_.data(), h_far_.size() * sizeof(void*));
@@ -7257,10 +7304,11 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
         if (defer_active) {
             const int defer_from = defer_cur ? std::min(opt_.defer_rank, n_used_) : n_used_;
-            bell_ring_defer(table, d_ids_, d_wts_, n_used_, skip_from, defer_from, il, xn_, h_x_def_[0], h_x_def_[1],
-                            n_embd_, h_bell_, d_bell_seq_, st_, n);
+            bell_ring_defer(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, defer_from, il, xn_, h_x_def_[0],
+                            h_x_def_[1], n_embd_, h_bell_, d_bell_seq_, st_, n);
         } else {
-            bell_ring(table, d_ids_, d_wts_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_, d_bell_seq_, st_, n);
+            bell_ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_,
+                      d_bell_seq_, st_, n);
         }
         table = d_zslots_ + (size_t) il * n_expert_;
     } else if (!all_cached()) {   // card_far_: the experts it lacks, from the mirror into the staging buffer first
@@ -7440,10 +7488,23 @@ void Engine::bell_job_defer(uint32_t seq) {
     const int n_imm = std::clamp<int>(ds.n_imm, 0, kBellJobs);
     const int n_def = std::clamp<int>(ds.n_def, 0, kBellJobs - n_imm);
     const int rows = std::max(1, ds.rows);
+    if (il < 0 || (size_t) il >= layers_.size()) {
+        if (n_imm > 0) std::memset(h_cpu_, 0, (size_t) rows * n_embd_ * sizeof(float));
+        std::atomic_thread_fence(std::memory_order_release);
+        h_bell_->ack = seq;
+        if (n_def > 0) std::memset(h_cpu_def_[seq & 1u], 0, (size_t) rows * n_embd_ * sizeof(float));
+        std::atomic_thread_fence(std::memory_order_release);
+        h_bell_->ack_def = seq;
+        return;
+    }
     const Layer& L = layers_[(size_t) il];
     const float* const hx = h_x_def_[seq & 1u];
-    const auto fill_job = [&](int j, CpuExpert& out) {
-        const size_t e = (size_t) ds.e[j];
+    // Defensive guard against any out-of-range/sentinel expert id (e.g. n_expert_): indexing mirror()/h_s_*/exp_*
+    // past n_expert_ would read out of bounds (#418, #483).
+    const auto fill_job = [&](int j, CpuExpert& out) -> bool {
+        const int id = ds.e[j];
+        if (id < 0 || id >= n_expert_) return false;
+        const size_t e = (size_t) id;
         const int row = ds.row[j];
         const float w = L.h_s_down.empty() ? ds.w[j] : ds.w[j] * L.h_s_down[e];
         const float gs = L.h_s_gate.empty() ? 1.f : L.h_s_gate[e], us = L.h_s_up.empty() ? 1.f : L.h_s_up[e];
@@ -7452,33 +7513,52 @@ void Engine::bell_job_defer(uint32_t seq) {
         else
             out = {L.exp_gate + e * L.gu_stride, L.exp_up + e * L.u_stride, L.exp_down + e * L.d_bytes, w, row, gs, us};
         if (cold_lut_active() && attach_cold_lut(il, (int) e, out)) ++stats_.tmac_cpu_experts;
+        return true;
     };
     if (n_imm > 0) {
         CpuExpert imm[kBellJobs];
-        for (int j = 0; j < n_imm; ++j) fill_job(j, imm[j]);
-        const Clock::time_point t0 = Clock::now();
-        if (pool_) pool_take(L, il, imm, n_imm);
-        cpu_experts(*workers_, imm, n_imm, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
-                    hx, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, nullptr, nullptr, situ_beta_, situ_lb_);
-        stats_.cpu_ms += ms_since(t0);
-        stats_.cpu_experts += n_imm;
-        stats_.gpu_experts -= n_imm;
+        int n_imm_ok = 0;
+        for (int j = 0; j < n_imm; ++j) {
+            CpuExpert c{};
+            if (fill_job(j, c)) imm[n_imm_ok++] = c;
+        }
+        if (n_imm_ok > 0) {
+            const Clock::time_point t0 = Clock::now();
+            if (pool_) pool_take(L, il, imm, n_imm_ok);
+            cpu_experts(*workers_, imm, n_imm_ok, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_,
+                        n_ff_exp_, hx, clamp_exp_[(size_t) il], gelu_, h_cpu_, nullptr, nullptr, nullptr, situ_beta_,
+                        situ_lb_);
+            stats_.cpu_ms += ms_since(t0);
+            stats_.cpu_experts += n_imm_ok;
+            stats_.gpu_experts -= n_imm_ok;
+        } else {
+            // The GPU will still add h_cpu_ when seq[1] != 0: zero it so stale output from an earlier layer is not added.
+            std::memset(h_cpu_, 0, (size_t) rows * n_embd_ * sizeof(float));
+        }
     }
     // Release the GPU immediately so it advances to layer_tail(il) + layer_head(il+1) while we compute n_def below.
     std::atomic_thread_fence(std::memory_order_release);
     h_bell_->ack = seq;
     if (n_def > 0) {
         CpuExpert def[kBellJobs];
-        for (int j = 0; j < n_def; ++j) fill_job(n_imm + j, def[j]);
-        const Clock::time_point t1 = Clock::now();
-        if (pool_) pool_take(L, il, def, n_def);
-        cpu_experts(*workers_, def, n_def, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
-                    hx, clamp_exp_[(size_t) il], gelu_, h_cpu_def_[seq & 1u], nullptr, nullptr, nullptr, situ_beta_,
-                    situ_lb_);
-        stats_.cpu_ms += ms_since(t1);
-        stats_.cpu_experts += n_def;
-        stats_.gpu_experts -= n_def;
-        stats_.deferred_experts += n_def;
+        int n_def_ok = 0;
+        for (int j = 0; j < n_def; ++j) {
+            CpuExpert c{};
+            if (fill_job(n_imm + j, c)) def[n_def_ok++] = c;
+        }
+        if (n_def_ok > 0) {
+            const Clock::time_point t1 = Clock::now();
+            if (pool_) pool_take(L, il, def, n_def_ok);
+            cpu_experts(*workers_, def, n_def_ok, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_,
+                        n_ff_exp_, hx, clamp_exp_[(size_t) il], gelu_, h_cpu_def_[seq & 1u], nullptr, nullptr, nullptr,
+                        situ_beta_, situ_lb_);
+            stats_.cpu_ms += ms_since(t1);
+            stats_.cpu_experts += n_def_ok;
+            stats_.gpu_experts -= n_def_ok;
+            stats_.deferred_experts += n_def_ok;
+        } else {
+            std::memset(h_cpu_def_[seq & 1u], 0, (size_t) rows * n_embd_ * sizeof(float));
+        }
     }
     std::atomic_thread_fence(std::memory_order_release);
     h_bell_->ack_def = seq;
@@ -7490,6 +7570,10 @@ void Engine::bell_job_defer(uint32_t seq) {
 bool Engine::bell_job(uint32_t seq) {
     const int il = h_bell_->layer, n = std::min<int>(h_bell_->n, kBellJobs);
     const int rows = std::max(1, h_bell_->rows);
+    if (il < 0 || (size_t) il >= layers_.size()) {
+        std::memset(h_cpu_, 0, (size_t) rows * n_embd_ * sizeof(float));
+        return false;
+    }
     const Layer& L = layers_[(size_t) il];
     CpuExpert host[kBellJobs];
     int n_host = 0;
@@ -7498,7 +7582,9 @@ bool Engine::bell_job(uint32_t seq) {
     int n_far = 0;
 #endif
     for (int j = 0; j < n; ++j) {
-        const size_t e = (size_t) h_bell_->e[j];
+        const int id = h_bell_->e[j];
+        if (id < 0 || id >= n_expert_) continue;
+        const size_t e = (size_t) id;
         const int row = h_bell_->row[j];
         const float w = L.h_s_down.empty() ? h_bell_->w[j] : h_bell_->w[j] * L.h_s_down[e];   // NVFP4's down scale
 #if !defined(STRATA_GPU_METAL)
@@ -8491,9 +8577,11 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     });
     count_.assign((size_t) n_expert_, 0);
     for (int i = 0; i < rr; ++i) {
-        ++count_[(size_t) ids_[(size_t) i]];
-        ++use_[(size_t) il * n_expert_ + (size_t) ids_[(size_t) i]];
-        if (pool_) prompt_use_[(size_t) il * n_expert_ + (size_t) ids_[(size_t) i]] += 1.f;
+        const int32_t id = ids_[(size_t) i];
+        if (id < 0 || id >= n_expert_) continue;
+        ++count_[(size_t) id];
+        ++use_[(size_t) il * n_expert_ + (size_t) id];
+        if (pool_) prompt_use_[(size_t) il * n_expert_ + (size_t) id] += 1.f;
     }
     if (pool_ && il == first_moe_layer()) prompt_rows_ += n;
     // The CPU computes some of the routed experts outside VRAM while the others are copied: the ones the fewest
@@ -8557,6 +8645,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
         while (t < n_tile - 1 && rows > staged_tiles_[(size_t) t]) ++t;
         return t;
     };
+    std::fill(first_.begin(), first_.end(), 0);
     int at = 0;
     for (int g = 0; g < n_cached; ++g) {
         bounds[g] = at;
@@ -8603,7 +8692,12 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     host_.clear();
     const ExpertScales es = expert_scales(L, d_ex_);
     for (int i = 0; i < rr; ++i) {
-        const size_t e = (size_t) ids_[(size_t) i];
+        const int32_t id = ids_[(size_t) i];
+        if (id < 0 || id >= n_expert_) {
+            w[i] = 0.f;
+            continue;
+        }
+        const size_t e = (size_t) id;
         if (!L.h_s_down.empty()) w[i] *= L.h_s_down[e];   // NVFP4's down scale goes on the weight (ExpertScales)
         if (on_cpu_[e]) {   // by token, as cpu_experts() takes them, and nothing of it in the card's sum
             const float gs = es.gate ? L.h_s_gate[e] : 1.f, us = es.up ? L.h_s_up[e] : 1.f;

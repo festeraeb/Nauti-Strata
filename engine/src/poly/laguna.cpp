@@ -40,6 +40,7 @@ float yarn_corr_dim(int n_dims, float n_ctx_orig, float n_rot, float base) {
 void Laguna::begin_pass() { blocks_.assign(layers_.size(), Block{}); }
 
 void Laguna::load_geometry() {
+    check_tu_abi("laguna");
     load_shape();
     auto find = [&](const char* key) { return meta_in(*gg_, key); };
     auto need = [](bool ok, const char* what) {

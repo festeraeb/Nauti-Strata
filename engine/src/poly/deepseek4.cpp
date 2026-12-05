@@ -74,6 +74,7 @@ void DeepSeek4::output_rows(int first, int rows, float* h) {
 }
 
 void DeepSeek4::load_geometry() {
+    check_tu_abi("deepseek4");
     load_shape();
     auto find = [&](const char* key) { return meta_in(*gg_, key); };
     auto need = [](bool ok, const char* what) {

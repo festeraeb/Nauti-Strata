@@ -30,6 +30,7 @@ int64_t of_layer(const MetaValue& v, int il) {
 void Flint::begin_pass() { blocks_.assign(layers_.size(), Block{}); }
 
 void Flint::load_geometry() {
+    check_tu_abi("flint");
     load_shape();
     auto find = [&](const char* key) { return meta_in(*gg_, key); };
     auto need = [](bool ok, const char* what) {

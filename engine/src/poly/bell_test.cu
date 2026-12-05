@@ -98,8 +98,8 @@ void make_layers(Rig& g, std::mt19937& rng, bool none_missing) {
 }
 
 void launch_layer(Rig& g, int il) {
-    bell_ring(g.slots + (size_t) il * kExperts, g.ids + (size_t) il * kUsed, g.w + (size_t) il * kUsed, kUsed, kUsed,
-              il, g.x + (size_t) il * kEmbd, g.hx, kEmbd, g.bell, g.seq, g.st);
+    bell_ring(g.slots + (size_t) il * kExperts, g.ids + (size_t) il * kUsed, g.w + (size_t) il * kUsed, kExperts, kUsed,
+              kUsed, il, g.x + (size_t) il * kEmbd, g.hx, kEmbd, g.bell, g.seq, g.st);
     bell_add(g.bell, g.seq, g.hy, g.acc, kEmbd, g.st);
 }
 
@@ -336,8 +336,8 @@ int main() {
         for (int part = 0; part < 2 && rec; ++part) {
             rec = cudaStreamBeginCapture(g.st, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
             for (int il = part ? 4 : 0; il < (part ? kLayers : 4) && rec; ++il) {
-                bell_ring(g.slots + (size_t) il * kExperts, g.ids + (size_t) il * kUsed, g.w + (size_t) il * kUsed, kUsed,
-                          kUsed, il, g.x + (size_t) il * kEmbd, g.hx, kEmbd, g.bell, g.seq, g.st);
+                bell_ring(g.slots + (size_t) il * kExperts, g.ids + (size_t) il * kUsed, g.w + (size_t) il * kUsed,
+                          kExperts, kUsed, kUsed, il, g.x + (size_t) il * kEmbd, g.hx, kEmbd, g.bell, g.seq, g.st);
                 for (int k = 0; k < 15; ++k) filler_kernel<<<1, 64, 0, g.st>>>(b);
                 bell_add(g.bell, g.seq, g.hy, g.acc, kEmbd, g.st);
                 for (int k = 0; k < 15; ++k) filler_kernel<<<1, 64, 0, g.st>>>(b);
@@ -417,6 +417,26 @@ int main() {
         expect(serve(g, h_x, 1, -1, &answered, &jobs_ok) && jobs_ok &&
                    down(g.acc, kEmbd) == want_acc(g, acc0, kLayers, 1),
                "after an abort: 48 layers answered again");
+    }
+
+    // 5. #418 / #483: out-of-range sentinel expert ids (kExperts, -1) on the last layer must be ignored without
+    //    indexing slots[kExperts] out of bounds or ringing the host with invalid expert ids.
+    {
+        make_layers(g, rng, true);   // all real experts resident
+        const int last = kLayers - 1;
+        for (int k = 0; k < kUsed; ++k) {
+            g.h_ids[(size_t) last * kUsed + k] = (k % 2 == 0) ? kExperts : -1;
+            g.h_w[(size_t) last * kUsed + k] = 0.5f;
+        }
+        ck(cudaMemcpy(g.ids, g.h_ids.data(), g.h_ids.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(g.w, g.h_w.data(), g.h_w.size() * sizeof(float), cudaMemcpyHostToDevice));
+        fresh();
+        launch_layer(g, last);
+        int answered = 0;
+        bool jobs_ok = true;
+        const bool fin = serve(g, h_x, 9, -1, &answered, &jobs_ok);
+        expect(fin && answered == 0 && down(g.acc, kEmbd) == acc0,
+               "sentinel expert ids (n_expert / -1): ignored with 0 rings and acc untouched");
     }
 
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess && e != cudaErrorNotReady) {

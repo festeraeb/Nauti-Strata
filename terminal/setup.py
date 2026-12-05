@@ -7620,6 +7620,42 @@ def fresh_if_other_generator(bdir: Path, generator: str = "Ninja") -> bool:
     return True
 
 
+def fresh_if_stale_msvc_deps(bdir: Path) -> bool:
+    """On localized Windows (e.g. zh-CN CP936), a Ninja build configured under a non-UTF-8 console code page writes a
+    non-UTF-8 `msvc_deps_prefix` into CMakeFiles/rules.ninja and caches it in CMakeCache.txt.  Running cl.exe under
+    UTF-8 (chcp 65001) then fails to match `/showIncludes`, silently recording 0 header dependencies in `.ninja_deps`
+    and linking stale .obj files with mismatched Options/Engine struct layouts (#439, #448, #492).  Reset such a build
+    folder so CMake re-detects the UTF-8 prefix and recompiles with valid header tracking."""
+    if not WIN:
+        return False
+    bdir = Path(bdir)
+    rules = bdir / "CMakeFiles" / "rules.ninja"
+    if not rules.is_file():
+        return False
+    stale_reason = None
+    try:
+        raw = rules.read_bytes()
+    except OSError:
+        return False
+    for line in raw.splitlines():
+        if line.startswith(b"msvc_deps_prefix"):
+            try:
+                line.decode("utf-8")
+            except UnicodeDecodeError:
+                stale_reason = "non-UTF-8 msvc_deps_prefix in rules.ninja"
+            break
+    if stale_reason is None and not (bdir / ".ninja_deps").is_file():
+        if any((bdir / "CMakeFiles").rglob("*.obj")):
+            stale_reason = "compiled .obj files without .ninja_deps"
+    if stale_reason is None:
+        return False
+    say(f"  {bdir.name}/ has stale MSVC header dependency state ({stale_reason}); configuring afresh so headers are tracked")
+    for p in ("CMakeCache.txt", "build.ninja", ".ninja_deps", ".ninja_log"):
+        (bdir / p).unlink(missing_ok=True)
+    shutil.rmtree(bdir / "CMakeFiles", ignore_errors=True)
+    return True
+
+
 def cmake_cache_entries(bdir: Path) -> dict:
     """The entries of a build folder's CMakeCache.txt as {name: value} (the type dropped); {} when it was never configured."""
     out = {}
@@ -7683,6 +7719,7 @@ def cmake_build(src, bdir, target, defs, vcvars, bat_name):
     acquisition.require("a compile (cmake)")
     cmake, ninja = ensure_build_tools()
     fresh_if_other_generator(bdir)
+    fresh_if_stale_msvc_deps(bdir)
     defs = forward_slash_defs(defs)                    # #5694: CMake 3.26 stops on a back-slash path
     # #6172: the vendored ggml wraps EVERY compile in ccache / sccache when one is on PATH (a global RULE_LAUNCH_COMPILE), PolyStrata's nvcc compiles
     # too, and sccache stops them at the fatbinary step ("Could not open input file 'device.ptx'"). Off here; a -DGGML_CCACHE in defs wins.
@@ -7700,7 +7737,9 @@ def cmake_build(src, bdir, target, defs, vcvars, bat_name):
                  "needs no compiler: `strata update` fetches it")
         bat = ROOT / bat_name
         q = lambda c: " ".join(bat_arg(x) for x in c)  # noqa: E731
-        bat.write_bytes((f'@echo off\r\ncall "{vcvars}"{vcvars_toolset(vcvars)} >nul\r\n{q(conf)} || exit /b 1\r\n{q(build)} && exit /b 0\r\n'
+        # chcp 65001 pins the console code page to UTF-8 so MSVC's localized /showIncludes prefix always matches
+        # Ninja's UTF-8 msvc_deps_prefix on non-English Windows (prevents silent 0-dep stale .obj links, #439/#448/#492).
+        bat.write_bytes((f'@echo off\r\nchcp 65001 >nul\r\ncall "{vcvars}"{vcvars_toolset(vcvars)} >nul\r\n{q(conf)} || exit /b 1\r\n{q(build)} && exit /b 0\r\n'
                          f'echo   (the build stopped - trying it once more)\r\n{q(build)} || exit /b 1\r\n').encode("utf-8"))
         # bytes, not text: the \r\n is written here, and text mode on Windows would turn each one into \r\r\n (#1939)
         run(["cmd", "/c", str(bat)])

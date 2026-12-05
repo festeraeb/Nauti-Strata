@@ -42,6 +42,7 @@ void Kolibri1::begin_pass() {
 }
 
 void Kolibri1::load_geometry() {
+    check_tu_abi("kolibri1");
     load_shape();
     auto find = [&](const char* key) { return meta_in(*gg_, key); };
     auto need = [](bool ok, const char* what) {

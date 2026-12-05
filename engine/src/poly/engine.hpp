@@ -246,6 +246,55 @@ struct Stats {
 /// The most likely token of n logits: the first of the largest.
 int most_likely(const float* logits, int n);
 
+/// Compile-time and runtime ABI layout fingerprint shared across engine.cpp, main.cpp, and every Engine subclass TU.
+/// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
+/// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
+/// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
+constexpr uint32_t kPolyEngineAbiRev = 1;
+
+struct PolyOptionsAbiLayout {
+    size_t opt_size;
+    size_t kv_off;
+    size_t draft_off;
+    size_t draft_model_off;
+    size_t attn_requant_off;
+    size_t batch_off;
+};
+
+struct PolyEngineAbiLayout {
+    PolyOptionsAbiLayout opt;
+    size_t layer_size;
+    size_t stats_size;
+    size_t eng_size;
+    size_t eng_opt_off;
+    size_t eng_dg_off;
+    size_t eng_split_off;
+};
+
+class Engine;
+
+template <size_t OptSize, uint32_t Rev>
+void verify_poly_options_abi(const PolyOptionsAbiLayout& tu_layout, const char* tu_name);
+
+template <size_t OptSize, size_t LayerSize, size_t StatsSize, size_t EngSize, uint32_t Rev>
+void verify_poly_engine_abi(const Engine* self, const PolyEngineAbiLayout& tu_layout, const char* tu_name);
+
+inline PolyOptionsAbiLayout poly_options_abi_layout(const Options& o) noexcept {
+    const char* const base = reinterpret_cast<const char*>(&o);
+    return {
+        sizeof(Options),
+        static_cast<size_t>(reinterpret_cast<const char*>(&o.kv_format) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&o.draft) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&o.draft_model) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&o.attn_requant) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&o.batch) - base),
+    };
+}
+
+inline void check_options_abi(const Options& o, const char* tu_name) {
+    verify_poly_options_abi<sizeof(Options), kPolyEngineAbiRev>(poly_options_abi_layout(o), tu_name);
+}
+
 class Mmq;
 class ExpertCard;
 
@@ -518,8 +567,12 @@ public:
     int step_rows_alone() const;
     /// Sequence `to` becomes what sequence `from` is: its position, state, rows and pictures, copied on the card.
     void copy_seq(int from, int to);
+    /// Core Engine layout as compiled into engine.cpp (for check_tu_abi() cross-TU verification).
+    PolyEngineAbiLayout core_abi_layout() const noexcept;
 
 protected:
+    /// Verifies that the caller's translation unit agrees with engine.cpp on Options/Engine sizes and key offsets.
+    void check_tu_abi(const char* tu_name) const;
     // ---- what an architecture supplies ----
     /// The model's shape from its metadata: load_shape() for what every architecture has, then its own.
     virtual void load_geometry() = 0;
@@ -1611,5 +1664,25 @@ protected:
     }
     bool attach_cold_lut(int il, int e, CpuExpert& ce) const;
 };
+
+extern template void verify_poly_options_abi<sizeof(Options), kPolyEngineAbiRev>(const PolyOptionsAbiLayout&,
+                                                                                 const char*);
+extern template void verify_poly_engine_abi<sizeof(Options), sizeof(Layer), sizeof(Stats), sizeof(Engine),
+                                            kPolyEngineAbiRev>(const Engine*, const PolyEngineAbiLayout&, const char*);
+
+inline void Engine::check_tu_abi(const char* tu_name) const {
+    const char* const base = reinterpret_cast<const char*>(this);
+    const PolyEngineAbiLayout layout{
+        poly_options_abi_layout(opt_),
+        sizeof(Layer),
+        sizeof(Stats),
+        sizeof(Engine),
+        static_cast<size_t>(reinterpret_cast<const char*>(&opt_) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&dg_) - base),
+        static_cast<size_t>(reinterpret_cast<const char*>(&split_) - base),
+    };
+    verify_poly_engine_abi<sizeof(Options), sizeof(Layer), sizeof(Stats), sizeof(Engine), kPolyEngineAbiRev>(
+        this, layout, tu_name);
+}
 
 }  // namespace strata::poly

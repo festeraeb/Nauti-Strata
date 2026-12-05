@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -110,6 +111,59 @@ int check(int gate, int n_expert, int n_used, float in_scale, bool with_bias, bo
     return ok ? 0 : 1;
 }
 
+// #418 / #483: degenerate logit rows (all NaN, all -inf, or fewer than n_used finite entries) must never emit
+// the sentinel expert id n_expert (or negative ids) and must never read escale[n_expert] out of bounds.
+int check_degenerate(int gate, int n_expert, int n_used, float in_scale, bool with_bias, bool with_escale, bool norm,
+                     float w_scale) {
+    constexpr int rows = 4;
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    std::vector<float> lg((size_t) rows * n_expert, 0.f);
+    // row 0: all NaN; row 1: all -inf; row 2: only 2 finite logits, rest NaN; row 3: only 1 finite logit, rest -inf
+    for (int e = 0; e < n_expert; ++e) {
+        lg[(size_t) 0 * n_expert + e] = qnan;
+        lg[(size_t) 1 * n_expert + e] = -INFINITY;
+        lg[(size_t) 2 * n_expert + e] = (e == 3 || e == 11) ? 1.5f : qnan;
+        lg[(size_t) 3 * n_expert + e] = (e == 7) ? 2.0f : -INFINITY;
+    }
+    std::vector<float> bias((size_t) n_expert, 0.05f), escale((size_t) n_expert, 1.25f);
+    float *d_lg = nullptr, *d_bias = nullptr, *d_escale = nullptr, *d_w = nullptr;
+    int32_t* d_ids = nullptr;
+    cudaMalloc(&d_lg, lg.size() * sizeof(float));
+    cudaMalloc(&d_bias, bias.size() * sizeof(float));
+    cudaMalloc(&d_escale, escale.size() * sizeof(float));
+    cudaMalloc(&d_w, (size_t) rows * n_used * sizeof(float));
+    cudaMalloc(&d_ids, (size_t) rows * n_used * sizeof(int32_t));
+    cudaMemcpy(d_lg, lg.data(), lg.size() * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_bias, bias.data(), bias.size() * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_escale, escale.data(), escale.size() * sizeof(float), cudaMemcpyHostToDevice);
+    route_rows(d_lg, n_expert, n_used, rows, gate, in_scale, with_bias ? d_bias : nullptr,
+               with_escale ? d_escale : nullptr, norm, w_scale, d_ids, d_w, nullptr);
+    std::vector<int32_t> ids((size_t) rows * n_used, -1);
+    std::vector<float> w((size_t) rows * n_used, -1.f);
+    cudaMemcpy(ids.data(), d_ids, ids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost);
+    cudaMemcpy(w.data(), d_w, w.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    cudaFree(d_lg), cudaFree(d_bias), cudaFree(d_escale), cudaFree(d_w), cudaFree(d_ids);
+
+    int bad = 0;
+    for (int t = 0; t < rows; ++t) {
+        for (int k = 0; k < n_used; ++k) {
+            const size_t i = (size_t) t * n_used + k;
+            if (ids[i] < 0 || ids[i] >= n_expert) ++bad;
+            // All-NaN row (0): every pick hits sentinel fallback -> (id 0, weight 0.0f).
+            // All -inf row (1): gate 0 (softmax) and gate 3 (pick = -inf) also hit sentinel fallback -> (id 0, weight 0.0f);
+            // gate 1 (sigmoid(-inf) == 0.0f) and gate 2 (sqrt(log(1+0)) == 0.0f) produce finite 0.0f picks, valid in range.
+            if (t == 0 && (ids[i] != 0 || w[i] != 0.0f)) ++bad;
+            if (t == 1 && (gate == 0 || gate == 3) && (ids[i] != 0 || w[i] != 0.0f)) ++bad;
+            if (t == 2 && gate != 0 && k >= 2 && (ids[i] != 0 || w[i] != 0.0f)) ++bad;
+            if (!std::isfinite(w[i])) ++bad;
+        }
+    }
+    const bool ok = bad == 0;
+    std::printf("degenerate gate %d, %d experts, %d used: %d invalid picks/weights: %s\n", gate, n_expert, n_used, bad,
+                ok ? "ok" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 }  // namespace
 
 int main() {
@@ -121,6 +175,10 @@ int main() {
     bad += check(2, 256, 6, 1.f, true, false, true, 1.5f, rng);                    // DeepSeek V4
     bad += check(1, 64, 4, 1.f, true, false, true, 0.f, rng);                      // LFM2.5-24B-A2B
     bad += check(3, 384, 6, 1.f, true, false, false, 0.f, rng);                    // Kolibri 1
+    bad += check_degenerate(0, 128, 8, 1.f / std::sqrt(2816.f), false, true, true, 0.f);
+    bad += check_degenerate(1, 128, 8, 1.f, true, false, true, 8.0f);              // Inkling 2 Mini
+    bad += check_degenerate(2, 256, 6, 1.f, true, false, true, 1.5f);
+    bad += check_degenerate(3, 384, 6, 1.f, true, false, false, 0.f);
     if (cudaGetLastError() != cudaSuccess) {
         std::printf("CUDA error\n");
         return 2;

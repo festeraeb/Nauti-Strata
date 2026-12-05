@@ -98,6 +98,7 @@ void Glm5Next::output_rows(int first, int rows, float* h) {
 }
 
 void Glm5Next::load_geometry() {
+    check_tu_abi("glm5next");
     load_shape();
     auto find = [&](const char* key) { return meta_in(*gg_, key); };
 

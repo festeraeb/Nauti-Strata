@@ -110,6 +110,7 @@ void Inkling2::begin_pass() {
 }
 
 void Inkling2::load_geometry() {
+    check_tu_abi("inkling2");
     auto need = [](bool ok, const char* what) {
         if (!ok) throw std::runtime_error(std::string("unsupported model: ") + what);
     };

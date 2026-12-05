@@ -256,11 +256,19 @@ kernel void poly_route(constant RouteArgs& a [[buffer(0)]], uint row [[threadgro
             if(b>best || (b==best && id<at)) {best=b;at=id;}
         }
         float pw=0;
-        for(int k=0;k<per;++k) if(int(lane)+32*k==at) {pw=p[k];pick[k]=-INFINITY;}
-        pw=simd_shuffle(pw,at%32); sum+=pw;
+        if(at<a.experts) {
+            for(int k=0;k<per;++k) if(int(lane)+32*k==at) {pw=p[k];pick[k]=-INFINITY;}
+            pw=simd_shuffle(pw,at%32);
+        }
+        sum+=pw;
         if(int(lane)==j) {mine=pw;my_id=at;}
     }
     if(int(lane)>=a.used) return;
+    if(my_id<0 || my_id>=a.experts) {
+        a.ids[ulong(row)*a.used+lane]=0;
+        a.weights[ulong(row)*a.used+lane]=0.0f;
+        return;
+    }
     if(a.norm) mine/=max(sum,6.103515625e-5f);
     if(a.escale) mine*=a.escale[my_id];
     if(a.w_scale!=0) mine*=a.w_scale;
