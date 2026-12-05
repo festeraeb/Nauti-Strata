@@ -1,10 +1,12 @@
-// src/poly/cpu_x4_test.cpp - the four-row dot products cpu_experts() takes (cpu_dot_x4) give, bit for bit, the one-row
-// products they stand in for: random weight rows with real scales against activation rows quantized by the layer's own
-// quantizer, several row lengths.  Exit 0 = pass (a type this CPU has no four-row kernel for is skipped), 1 = a value
-// differs or a four-row kernel has a type this test does not know how to fill.
+// src/poly/cpu_x4_test.cpp - the four-row dot products cpu_experts() takes (cpu_dot_x4), and the several-activation-rows
+// ones (dot_rows_kernel()), give, bit for bit, the one-row products they stand in for: random weight rows with real
+// scales against activation rows quantized by the layer's own quantizer, several row lengths.  Exit 0 = pass (a type this
+// CPU has no such kernel for is skipped), 1 = a value differs or a four-row kernel has a type this test does not know
+// how to fill.
 #include "cpu_experts.hpp"
 
 #include "strata/quant/act.hpp"
+#include "strata/quant/dot.hpp"
 #include "strata/quant/fp16.hpp"
 #include "strata/quant/types.hpp"
 
@@ -83,5 +85,51 @@ int main() {
                     differ, values);
     }
     std::printf("cpu_x4_test: %d types with a four-row kernel, %s\n", checked, failed ? "FAIL" : "PASS");
-    return failed ? 1 : 0;
+    // one weight row against 1 to 8 activation rows at once, where the layer has a several-rows kernel
+    int rows_checked = 0, rows_failed = 0;
+    for (const Q::Type t : types) {
+        const Q::TypeInfo* ti = Q::type_info((int) t);
+        const Q::DotRowsFn rows = Q::dot_rows_kernel(t, Q::default_arith());
+        const Q::DotKernel* one = Q::dot_kernel(t, Q::default_arith());
+        if (rows == nullptr || one == nullptr) continue;
+        const Q::ActKernel* act = Q::act_kernel(ti->act, Q::default_arith());
+        std::mt19937 rng(0x7005u + (uint32_t) t);
+        std::normal_distribution<float> nd(0.f, 1.f);
+        int differ = 0, values = 0;
+        bool known = true;
+        for (const int n : {256, 512, 1024, 2048, 4096}) {
+            const int blocks = n / ti->blck;
+            const size_t arow = Q::row_bytes((int) ti->act, n);
+            std::vector<uint8_t> w(Q::row_bytes((int) t, n)), a(8 * arow);
+            std::vector<float> x((size_t) n);
+            for (int trial = 0; trial < 32 && known; ++trial) {
+                known = fill(t, w, blocks, rng);
+                for (int k = 0; k < 8; ++k) {
+                    for (auto& v : x) v = nd(rng) * (k % 4 == 0 ? 8.f : 1.f);
+                    act->fn(x.data(), a.data() + (size_t) k * arow, n);
+                }
+                const void* ap[8];
+                for (int k = 0; k < 8; ++k) ap[k] = a.data() + (size_t) k * arow;
+                for (int m = 1; m <= 8; ++m) {
+                    float s[8], o;
+                    rows(n, m, s, w.data(), ap);
+                    for (int k = 0; k < m; ++k, ++values) {
+                        one->fn(n, &o, w.data(), ap[k]);
+                        differ += std::memcmp(&o, s + k, sizeof(float)) != 0;
+                    }
+                }
+            }
+        }
+        if (!known) {
+            std::printf("cpu_x4_test: %-8s has a several-rows kernel; fill() does not know its blocks (not checked)\n",
+                        ti->name);
+            continue;
+        }
+        ++rows_checked;
+        rows_failed += differ != 0;
+        std::printf("cpu_x4_test: %-8s 1 to 8 activation rows a call: %d of %d values differ from the one-row kernel\n",
+                    ti->name, differ, values);
+    }
+    std::printf("cpu_x4_test: %d types with a several-rows kernel, %s\n", rows_checked, rows_failed ? "FAIL" : "PASS");
+    return failed || rows_failed ? 1 : 0;
 }

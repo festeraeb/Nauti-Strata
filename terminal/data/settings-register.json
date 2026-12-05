@@ -42475,6 +42475,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_QUANT_ROWS4",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/quant/x86/dot_avx2.cpp",
+     "line": 1265,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "rollback",
+   "owner": "poly",
+   "note": "AVX2 CPU dot products: an IQ4_XS or Q4_K weight row against 2 to 8 activation rows goes through the several-rows kernels (dot_rows_kernel(): rows_iq4_xs_q8_K, rows_q4_K_q8_K), which decode the weight blocks once for all the rows and give each row the one-row kernel's bits; cpu_experts() takes them for an expert used by more than one token row of a call. Default on; =0 keeps the four-weight-row kernel per activation row, as before (engine/src/quant/x86/dot_avx2.cpp)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_RAM_ADAPT",
    "backends": [
     "cuda-hip"
