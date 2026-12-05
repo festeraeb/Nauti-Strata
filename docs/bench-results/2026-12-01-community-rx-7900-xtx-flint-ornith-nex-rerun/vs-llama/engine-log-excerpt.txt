@@ -1,0 +1,4 @@
+[strata] 2026-12-01 01:15:39 engine started: <models>/bin/strata-poly --serve --model <models>/ornith-APEX-I-COMPACT/Ornith-1.5-35B-A3B-APEX-MTP-I-Compact.gguf --max-context 36864 --expert-profile <models>/packs/ornith-apex-i-compact/expert-profile.txt --conversation-cache-mib auto --vram-reserve-mib 0 --kv-whole
+strata-poly: loaded in 4.2 s; 10496 of 10496 routed experts in VRAM (14.7 GiB), 11 CPU threads
+strata-poly: ready for requests (context 36864); an engine that waits for one uses no CPU
+# rounds 2 and 3 started the same command and logged the same "10496 of 10496 routed experts in VRAM" lines.

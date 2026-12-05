@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the PolyStrata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 204 folders and 3 loose files, 2818 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 207 folders and 3 loose files, 2869 files in all.
 
 
 ## 2026-09
@@ -225,6 +225,14 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-11-28-community-unknown-flint-40b-a2-5b-ud-q4-k-xl](2026-11-28-community-unknown-flint-40b-a2-5b-ud-q4-k-xl/) | Community benchmark on AMD Radeon 6600XT | 3 |
 | [2026-11-28-community-unknown-inkling-2-mini-ud-q4-k-xl](2026-11-28-community-unknown-inkling-2-mini-ud-q4-k-xl/) | Community benchmark on AMD Radeon 6600XT | 3 |
 | [2026-11-28-community-unknown-qwen3-6-35b-a3b-ud-q4-k-m](2026-11-28-community-unknown-qwen3-6-35b-a3b-ud-q4-k-m/) | Community benchmark on AMD Radeon 6600XT | 3 |
+
+## 2026-12
+
+| Folder | What | Files |
+| --- | --- | ---: |
+| [2026-12-01-community-rx-7900-xtx-flash-next-ista-mtp](2026-12-01-community-rx-7900-xtx-flash-next-ista-mtp/) | Community benchmark on AMD Radeon RX 7900 XTX | 10 |
+| [2026-12-01-community-rx-7900-xtx-flint-ornith-nex-rerun](2026-12-01-community-rx-7900-xtx-flint-ornith-nex-rerun/) | Community benchmark on AMD Radeon RX 7900 XTX | 16 |
+| [2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp](2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp/) | Community benchmark on AMD Radeon RX 7900 XTX | 25 |
 
 ## Loose files
 
