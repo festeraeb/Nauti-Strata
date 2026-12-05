@@ -436,29 +436,37 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     """Shared GGUF catalog and server, with native strata-poly Metal kernels."""
     fam = _shared_families()[a.family]
     sizes = S.family_models(a.family)
-    if a.model and a.model not in sizes:
-        S.fail(f"{fam['title']} has no {a.model} file", "choose one of: " + ", ".join(sizes))
-    # Unified memory is shared by the mapped weights, GPU buffers and macOS.
-    # Prefer a smaller download; do not apply the discrete-VRAM sizing rule.  A family that names the sizes run on a
-    # Mac ("mac_measured", largest first) gets the first of them that fits this Mac's memory.
-    measured = fam.get("mac_measured") or ()
-    fits = lambda m: sizes[m]["download_gb"] + OVERHEAD_GB <= info["ram_gb"] * GIB_GB   # noqa: E731
-    smallest = min(sizes, key=lambda m: sizes[m]["download_gb"])
-    model = a.model or next((m for m in measured if m in sizes and fits(m)), smallest)
-    if not a.model and not a.yes:
-        names = list(sizes)
-        for i, m in enumerate(names, 1):
-            S.say(f"  {i}) {m}: {sizes[m]['download_gb']:.1f} GB"
-                  + (", not measured on a Mac" if measured and m not in measured else ""))
-        model = names[int(S.ask("Which size?", [str(i) for i in range(1, len(names)+1)],
-                                str(names.index(model)+1), a.yes))-1]
-    if measured and model not in measured:
-        S.warn(f"{model} has not been measured on a Mac ({' and '.join(measured)} have)")
-    d = sizes[model]
+    custom_shards = list(getattr(a, "_custom_shards", None) or ())
+    if custom_shards:
+        model = a.model or S.custom_gguf_tag(custom_shards, "custom")
+        d = sizes.get(model) or next(iter(sizes.values()))
+        size_gb = sum(f.stat().st_size for f in custom_shards if f.is_file()) / 1e9
+    else:
+        if a.model and a.model not in sizes:
+            S.fail(f"{fam['title']} has no {a.model} file", "choose one of: " + ", ".join(sizes))
+        # Unified memory is shared by the mapped weights, GPU buffers and macOS.
+        # Prefer a smaller download; do not apply the discrete-VRAM sizing rule.  A family that names the sizes run on a
+        # Mac ("mac_measured", largest first) gets the first of them that fits this Mac's memory.
+        measured = fam.get("mac_measured") or ()
+        fits = lambda m: sizes[m]["download_gb"] + OVERHEAD_GB <= info["ram_gb"] * GIB_GB   # noqa: E731
+        smallest = min(sizes, key=lambda m: sizes[m]["download_gb"])
+        model = a.model or next((m for m in measured if m in sizes and fits(m)), smallest)
+        if not a.model and not a.yes:
+            names = list(sizes)
+            for i, m in enumerate(names, 1):
+                S.say(f"  {i}) {m}: {sizes[m]['download_gb']:.1f} GB"
+                      + (", not measured on a Mac" if measured and m not in measured else ""))
+            model = names[int(S.ask("Which size?", [str(i) for i in range(1, len(names)+1)],
+                                    str(names.index(model)+1), a.yes))-1]
+        if measured and model not in measured:
+            S.warn(f"{model} has not been measured on a Mac ({' and '.join(measured)} have)")
+        d = sizes[model]
+        size_gb = d["download_gb"]
     S.warn("strata-poly on Metal is experimental: kernel parity checks pass; broader full-model validation is pending (docs/MAC.md)")
-    if d["download_gb"] + OVERHEAD_GB > info["ram_gb"] * GIB_GB:
+    if size_gb + OVERHEAD_GB > info["ram_gb"] * GIB_GB:
         S.warn("the model plus working memory may exceed this Mac's unified memory")
-    tag = fam["tag"] + model
+    custom_base = S.custom_gguf_tag(custom_shards, model) if custom_shards else None
+    tag = fam["tag"] + (custom_base or model)
     ctx = a.context or 8192
     if ctx <= 0:
         S.fail("--context must be positive")
@@ -477,9 +485,13 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
         S.fail(f"{fam['title']} has no image encoder")
     vision_gpu = vision and not cpu_tower and a.vision != "cpu"
     models_root = Path(a.models_dir) if a.models_dir else data / "models"
-    folder = Path(a.gguf_dir) if a.gguf_dir else models_root / tag
-    files = [folder / S.model_file(fam, model, i) for i in range(1, S.model_shards(fam, model)+1)]
-    if a.gguf_dir and not a.update:
+    if custom_shards:
+        folder = custom_shards[0].parent
+        files = custom_shards
+    else:
+        folder = Path(a.gguf_dir) if a.gguf_dir else models_root / tag
+        files = [folder / S.model_file(fam, model, i) for i in range(1, S.model_shards(fam, model)+1)]
+    if (a.gguf_dir or custom_shards) and not a.update:
         for file in files:
             if not file.is_file():
                 S.fail(f"missing local model: {file}")
@@ -521,25 +533,29 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
         1, par if par is not None else int(previous.get("parallel") or 1))
     use_draft = draft_on and not (a.family == "inkling" and eff_parallel >= 2)
     base = d.get("hf", fam["hf"]).format(q=model)
-    for file in files:
-        pin = fam["sha256"].get(file.name)
-        if (fam.get("arch") == "qwen4exp" and file.name.endswith("00002-of-00002.gguf")
-                and pin is not None and not a.gguf_dir and not file.is_file()):
-            # Share the identical 11.52 GB IQ4_NL or 21.76 GB Q8_0 PLE shard across Qwen4 tiers via hardlink
-            same_names = {k for k, v in fam["sha256"].items() if v == pin and k.endswith("00002-of-00002.gguf")}
-            other = [p for p in models_root.glob("qwen4-*/Qwen4-35B-A3B-*-00002-of-00002.gguf")
-                     if p.name in same_names and (S.done(p) or S.whole_shard(p))]
-            if other:
-                try:
-                    file.parent.mkdir(parents=True, exist_ok=True)
-                    os.link(other[0], file)
-                    S.mark(file)
-                    S.ok(f"{file.name} shared with {other[0].parent.name} (identical PLE shard)")
-                    S.verify_sha256(file, *pin)
-                    continue
-                except OSError:
-                    pass
-        asset(file, base + file.name + d.get("remote_suffix", fam.get("remote_suffix", "")))
+    if custom_shards:
+        for file in files:
+            S.ok(f"using custom GGUF: {file}")
+    else:
+        for file in files:
+            pin = fam["sha256"].get(file.name)
+            if (fam.get("arch") == "qwen4exp" and file.name.endswith("00002-of-00002.gguf")
+                    and pin is not None and not a.gguf_dir and not file.is_file()):
+                # Share the identical 11.52 GB IQ4_NL or 21.76 GB Q8_0 PLE shard across Qwen4 tiers via hardlink
+                same_names = {k for k, v in fam["sha256"].items() if v == pin and k.endswith("00002-of-00002.gguf")}
+                other = [p for p in models_root.glob("qwen4-*/Qwen4-35B-A3B-*-00002-of-00002.gguf")
+                         if p.name in same_names and (S.done(p) or S.whole_shard(p))]
+                if other:
+                    try:
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        os.link(other[0], file)
+                        S.mark(file)
+                        S.ok(f"{file.name} shared with {other[0].parent.name} (identical PLE shard)")
+                        S.verify_sha256(file, *pin)
+                        continue
+                    except OSError:
+                        pass
+            asset(file, base + file.name + d.get("remote_suffix", fam.get("remote_suffix", "")))
     S.check_shards(files)
     draft = None
     dflash2_on = use_draft and getattr(a, "drafter", None) == "dflash2" and bool(fam.get("dflash2_files"))
@@ -555,14 +571,26 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
             S.verify_sha256(dst, fsize, fsha)
         draft = dflash2_dir / "model.safetensors"
         S.ok(f"DFlash2 drafter: {dflash2_dir}")
+    elif custom_shards and use_draft and fam.get("arch") == "qwen4exp":
+        embedded, mtp_sidecar = S.qwen4_mtp_sidecar(files)
+        if mtp_sidecar is not None:
+            draft = mtp_sidecar
+            S.ok(f"drafter: MTP sidecar {mtp_sidecar.name} (--draft-model)")
+        elif not embedded:
+            S.warn(f"{files[0].name} has no draft block of its own and no mtp-*.gguf of this model is beside it: "
+                   "it runs without drafting")
     elif use_draft and d.get("draft_model"):
         draft_name = Path(d["draft_model"]).name
         draft = folder / draft_name
-        if a.gguf_dir and not draft.is_file() and not getattr(a, "no_download_models", False):
-            draft = models_root / tag / draft_name
-        draft_base = (d.get("draft_hf") or (d["hf"] if "hf" in d else fam.get("draft_hf", fam["hf"]))).format(q=model)
-        draft = asset(draft, draft_base + d["draft_model"])
-    if use_draft and d.get("draft") != "own" and fam.get("draft"):
+        if custom_shards:
+            if not draft.is_file():
+                draft = None
+        else:
+            if a.gguf_dir and not draft.is_file() and not getattr(a, "no_download_models", False):
+                draft = models_root / tag / draft_name
+            draft_base = (d.get("draft_hf") or (d["hf"] if "hf" in d else fam.get("draft_hf", fam["hf"]))).format(q=model)
+            draft = asset(draft, draft_base + d["draft_model"])
+    if use_draft and not custom_shards and d.get("draft") != "own" and fam.get("draft"):
         draft = S.find_in([data, *elsewhere], fam["draft"]) or data / fam["draft"]
         if not draft.is_file():
             if a.no_download_models:
@@ -571,7 +599,13 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
         S.run([sys.executable, str(ROOT.parent / "terminal" / "tools" / "glm_draft_fetch.py"), "verify", "--out", str(draft)])
     mmproj = vexe = None
     if vision:
-        mmproj = asset(folder / fam["mmproj"], fam["mmproj_hf"] + fam["mmproj"])
+        local_mm = next((p for p in sorted(folder.glob("*.gguf")) if "mmproj" in p.name.lower()), None) if custom_shards else None
+        if local_mm is not None:
+            mmproj = local_mm
+            S.ok(f"using {mmproj}")
+        else:
+            mmproj_dst = (models_root / tag / fam["mmproj"]) if custom_shards else (folder / fam["mmproj"])
+            mmproj = asset(mmproj_dst, fam["mmproj_hf"] + fam["mmproj"])
         vexe = build_vision(llama)
 
     S.step(6, "preparing the tokenizer")
@@ -599,10 +633,11 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
             if value < 0:
                 S.fail(f"{flag} cannot be negative")
             args += [flag, str(value)]
-    cfg = mac_config(exe, args, pack, f"{fam['name']}-{model.lower()}", tag, a.port or 8080)
+    model_name = custom_base.lower() if custom_base else f"{fam['name']}-{model.lower()}"
+    cfg = mac_config(exe, args, pack, model_name, tag, a.port or 8080)
     if fam.get("arch"):
         cfg["arch"] = fam["arch"]
-    cfg["display_name"] = f"{fam['title']} {model}"
+    cfg["display_name"] = custom_base if custom_base else f"{fam['title']} {model}"
     if not draft_on:
         cfg["mtp"] = False
     elif dflash2_on:
@@ -755,7 +790,7 @@ def _feed_models(argv, interactive: bool) -> None:
 
 def main(argv=None) -> int:
     given = list(argv if argv is not None else sys.argv[1:])
-    _feed_models(argv, not any(x in given for x in ("--yes", "--model", "--check", "--family")) and ("--setup" in given or not mac_configs()))   # (a plain start of an installed model reads nothing)
+    _feed_models(argv, not any(x in given for x in ("--yes", "--model", "--check", "--family", "--custom-gguf")) and ("--setup" in given or not mac_configs()))   # (a plain start of an installed model reads nothing)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--list-models", action="store_true",
                     help="list all model families and quantizations from the shared installer")
@@ -781,6 +816,8 @@ def main(argv=None) -> int:
     ap.add_argument("--set-default-data-dir", action="store_true", help="with --data-dir: remember the new folder without moving anything")
     ap.add_argument("--models-dir")
     ap.add_argument("--gguf-dir")
+    ap.add_argument("--custom-gguf",
+                    help="path to a local GGUF file or folder; detects the strata-poly family and skips model downloads")
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--source", choices=S.SOURCES, default=None,
                     help="where model files come from: auto (huggingface), huggingface, modelscope; "
@@ -802,6 +839,18 @@ def main(argv=None) -> int:
                 size = f" ({spec['download_gb']:.1f} GB download)" if "download_gb" in spec else ""
                 S.say(f"  {model}{size}")
         return 0
+    if a.custom_gguf:
+        if a.gguf_dir:
+            S.fail("--custom-gguf cannot be combined with --gguf-dir")
+        cfam, cmodel, custom_shards = S.resolve_custom_gguf(a.custom_gguf, check=a.check)
+        if cfam not in MAC_POLY_FAMILIES:
+            S.fail(
+                f"--custom-gguf detected family '{cfam}', which is not supported with --custom-gguf on Mac yet",
+                "supported Mac --custom-gguf families: " + ", ".join(MAC_POLY_FAMILIES),
+            )
+        a.family = cfam
+        a.model = cmodel
+        a._custom_shards = custom_shards
     try:
         P.validate(a, MAC_POLY_FAMILIES)
     except ValueError as e:
@@ -821,7 +870,7 @@ def main(argv=None) -> int:
     models_root = Path(a.models_dir) if a.models_dir else data / "models"
 
     have = mac_configs()
-    if have and not (a.setup or a.family or a.model or a.check or a.no_start or a.update or a.build or P.requested(a)):
+    if have and not (a.setup or a.family or a.model or a.custom_gguf or a.check or a.no_start or a.update or a.build or P.requested(a)):
         return start(have[0], a.port, a.browser is not False)
 
     # ---- 1. the Mac

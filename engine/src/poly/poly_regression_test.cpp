@@ -9,6 +9,7 @@
 // Builds tiny synthetic GGUF v3 files in a temporary directory and deletes them on exit; no model downloads needed.
 // Exit 0: all checks passed; 77: no GPU device available.
 #include "engine.hpp"
+#include "sampler.hpp"
 #include "inkling2_kernels.hpp"
 #include "strata/poly/kernels.hpp"
 
@@ -540,8 +541,66 @@ int main() {
         cudaMemcpy(w.data(), d_w, w.size() * sizeof(float), cudaMemcpyDeviceToHost);
         cudaFree(d_lg), cudaFree(d_b), cudaFree(d_w), cudaFree(d_ids);
         bool ok = cudaGetLastError() == cudaSuccess;
-        for (int k = 0; k < kU; ++k) ok = ok && ids[(size_t) k] == 0 && w[(size_t) k] == 0.0f;
-        expect(ok, "#483/#418: route_rows on all-NaN Inkling 2 logits emits (id=0, w=0), never sentinel n_expert");
+        std::vector<uint8_t> seen(kE, 0);
+        for (int k = 0; k < kU; ++k) {
+            const int id = ids[(size_t) k];
+            ok = ok && id >= 0 && id < kE && !seen[(size_t) id] && w[(size_t) k] == 0.0f;
+            if (id >= 0 && id < kE) seen[(size_t) id] = 1;
+        }
+        expect(ok, "#483/#418: route_rows on all-NaN Inkling 2 logits emits valid distinct ids with w=0, never sentinel n_expert");
+    }
+
+    // 5. #436: logit_bias parsing, Sampler::greedy() opt-out, hard exclusion (<= -100), soft bias, and penalty ordering.
+    {
+        std::vector<std::pair<int32_t, float>> lb;
+        expect(parse_logit_bias("", lb) && lb.empty(), "#436: empty logit_bias parses cleanly");
+        expect(parse_logit_bias("9419:-100,42:2.5,0:-3.25", lb) && lb.size() == 3 &&
+                   lb[0].first == 9419 && lb[0].second == -100.f &&
+                   lb[1].first == 42 && lb[1].second == 2.5f &&
+                   lb[2].first == 0 && lb[2].second == -3.25f,
+               "#436: valid logit_bias list parses exact (id, bias) pairs");
+        expect(!parse_logit_bias("9419", lb) && !parse_logit_bias("-1:1.0", lb) &&
+                   !parse_logit_bias("10:nan", lb) && !parse_logit_bias("10:1.0,", lb) &&
+                   !parse_logit_bias("abc:1.0", lb),
+               "#436: malformed logit_bias strings are rejected");
+
+        Sampling s;
+        expect(Sampler::greedy(s), "#436: Sampler::greedy() stays true when logit_bias is empty (zero overhead)");
+        s.logit_bias = {{2, -100.f}};
+        expect(!Sampler::greedy(s), "#436: Sampler::greedy() turns off card_picks when logit_bias is non-empty");
+
+        Sampler sampler;
+        std::mt19937_64 rng(7);
+        const std::vector<float> logits = {1.0f, 3.0f, 5.0f, 2.0f};
+        std::vector<float> orig = logits;
+        const std::vector<int32_t> hist = {};
+
+        // Unbiased greedy picks token 2 (logit 5.0)
+        Sampling s0;
+        expect(sampler.pick(logits.data(), 4, s0, hist, rng) == 2, "#436: unbiased greedy picks token 2");
+        // Hard ban token 2 (-100 -> -INFINITY) picks token 1 (logit 3.0)
+        expect(sampler.pick(logits.data(), 4, s, hist, rng) == 1, "#436: -100 hard exclusion bans token 2 -> picks 1");
+        // Soft positive bias (+4.5 on token 0 -> 5.5 > 5.0) picks token 0, raw logits untouched
+        Sampling s_pos;
+        s_pos.logit_bias = {{0, 4.5f}};
+        expect(sampler.pick(logits.data(), 4, s_pos, hist, rng) == 0 && logits == orig,
+               "#436: positive bias boosts token 0 without mutating raw logits");
+        // Temperature > 0 sampling respects -100 ban (never draws banned token across 64 draws)
+        Sampling s_temp;
+        s_temp.temperature = 1.0f;
+        s_temp.top_k = 0;
+        s_temp.logit_bias = {{2, -100.f}, {1, -100.f}};
+        bool banned_drawn = false;
+        for (int i = 0; i < 64; ++i) {
+            const int tok = sampler.pick(logits.data(), 4, s_temp, hist, rng);
+            if (tok == 1 || tok == 2) banned_drawn = true;
+        }
+        expect(!banned_drawn, "#436: temperature sampling never draws -100 excluded tokens");
+        // Out-of-range token ID in logit_bias is safely ignored
+        Sampling s_oob;
+        s_oob.logit_bias = {{999999, -100.f}, {2, -3.5f}};
+        expect(sampler.pick(logits.data(), 4, s_oob, hist, rng) == 1,
+               "#436: out-of-range bias ID ignored and soft negative bias (-3.5) demotes token 2 below token 1");
     }
 
     std::printf("%d checks, %d failed\n", checks, failed);

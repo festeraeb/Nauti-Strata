@@ -2548,7 +2548,7 @@
    "reads": [
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2674,
+     "line": 2571,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -3265,7 +3265,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4340,
+     "line": 4343,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -4141,7 +4141,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4414,
+     "line": 4417,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -5513,7 +5513,7 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2696,
+     "line": 2593,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -8567,7 +8567,9 @@
     "docs/EXPERTDEC.md:1",
     "docs/EXPERTDEC.md:4",
     "docs/EXPERTDEC.md:5",
-    "docs/EXPERTDEC.md:40"
+    "docs/EXPERTDEC.md:40",
+    "docs/bench-results/2026-12-01-community-rx-7900-xtx-flash-next-ista-mtp/README.md:64",
+    "docs/bench-results/2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp/README.md:72"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -10180,7 +10182,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4209,
+     "line": 4212,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -10207,6 +10209,7 @@
     "docs/Q8_KV.md:199",
     "docs/Q8_KV.md:393",
     "docs/RADEON_PRO_5500M.md:67",
+    "docs/bench-results/2026-12-04-community-rtx-a5000-laptop-qwen4-dflash2-vs-mtp/README.md:146",
     "docs/models/inkling.md:433"
    ],
    "first_commit": "9e0ba9e3cc",
@@ -12627,7 +12630,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4215,
+     "line": 4218,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -15108,7 +15111,8 @@
     "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:48",
     "docs/bench-results/2026-10-09-community-gfx1151-ud-iq4xs-0.1.41/REPRODUCE.md:59",
     "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:30",
-    "docs/bench-results/2026-10-10-community-rx-9070/README.md:62"
+    "docs/bench-results/2026-10-10-community-rx-9070/README.md:62",
+    "docs/bench-results/2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp/README.md:71"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -19951,7 +19955,9 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/TROUBLESHOOTING.md:289"
+    "docs/TROUBLESHOOTING.md:289",
+    "docs/bench-results/2026-12-01-community-rx-7900-xtx-flash-next-ista-mtp/README.md:63",
+    "docs/bench-results/2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp/README.md:72"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -24028,7 +24034,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 13568,
+     "line": 13586,
      "value": "\"1\" if stream else \"0\""
     }
    ],
@@ -34978,7 +34984,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8545,
+     "line": 8565,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35011,7 +35017,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4984,
+     "line": 4987,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35047,7 +35053,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 2648,
+     "line": 2651,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -35101,7 +35107,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8484,
+     "line": 8504,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35671,7 +35677,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8215,
+     "line": 8235,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35707,7 +35713,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 8267,
+     "line": 8287,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35776,7 +35782,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4172,
+     "line": 4175,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35792,11 +35798,11 @@
    "doc_mentions": [
     "docs/GLM.md:259"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "1770e6a652",
+   "first_date": "2026-12-05",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "1770e6a652",
+   "last_date": "2026-12-05",
    "status": "opt-in",
    "owner": "poly",
    "note": "Linux: pin the CPU expert threads (auto or a CPU list); same as --pin-workers",
@@ -35850,13 +35856,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9408,
+     "line": 9428,
      "backend": "cuda-hip",
      "fn": "env_every"
     },
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9538,
+     "line": 9558,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -35889,7 +35895,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9408,
+     "line": 9428,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -35922,7 +35928,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4183,
+     "line": 4186,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35958,7 +35964,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 5066,
+     "line": 5069,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35991,7 +35997,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4176,
+     "line": 4179,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36024,7 +36030,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4174,
+     "line": 4177,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36059,7 +36065,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9593,
+     "line": 9614,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36092,7 +36098,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 10300,
+     "line": 10327,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36125,7 +36131,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9596,
+     "line": 9617,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36158,7 +36164,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4129,
+     "line": 4132,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -44126,7 +44132,7 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2695,
+     "line": 2592,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -44164,7 +44170,7 @@
     },
     {
      "file": "terminal/setup.py",
-     "line": 11047,
+     "line": 11061,
      "value": "0"
     }
    ],
@@ -44665,7 +44671,9 @@
     "docs/NVIDIA_V100.md:57",
     "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:15",
     "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:62",
-    "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:198"
+    "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:198",
+    "docs/bench-results/2026-12-01-community-rx-7900-xtx-flash-next-ista-mtp/README.md:63",
+    "docs/bench-results/2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp/README.md:72"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -45792,7 +45800,7 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2478,
+     "line": 2375,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -45807,11 +45815,11 @@
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2480
+     "line": 2377
     },
     {
      "file": "engine/src/poly/main.cpp",
-     "line": 2482
+     "line": 2379
     }
    ],
    "engine_defaults": [],
@@ -50717,7 +50725,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4_test.cu",
-     "line": 1365,
+     "line": 1441,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53743,7 +53751,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1154,
+     "line": 1157,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53779,7 +53787,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1658,
+     "line": 1661,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53812,7 +53820,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 1561,
+     "line": 1564,
      "backend": "cuda-hip",
      "fn": "getenv"
     }

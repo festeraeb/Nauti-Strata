@@ -74,6 +74,19 @@ class TestBasinKvSetupAndServer(unittest.TestCase):
         self.assertEqual(setup.poly_basinkv_args("groot", _ns(basinkv=True), is_mac=True), [])
         self.assertEqual(setup.poly_basinkv_args("inkling", _ns(basinkv=True), is_mac=True), [])
 
+    def test_uma_igpu_skips_basinkv(self):
+        for arch in ("gfx1103", "gfx1150", "gfx1151"):
+            gpu = {"arch": arch, "archs": [arch], "vendor": "amd"}
+            self.assertTrue(setup.is_uma_igpu(gpu))
+            self.assertEqual(setup.poly_basinkv_args("qwen4", _ns(basinkv=True), is_mac=False, gpu=gpu), [])
+            self.assertEqual(setup.poly_basinkv_args("qwen36", _ns(basinkv=True), is_mac=False, gpu=gpu), [])
+            self.assertEqual(setup.poly_basinkv_args("inkling", _ns(basinkv=True), is_mac=False, gpu=gpu), [])
+        # Discrete AMD dGPUs still allow opt-in --basinkv
+        for arch in ("gfx1100", "gfx1101", "gfx1201"):
+            dgpu = {"arch": arch, "archs": [arch], "vendor": "amd"}
+            self.assertFalse(setup.is_uma_igpu(dgpu))
+            self.assertEqual(setup.poly_basinkv_args("qwen4", _ns(basinkv=True), is_mac=False, gpu=dgpu), ["--basinkv"])
+
     def test_setup_validation_errors(self):
         with self.assertRaises(ValueError):
             setup.poly_basinkv_args("qwen36", _ns(basinkv=True, basinkv_resident=100), is_mac=False)

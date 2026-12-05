@@ -10409,15 +10409,29 @@ STRATA_KV = ("int8", "q4_0", "k8v4")
 POLY_KV_STREAMING = ("ornith122", "ornith", "qwen36", "tiel")
 # the strata-poly families that support opt-in BasinKV sparse KV-cache offload & lookahead prefetch (CUDA/HIP)
 POLY_BASINKV = ("ornith122", "ornith", "qwen36", "groot", "tiel", "clover", "qwen4", "inkling")
+# AMD UMA integrated GPUs share system DRAM with the CPU, so offloading KV blocks to host RAM via BasinKV adds
+# quantization and re-staging overhead without freeing discrete VRAM (see #489).
+POLY_UMA_IGPU_ARCHS = frozenset({"gfx1103", "gfx1150", "gfx1151"})
 
 
-def poly_basinkv_args(family: str, a, *, is_mac: bool | None = None) -> list[str]:
-    """Return opt-in strata-poly CLI flags for BasinKV when explicitly enabled on a supported family.
+def is_uma_igpu(gpu) -> bool:
+    """True when `gpu` is an AMD unified-memory iGPU/APU (gfx1103, gfx1150, gfx1151, or 'igpu' family)."""
+    if not gpu or not isinstance(gpu, dict):
+        return False
+    raw = gpu.get("archs") or ([gpu["arch"]] if gpu.get("arch") else [])
+    cards = {str(x).lower() for x in raw if x}
+    if cards and cards <= POLY_UMA_IGPU_ARCHS:
+        return True
+    return poly_hip_family(gpu) == "igpu"
+
+
+def poly_basinkv_args(family: str, a, *, is_mac: bool | None = None, gpu=None) -> list[str]:
+    """Return opt-in strata-poly CLI flags for BasinKV when explicitly enabled on a supported discrete GPU & family.
     Default path (a.basinkv is False / absent) always returns []."""
     if not getattr(a, "basinkv", False):
         return []
     mac = (sys.platform == "darwin") if is_mac is None else bool(is_mac)
-    if mac or family not in POLY_BASINKV:
+    if mac or is_uma_igpu(gpu) or family not in POLY_BASINKV:
         return []
     res = getattr(a, "basinkv_resident", None)
     if res is not None and (res < 256 or res % 256 != 0):
@@ -11433,9 +11447,11 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         ok(f"this card holds part of {model}'s experts: high-accuracy mode, without the small-card settings "
            "(--inkling-small-card off; slower here; --inkling-small-card on puts them back)")
     try:
-        bkv_args = poly_basinkv_args(family, a)
+        bkv_args = poly_basinkv_args(family, a, gpu=gpu)
     except ValueError as e:
         fail(str(e))
+    if not bkv_args and getattr(a, "basinkv", False) and is_uma_igpu(gpu):
+        warn("skipping --basinkv on AMD UMA iGPU (shared system DRAM; BasinKV slows prefill without freeing discrete VRAM)")
     if bkv_args:
         if kv and kv != "fp16":
             warn(f"--basinkv uses its own FP16 hot slab + quantized host tier; omitting --kv {kv}")
@@ -13028,9 +13044,11 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
     if conv:
         args += ["--conversation-cache-mib", str(conv)]
     try:
-        bkv_args = poly_basinkv_args(family, a)
+        bkv_args = poly_basinkv_args(family, a, gpu=gpu)
     except ValueError as e:
         fail(str(e))
+    if not bkv_args and getattr(a, "basinkv", False) and is_uma_igpu(gpu):
+        warn("skipping --basinkv on AMD UMA iGPU (shared system DRAM; BasinKV slows prefill without freeing discrete VRAM)")
     if bkv_args:
         if kv:
             warn(f"--basinkv uses its own FP16 hot slab + quantized host tier; omitting --kv {kv}")

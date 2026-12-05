@@ -1067,5 +1067,65 @@ class RepackTypeSizes(unittest.TestCase):
             self.assertIn(type_id, metal_repack.TYPE_SIZE)
 
 
+class CustomGgufMac(unittest.TestCase):
+    """#414: setup_mac.py handles --custom-gguf cleanly instead of ignoring it and downloading default Qwen."""
+
+    def test_custom_gguf_poly_family_wires_local_file_without_downloading(self):
+        from contextlib import ExitStack
+        no_feed(self)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            eng_root = root / "engine"
+            eng_root.mkdir()
+            (root / "terminal" / "data").mkdir(parents=True)
+            (root / "terminal" / "data" / "expert-profile-inkling-mini.txt").write_text("", encoding="utf-8")
+            gguf = root / "My-Inkling2-Mini-IQ3_M.gguf"
+            gguf.write_bytes(b"fixture")
+            def patch(obj, name, **kw):
+                return stack.enter_context(mock.patch.object(obj, name, **kw))
+            patch(M, "ROOT", new=eng_root)
+            patch(setup, "_CONTROL_HOME", new=root)
+            patch(M, "mac_configs", return_value=[])
+            patch(M, "mac_info", return_value={"chip": "Apple M3 Max", "ram_gb": 128.0, "macos": "27.3", "arm64": True, "clt": "/tools", "perf_cores": 12})
+            patch(setup, "data_folder_for", return_value=(root, []))
+            patch(setup, "free_gb", return_value=1000)
+            patch(setup, "llama_override", return_value=None)
+            patch(setup, "find_in", return_value=None)
+            patch(setup, "resolve_custom_gguf", return_value=("inkling", "IQ3_M", [gguf]))
+            patch(M, "build_engine", return_value=root / "strata-poly")
+            patch(setup, "download", side_effect=AssertionError("must not download"))
+            for name in ("pip_install", "check_shards", "run", "say", "ok", "warn", "step"):
+                patch(setup, name)
+            patch(M.P, "read_headers", return_value=([], None))
+            patch(M.P, "estimate", return_value={"status": "fits"})
+            patch(M.P, "report")
+            write = patch(setup, "write_setup_config")
+            patch(setup, "write_run_script", return_value=root / "run.sh")
+            rc = M.main(["--custom-gguf", str(gguf), "--context", "131072", "--vision", "no", "--port", "8082", "--yes", "--no-start"])
+            self.assertEqual(rc, 0)
+            cfg_path, cfg = write.call_args.args
+            self.assertEqual(cfg["args"][cfg["args"].index("--model") + 1], str(gguf))
+            self.assertEqual(cfg["args"][cfg["args"].index("--max-context") + 1], "131072")
+            self.assertEqual(cfg["port"], 8082)
+            self.assertEqual(cfg["model_name"], "my-inkling2-mini-iq3_m")
+            self.assertEqual(cfg["display_name"], "My-Inkling2-Mini-IQ3_M")
+            self.assertIn("my-inkling2-mini-iq3_m", cfg_path.name.lower())
+
+    def test_custom_gguf_rejects_unsupported_family_instead_of_downloading_qwen(self):
+        no_feed(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            gguf = Path(tmp) / "other.gguf"
+            gguf.write_bytes(b"fixture")
+            with mock.patch.object(setup, "resolve_custom_gguf", return_value=("qwen", "IQ3_S", [gguf])), \
+                    mock.patch.object(setup, "download", side_effect=AssertionError("must not download")):
+                with self.assertRaises(SystemExit):
+                    M.main(["--custom-gguf", str(gguf), "--yes", "--no-start"])
+
+    def test_custom_gguf_conflicts_with_gguf_dir(self):
+        no_feed(self)
+        with self.assertRaises(SystemExit):
+            M.main(["--custom-gguf", "a.gguf", "--gguf-dir", "dir", "--yes", "--no-start"])
+
+
 if __name__ == "__main__":
     unittest.main()
