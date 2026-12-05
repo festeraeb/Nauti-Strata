@@ -487,6 +487,8 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   add_executable(poly_cpu_x4_test src/poly/cpu_x4_test.cpp src/poly/cpu_experts.cpp)
   target_link_libraries(poly_cpu_x4_test PRIVATE strata_quant Threads::Threads)
   add_test(NAME poly_cpu_x4_test COMMAND poly_cpu_x4_test)
+  add_test(NAME poly_cpu_x4_test_iq4xs_v2 COMMAND poly_cpu_x4_test)   # the opt-in IQ4_XS four-row kernel
+  set_tests_properties(poly_cpu_x4_test_iq4xs_v2 PROPERTIES ENVIRONMENT "STRATA_QUANT_IQ4XS_X4_V2=1")
   # T-MAC CPU cold-expert microbenchmark (native cpu_experts vs Path A vs Path B across ISAs and thread counts)
   add_executable(tmac_bench tests/quant/tmac_bench.cpp src/poly/cpu_experts.cpp)
   target_include_directories(tmac_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/poly)

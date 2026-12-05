@@ -13,6 +13,9 @@
 #include "../registry.hpp"
 #include "strata/quant/dot.hpp"
 
+#include <cstdlib>
+#include <cstring>
+
 namespace strata::quant {
 namespace avx2 {
 
@@ -1009,7 +1012,71 @@ void dot_q4_K_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w_ba
     }
 }
 
+// (PolyStrata, opt-in: STRATA_QUANT_IQ4XS_X4_V2=1) dot_iq4_xs_q8_K_x4_avx2's sums with fewer instructions.  A pair of
+// sub-blocks' 32 bytes of nibbles in one 256-bit load (A: their low nibbles, B: their high ones), the 8 scales of a block
+// decoded together and spread by one shuffle a pair, the activations rearranged to match once a block for the 4 rows,
+// and the IQ4_NL signs applied to the activations (_mm256_sign_epi8) with the |values| on the unsigned side.  Each
+// 32-bit lane ends with the int32 products it has in the kernel below, and the float steps are its, so every output has
+// its bits (poly_cpu_x4_test).  One i9-12900H P-core: 16.5 -> 21.0 GB/s with the weights in cache, 11.0 -> 11.9 from RAM.
+static void dot_iq4_xs_q8_K_x4_v2(int n, float out[4], const void* STRATA_RESTRICT w_base, size_t row_bytes,
+                                  const void* STRATA_RESTRICT vy) {
+    const int nb = n / QK_K;
+    const uint8_t* wb = (const uint8_t*) w_base;
+    const block_q8_K* STRATA_RESTRICT y = (const block_q8_K*) vy;
+    static constexpr uint8_t kAbsIq4nl[16] = {127, 104, 83, 65, 49, 35, 22, 10, 1, 13, 25, 38, 53, 69, 89, 113};
+    const __m256i abs256 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*) kAbsIq4nl));
+    const __m256i m4b = _mm256_set1_epi8(0x0F);
+    const __m256i k78 = _mm256_set1_epi8(0x78);
+    const __m128i m4s = _mm_set1_epi8(0x0F);
+    const __m128i m30 = _mm_set1_epi16(0x30);
+    const __m128i k32 = _mm_set1_epi16(32);
+    const __m128i hmul = _mm_setr_epi16(1 << 14, 1 << 12, 1 << 10, 1 << 8, 1 << 6, 1 << 4, 1 << 2, 1);
+    // pair p's scales: int16 2p in the low half, 2p + 1 in the high half, eight times each
+    const __m256i sctl[4] = {
+        _mm256_setr_epi8(0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3),
+        _mm256_setr_epi8(4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 6, 7, 6, 7, 6, 7, 6, 7, 6, 7, 6, 7, 6, 7, 6, 7),
+        _mm256_setr_epi8(8, 9, 8, 9, 8, 9, 8, 9, 8, 9, 8, 9, 8, 9, 8, 9, 10, 11, 10, 11, 10, 11, 10, 11, 10, 11, 10, 11, 10, 11, 10, 11),
+        _mm256_setr_epi8(12, 13, 12, 13, 12, 13, 12, 13, 12, 13, 12, 13, 12, 13, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15),
+    };
+    __m256 accum[4] = {_mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps()};
+    for (int ibl = 0; ibl < nb; ++ibl) {
+        const float yd = y[ibl].d;
+        __m256i ya[4], yb[4];
+        for (int p = 0; p < 4; ++p) {
+            const __m256i y0 = _mm256_loadu_si256((const __m256i*) (y[ibl].qs + 64 * p));
+            const __m256i y1 = _mm256_loadu_si256((const __m256i*) (y[ibl].qs + 64 * p + 32));
+            ya[p] = _mm256_permute2x128_si256(y0, y1, 0x20);
+            yb[p] = _mm256_permute2x128_si256(y0, y1, 0x31);
+        }
+        for (int r = 0; r < 4; ++r) {
+            const block_iq4_xs& bx = ((const block_iq4_xs*) (wb + r * row_bytes))[ibl];
+            // the 8 scales, negated (the signs below are the other way round): 32 - (low 4 bits | high 2 bits << 4)
+            uint32_t sl;
+            std::memcpy(&sl, bx.scales_l, 4);
+            const __m128i v = _mm_cvtsi32_si128((int) sl);
+            const __m128i l8 = _mm_unpacklo_epi8(_mm_and_si128(v, m4s), _mm_and_si128(_mm_srli_epi16(v, 4), m4s));
+            const __m128i hi = _mm_and_si128(_mm_srli_epi16(_mm_mullo_epi16(_mm_set1_epi16((short) bx.scales_h), hmul), 10), m30);
+            const __m256i sall = _mm256_broadcastsi128_si256(_mm_sub_epi16(k32, _mm_or_si128(_mm_cvtepu8_epi16(l8), hi)));
+            __m256i sa = _mm256_setzero_si256(), sb = _mm256_setzero_si256();
+            for (int p = 0; p < 4; ++p) {
+                const __m256i q = _mm256_loadu_si256((const __m256i*) (bx.qs + 32 * p));
+                const __m256i na = _mm256_and_si256(q, m4b), nbv = _mm256_and_si256(_mm256_srli_epi16(q, 4), m4b);
+                const __m256i sc = _mm256_shuffle_epi8(sall, sctl[p]);
+                const __m256i pa = _mm256_maddubs_epi16(_mm256_shuffle_epi8(abs256, na), _mm256_sign_epi8(ya[p], _mm256_add_epi8(na, k78)));
+                const __m256i pb = _mm256_maddubs_epi16(_mm256_shuffle_epi8(abs256, nbv), _mm256_sign_epi8(yb[p], _mm256_add_epi8(nbv, k78)));
+                sa = _mm256_add_epi32(sa, _mm256_madd_epi16(pa, sc));
+                sb = _mm256_add_epi32(sb, _mm256_madd_epi16(pb, sc));
+            }
+            const __m256i tot = _mm256_add_epi32(_mm256_permute2x128_si256(sa, sb, 0x20), _mm256_permute2x128_si256(sa, sb, 0x31));
+            accum[r] = _mm256_fmadd_ps(_mm256_set1_ps(h2f(bx.d) * yd), _mm256_cvtepi32_ps(tot), accum[r]);
+        }
+    }
+    for (int r = 0; r < 4; ++r) out[r] = hsum_float_8(accum[r]);
+}
+
 void dot_iq4_xs_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w_base, size_t row_bytes, const void* STRATA_RESTRICT vy) {
+    static const bool v2 = [] { const char* e = std::getenv("STRATA_QUANT_IQ4XS_X4_V2"); return e && e[0] == '1'; }();
+    if (v2) return dot_iq4_xs_q8_K_x4_v2(n, out, w_base, row_bytes, vy);
     assert(n % QK_K == 0);
     const int nb = n / QK_K;
     const uint8_t* wb = (const uint8_t*) w_base;
