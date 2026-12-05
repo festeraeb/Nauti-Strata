@@ -487,9 +487,12 @@ void q4_qsa_attend(const float* q, const uint16_t* keys, const uint16_t* vals, K
             gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::W
         };
         const size_t s[10] = {q_b, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, ids_b, cnt_b, q_b};
-        const char* kbatch = is_q8 ? (G <= 8 ? "q4_qsa_attend_batch_q8_8" : "q4_qsa_attend_batch_q8_16")
-                                   : (G <= 8 ? "q4_qsa_attend_batch_f16_8" : "q4_qsa_attend_batch_f16_16");
-        run(kbatch, a, stream, {uint32_t(n_kv), uint32_t(rows), 1}, 256, {a.p, 10, true, nullptr, m, s});
+        const bool use_mma = (dim == 256 && G <= 8 && gpu::metal::optimize());
+        const char* kbatch = use_mma
+            ? (is_q8 ? "q4_qsa_attend_batch_mma_q8_8" : "q4_qsa_attend_batch_mma_f16_8")
+            : (is_q8 ? (G <= 8 ? "q4_qsa_attend_batch_q8_8" : "q4_qsa_attend_batch_q8_16")
+                     : (G <= 8 ? "q4_qsa_attend_batch_f16_8" : "q4_qsa_attend_batch_f16_16"));
+        run(kbatch, a, stream, {uint32_t(n_kv), uint32_t(rows), 1}, use_mma ? 128 : 256, {a.p, 10, true, nullptr, m, s});
     }
 }
 
