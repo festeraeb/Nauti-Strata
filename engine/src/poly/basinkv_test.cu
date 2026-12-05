@@ -879,6 +879,117 @@ void test_truncate_materialize_export_import() {
     cudaFree(d_k);
 }
 
+// ---- Test 8: Regression test for #444 (cap_override = 64 > cfg.transfer_cap = 8) ----
+// Qwen4 / Qwen3.5 prime sparse blocks after long-context prefill chunks via submit_lookahead_f32(..., 64)
+// while BasinKvConfig::transfer_cap defaults to 8. Verify zero OOB writes, valid page tables, and exact gather
+// for BOTH UVA and non-UVA paths.
+void test_cap_override_exceeds_transfer_cap() {
+    std::printf("Test 8: Regression #444 cap_override=64 with transfer_cap=8 (UVA & non-UVA)...\n");
+    for (bool disable_uva : {false, true}) {
+        BasinKvConfig cfg;
+        cfg.n_layers = 2;
+        cfg.n_head_q = 16;
+        cfg.n_head_kv = 2;
+        cfg.head_dim = 256;
+        cfg.rope_dim = 64;
+        cfg.block_size = 16;
+        cfg.sink_blocks = 4;
+        cfg.sparse_blocks = 112;
+        cfg.local_blocks = 12;   // W = 128 (2048 hot tokens, exact Qwen4 defaults)
+        cfg.max_seq_len = 8192;  // 512 blocks
+        cfg.transfer_cap = 8;    // default cap, strictly smaller than cap_override = 64
+        cfg.successor_cofetch = false;
+        cfg.index_mode = BasinIndexMode::kQuestInt8;
+        cfg.host_quant = BasinHostQuant::kInt8;
+        cfg.disable_uva = disable_uva;
+
+        BasinKvPool pool;
+        pool.init(cfg);
+
+        const int32_t Hk = cfg.n_head_kv, Hq = cfg.n_head_q, D = cfg.head_dim;
+        const int32_t kv_stride = Hk * D;
+        const int32_t seq_len = 4096;   // 256 blocks > 128 resident blocks -> > 120 eligible misses!
+
+        std::mt19937 rng(44400 + (disable_uva ? 1 : 0));
+        std::normal_distribution<float> nd(0.0f, 0.5f);
+        std::vector<float> h_k(static_cast<size_t>(seq_len) * kv_stride);
+        std::vector<float> h_v(static_cast<size_t>(seq_len) * kv_stride);
+        std::vector<float> h_q(static_cast<size_t>(Hq) * D, 0.0f);
+        for (size_t i = 0; i < h_k.size(); ++i) {
+            h_k[i] = nd(rng);
+            h_v[i] = nd(rng);
+        }
+        // Plant strong positive signal in 64 cold blocks [10..73] (all evicted after linear backfill)
+        // so topk_evict_rebind_kernel admits a full 64 misses per KV head!
+        for (int32_t h = 0; h < Hq; ++h) h_q[static_cast<size_t>(h) * D + 0] = 8.0f;
+        for (int32_t b = 10; b < 74; ++b) {
+            for (int32_t t = 0; t < cfg.block_size; ++t) {
+                for (int32_t h = 0; h < Hk; ++h) {
+                    const size_t idx = (static_cast<size_t>(b * cfg.block_size + t) * Hk + h) * D;
+                    h_k[idx + 0] = 6.0f + 0.01f * static_cast<float>(b);
+                    h_v[idx + 0] = static_cast<float>(b);
+                }
+            }
+        }
+
+        float *d_k = nullptr, *d_v = nullptr, *d_q = nullptr, *d_scores = nullptr;
+        check_cuda(cudaMalloc(&d_k, h_k.size() * sizeof(float)), "t8 dk");
+        check_cuda(cudaMalloc(&d_v, h_v.size() * sizeof(float)), "t8 dv");
+        check_cuda(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "t8 dq");
+        check_cuda(cudaMalloc(&d_scores, static_cast<size_t>(Hk) * cfg.max_blocks() * sizeof(float)), "t8 ds");
+        check_cuda(cudaMemcpy(d_k, h_k.data(), h_k.size() * sizeof(float), cudaMemcpyHostToDevice), "t8 h2d k");
+        check_cuda(cudaMemcpy(d_v, h_v.data(), h_v.size() * sizeof(float), cudaMemcpyHostToDevice), "t8 h2d v");
+        check_cuda(cudaMemcpy(d_q, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice), "t8 h2d q");
+
+        for (int32_t l = 0; l < cfg.n_layers; ++l) {
+            pool.append_prefill_chunk_f32(l, d_k, d_v, 0, seq_len);
+            pool.submit_lookahead_f32(l, d_q, nullptr, 64);
+            pool.wait_layer_ready(l, nullptr);
+        }
+        check_cuda(cudaDeviceSynchronize(), "t8 lookahead sync");
+
+        for (int32_t l = 0; l < cfg.n_layers; ++l) {
+            verify_page_table_invariants(pool, l, disable_uva ? "t8_non_uva_prime64" : "t8_uva_prime64");
+            const uint64_t admitted = pool.read_admitted_count(l);
+            expect_true(admitted == static_cast<uint64_t>(Hk * 64),
+                        "cap_override=64 admits full 64 blocks per KV head without corruption");
+
+            // Verify gathered V values in hot slab match planted block IDs!
+            std::vector<int32_t> g2c, c2g;
+            pool.read_page_tables(l, g2c, c2g);
+            const size_t hot_elems = static_cast<size_t>(cfg.resident_tokens()) * kv_stride;
+            std::vector<uint16_t> h_hot_v(hot_elems);
+            check_cuda(cudaMemcpy(h_hot_v.data(), pool.hot_v(l), hot_elems * sizeof(uint16_t), cudaMemcpyDeviceToHost),
+                       "t8 d2h hot_v");
+            int bad_vals = 0;
+            for (int32_t h = 0; h < Hk; ++h) {
+                for (int32_t b = 10; b < 74; ++b) {
+                    const int32_t slot = c2g[static_cast<size_t>(h) * cfg.max_blocks() + b];
+                    if (slot < cfg.sink_blocks || slot >= cfg.local_slot_start()) {
+                        ++bad_vals;
+                        continue;
+                    }
+                    const size_t hot_idx = (static_cast<size_t>(slot * cfg.block_size) * Hk + h) * D;
+                    const float got = __half2float(*reinterpret_cast<const half*>(&h_hot_v[hot_idx]));
+                    if (std::fabs(got - static_cast<float>(b)) > 1.0f) ++bad_vals;
+                }
+            }
+            expect_true(bad_vals == 0, "all 64 primed cold blocks gathered exact V data into hot slab");
+        }
+
+        // Also exercise run_select_from_scores(..., cap_override = 64) directly
+        pool.score_layer_f32(0, d_q, d_scores);
+        pool.run_select_from_scores(0, d_scores, cfg.sink_blocks, seq_len / cfg.block_size - cfg.local_blocks, 99, 64);
+        check_cuda(cudaDeviceSynchronize(), "t8 select sync");
+        verify_page_table_invariants(pool, 0, disable_uva ? "t8_non_uva_select64" : "t8_uva_select64");
+
+        cudaFree(d_scores);
+        cudaFree(d_q);
+        cudaFree(d_v);
+        cudaFree(d_k);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -901,6 +1012,7 @@ int main() {
     test_long_context_gather(BasinIndexMode::kSphereInt4, BasinHostQuant::kWhtInt4, true);
     test_cuda_graph_replay();
     test_truncate_materialize_export_import();
+    test_cap_override_exceeds_transfer_cap();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "poly_basinkv_test: %d failure(s)\n", g_failures);

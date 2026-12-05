@@ -120,6 +120,7 @@ BasinKvFootprint basinkv_estimate_footprint(const BasinKvConfig& cfg) noexcept {
     const size_t W  = static_cast<size_t>(cfg.resident_blocks());
     const size_t M  = static_cast<size_t>(cfg.max_blocks());
     const size_t C  = static_cast<size_t>(cfg.transfer_cap);
+    const size_t plan_cap = std::max<size_t>(C, static_cast<size_t>(kMaxTransferCap));
 
     // FP16 hot slab: K and V, [W * B, H_kv, D] per layer
     fp.gpu_hot_kv_bytes = L * 2u * W * B * Hk * D * sizeof(uint16_t);
@@ -133,11 +134,11 @@ BasinKvFootprint basinkv_estimate_footprint(const BasinKvConfig& cfg) noexcept {
 
     // Metadata: page tables, LRS, transfer plans, q_staging, scores scratch
     const size_t per_layer_meta =
-        Hk * W * (sizeof(int32_t) + sizeof(int64_t)) +      // gpu_to_cpu + last_selected_step
-        Hk * M * sizeof(int32_t) +                          // cpu_to_gpu
-        Hk * C * (2u * sizeof(int32_t) + sizeof(uint8_t)) + // src/dst/valid plan
-        Hq * D * sizeof(float) +                            // q_staging
-        64u;                                                // device scalars
+        Hk * W * (sizeof(int32_t) + sizeof(int64_t)) +             // gpu_to_cpu + last_selected_step
+        Hk * M * sizeof(int32_t) +                                 // cpu_to_gpu
+        Hk * plan_cap * (2u * sizeof(int32_t) + sizeof(uint8_t)) + // src/dst/valid plan (sized for cap_override <= 64)
+        Hq * D * sizeof(float) +                                   // q_staging
+        64u;                                                       // device scalars
     const size_t shared_meta = Hk * M * sizeof(float);      // shared scores scratch
     fp.gpu_meta_bytes  = L * per_layer_meta + shared_meta;
     fp.gpu_total_bytes = fp.gpu_hot_kv_bytes + fp.gpu_index_bytes + fp.gpu_meta_bytes;

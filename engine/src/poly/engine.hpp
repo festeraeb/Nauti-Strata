@@ -648,6 +648,12 @@ protected:
     virtual void on_before_capture() {}
     virtual void on_end_capture() {}
     virtual void on_graph_launch() {}
+    /// Optional hook called after load() finishes sizing expert caches, RAM expert budgets, cold LUTs and mirrors.
+    virtual void on_loaded() {}
+    /// Available physical host RAM in bytes (cgroup-aware on Linux; 0 if unavailable).
+    size_t host_ram_available() const;
+    /// Estimated bytes of cold routed experts still to be faulted into RAM after load() (summed across split cards).
+    size_t pending_cold_expert_ram_bytes() const;
     /// A layer from its input to its router's copy (a layer without routed experts: to its end).
     virtual void layer_head(Layer& L, int il, int n) = 0;
     /// The routed experts' sum (fo_) into the layer's output.

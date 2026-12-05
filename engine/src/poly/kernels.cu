@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -1427,6 +1428,17 @@ __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int
             pick[k] = e < n_expert ? p[k] + (bias ? bias[e] : 0.0f) : -INFINITY;
         }
     }
+    // Guard against non-finite or -inf router scores: keep every valid expert strictly above -INFINITY so the
+    // selection loop below always picks distinct valid expert IDs in [0, n_expert) instead of leaving `at == n_expert`.
+    // Finite scores (> -INFINITY) are untouched, keeping the normal path bit-identical.
+#pragma unroll
+    for (int k = 0; k < PER; ++k) {
+        const int e = lane + k * WARP;
+        if (e < n_expert && !(pick[k] > -INFINITY)) {
+            pick[k] = -FLT_MAX;
+            p[k] = 0.0f;
+        }
+    }
     float sum = 0.0f, mine = 0.0f;
     int my_id = 0;
     for (int j = 0; j < n_used; ++j) {
@@ -1441,12 +1453,14 @@ __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int
             const int a = __shfl_xor_sync(0xffffffff, at, o, WARP);
             if (b > best || (b == best && a < at)) best = b, at = a;
         }
+        if (at >= n_expert) at = j < n_expert ? j : 0;
         float pw = 0.0f;
         if (at < n_expert) {
 #pragma unroll
             for (int k = 0; k < PER; ++k)
                 if (lane + k * WARP == at) pw = p[k], pick[k] = -INFINITY;
             pw = __shfl_sync(0xffffffff, pw, at % WARP, WARP);
+            if (!isfinite(pw)) pw = 0.0f;
         }
         sum += pw;
         if (lane == j) mine = pw, my_id = at;

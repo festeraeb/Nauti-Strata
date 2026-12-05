@@ -184,6 +184,39 @@ void test_plan_pool_classes_no_wrap_or_hang() {
     CHECK(p3.pool_alloc_bytes == p3.pool_total_slots * size_t(4096));
 }
 
+void test_should_warm_ple_table() {
+    // Qwen4 shared PLE shard (~10.73 GiB = 11.52 GB).
+    const size_t ple = 10990 * MiB;
+
+    // 32 GB PC (~20.5 GiB free) + UD-Q4_K_XL without --cold-q2-lut (10.5..12.9 GiB pending cold experts):
+    // must SKIP PLE warmer so cold routed experts are not starved or paged out.
+    CHECK(!should_warm_ple_table(20500 * MiB, ple, 12900 * MiB));
+    CHECK(!should_warm_ple_table(20500 * MiB, ple, 10500 * MiB));
+
+    // 32 GB PC + UD-Q4_K_XL WITH --cold-q2-lut: Q2 LUT already allocated in RAM, so pending = 0.
+    // On 16 GB GPU (~16 GiB left after ~4.8 GiB Q2 LUT): 16 GiB > 10.73 + 4 = 14.73 GiB -> WARM.
+    CHECK(should_warm_ple_table(16000 * MiB, ple, 0));
+    // On 8 GB GPU (~12.7 GiB left after ~7.8 GiB Q2 LUT): 12.7 GiB <= 14.73 GiB -> SKIP safely.
+    CHECK(!should_warm_ple_table(12700 * MiB, ple, 0));
+
+    // 32 GB PC (~21 GiB free) + UD-IQ2_XS (8 GB GPU: ~5.4 GiB pending; 12-16 GB GPU: 0..1 GiB pending) -> WARM.
+    CHECK(should_warm_ple_table(21000 * MiB, ple, 5400 * MiB));
+    CHECK(should_warm_ple_table(21000 * MiB, ple, 0));
+    // Under heavy concurrent RAM use (~17 GiB free) on 8 GB GPU: 17 <= 10.73 + 5.4 + 4 -> SKIP.
+    CHECK(!should_warm_ple_table(17000 * MiB, ple, 5400 * MiB));
+
+    // 64 GB PC (~48 GiB free) + any tier (even 17.5 GiB pending cold experts) -> WARM.
+    CHECK(should_warm_ple_table(48 * GiB, ple, 17500 * MiB));
+    CHECK(should_warm_ple_table(48 * GiB, ple, 0));
+
+    // Exact boundary (strict > headroom), zero inputs, and SIZE_MAX saturation safety.
+    CHECK(!should_warm_ple_table(ple + 4 * GiB, ple, 0));
+    CHECK(should_warm_ple_table(ple + 4 * GiB + 1, ple, 0));
+    CHECK(!should_warm_ple_table(0, ple, 0));
+    CHECK(!should_warm_ple_table(64 * GiB, 0, 0));
+    CHECK(!should_warm_ple_table(std::numeric_limits<size_t>::max(), ple, std::numeric_limits<size_t>::max() - 1024));
+}
+
 }  // namespace
 
 int main() {
@@ -193,6 +226,7 @@ int main() {
     test_cold_lut_partial_fit_hottest_first_and_budget_invariant();
     test_saturating_arithmetic_near_size_max();
     test_plan_pool_classes_no_wrap_or_hang();
+    test_should_warm_ple_table();
     if (failed) {
         std::fprintf(stderr, "poly_cold_budget_test: %d failed\n", failed);
         return 1;

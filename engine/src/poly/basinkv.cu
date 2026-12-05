@@ -2732,6 +2732,7 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
     const int32_t W  = cfg.resident_blocks();
     const int32_t M  = cfg.max_blocks();
     const int32_t C  = cfg.transfer_cap;
+    const int32_t plan_cap = std::max<int32_t>(C, kMaxTransferCap);
     const int32_t hd = cfg.host_kv_dim();
 
     // Probe UVA capability
@@ -2823,9 +2824,9 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
             bck(cudaMalloc(&st.gpu_to_cpu,         static_cast<size_t>(Hk) * W * sizeof(int32_t)), "gpu_to_cpu");
             bck(cudaMalloc(&st.cpu_to_gpu,         static_cast<size_t>(Hk) * M * sizeof(int32_t)), "cpu_to_gpu");
             bck(cudaMalloc(&st.last_selected_step, static_cast<size_t>(Hk) * W * sizeof(int64_t)), "last_selected_step");
-            bck(cudaMalloc(&st.src_cpu_blocks,     static_cast<size_t>(Hk) * C * sizeof(int32_t)), "src_cpu_blocks");
-            bck(cudaMalloc(&st.dst_gpu_slots,      static_cast<size_t>(Hk) * C * sizeof(int32_t)), "dst_gpu_slots");
-            bck(cudaMalloc(&st.admit_valid,        static_cast<size_t>(Hk) * C * sizeof(uint8_t)), "admit_valid");
+            bck(cudaMalloc(&st.src_cpu_blocks,     static_cast<size_t>(Hk) * plan_cap * sizeof(int32_t)), "src_cpu_blocks");
+            bck(cudaMalloc(&st.dst_gpu_slots,      static_cast<size_t>(Hk) * plan_cap * sizeof(int32_t)), "dst_gpu_slots");
+            bck(cudaMalloc(&st.admit_valid,        static_cast<size_t>(Hk) * plan_cap * sizeof(uint8_t)), "admit_valid");
             bck(cudaMalloc(&st.admitted_counter,   sizeof(uint64_t)), "admitted_counter");
             bck(cudaMalloc(&st.q_staging,          static_cast<size_t>(Hq) * D * sizeof(float)), "q_staging");
 
@@ -2834,7 +2835,7 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
         }
 
         if (!impl_->use_uva) {
-            impl_->stage_cap_blks = std::max<int32_t>(Hk * C, Hk * std::min<int32_t>(kPrefillTile, M));
+            impl_->stage_cap_blks = std::max<int32_t>(Hk * plan_cap, Hk * std::min<int32_t>(kPrefillTile, M));
             const size_t cap = static_cast<size_t>(impl_->stage_cap_blks);
             bck(cudaMalloc(&impl_->stage_k_dev,  cap * B * static_cast<size_t>(hd)), "stage_k_dev");
             bck(cudaMalloc(&impl_->stage_v_dev,  cap * B * static_cast<size_t>(hd)), "stage_v_dev");
@@ -3433,7 +3434,7 @@ void BasinKvPool::submit_lookahead_f32(int32_t layer, const float* q_f32, void* 
 
     LayerState& st = impl_->layers[static_cast<size_t>(layer)];
     const int32_t eff_cap = (cap_override >= 0) ? std::min<int32_t>(cap_override, kMaxTransferCap)
-                                                : impl_->cfg.transfer_cap;
+                                                : std::min<int32_t>(impl_->cfg.transfer_cap, kMaxTransferCap);
     const int32_t q_elems = impl_->cfg.n_head_q * impl_->cfg.head_dim;
     stage_q_and_inc_step_kernel<<<1, 256, 0, ms>>>(st.q_staging, q_f32, q_elems, st.d_step);
     bck(cudaGetLastError(), "stage_q_and_inc_step_kernel");
@@ -3505,7 +3506,7 @@ void BasinKvPool::submit_lookahead_graph_f32(int32_t layer, const float* q_f32, 
     LayerState& st = impl_->layers[static_cast<size_t>(layer)];
 
     const int32_t eff_cap = (cap_override >= 0) ? std::min<int32_t>(cap_override, kMaxTransferCap)
-                                                : impl_->cfg.transfer_cap;
+                                                : std::min<int32_t>(impl_->cfg.transfer_cap, kMaxTransferCap);
     const int32_t q_elems = impl_->cfg.n_head_q * impl_->cfg.head_dim;
     stage_q_and_inc_step_kernel<<<1, 256, 0, ms>>>(st.q_staging, q_f32, q_elems, st.d_step);
     bck(cudaGetLastError(), "stage_q_and_inc_step_kernel(graph)");
@@ -3638,7 +3639,7 @@ void BasinKvPool::run_select_from_scores(int32_t layer, const float* scores_dev,
     wait_layer_ready(layer, stream);
     LayerState& st = impl_->layers[static_cast<size_t>(layer)];
     const int32_t eff_cap = (cap_override >= 0) ? std::min<int32_t>(cap_override, kMaxTransferCap)
-                                                : impl_->cfg.transfer_cap;
+                                                : std::min<int32_t>(impl_->cfg.transfer_cap, kMaxTransferCap);
     topk_evict_rebind_kernel<<<static_cast<unsigned>(impl_->cfg.n_head_kv), 256, 0, s>>>(
         scores_dev, st.gpu_to_cpu, st.cpu_to_gpu, st.last_selected_step,
         st.src_cpu_blocks, st.dst_gpu_slots, st.admit_valid, st.admitted_counter,

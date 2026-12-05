@@ -149,12 +149,12 @@ int check_degenerate(int gate, int n_expert, int n_used, float in_scale, bool wi
         for (int k = 0; k < n_used; ++k) {
             const size_t i = (size_t) t * n_used + k;
             if (ids[i] < 0 || ids[i] >= n_expert) ++bad;
-            // All-NaN row (0): every pick hits sentinel fallback -> (id 0, weight 0.0f).
-            // All -inf row (1): gate 0 (softmax) and gate 3 (pick = -inf) also hit sentinel fallback -> (id 0, weight 0.0f);
+            // All-NaN row (0): every pick has valid distinct in-range id and zero weight.
+            // All -inf row (1): gate 0 (softmax) and gate 3 (pick = -inf) also have zero weight;
             // gate 1 (sigmoid(-inf) == 0.0f) and gate 2 (sqrt(log(1+0)) == 0.0f) produce finite 0.0f picks, valid in range.
-            if (t == 0 && (ids[i] != 0 || w[i] != 0.0f)) ++bad;
-            if (t == 1 && (gate == 0 || gate == 3) && (ids[i] != 0 || w[i] != 0.0f)) ++bad;
-            if (t == 2 && gate != 0 && k >= 2 && (ids[i] != 0 || w[i] != 0.0f)) ++bad;
+            if (t == 0 && w[i] != 0.0f) ++bad;
+            if (t == 1 && (gate == 0 || gate == 3) && w[i] != 0.0f) ++bad;
+            if (t == 2 && gate != 0 && k >= 2 && w[i] != 0.0f) ++bad;
             if (!std::isfinite(w[i])) ++bad;
         }
     }
