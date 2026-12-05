@@ -41,7 +41,8 @@ Useful options:
   `STRATA_POLY_DF2_QUANT=q4_0` for `Q4_0` (414 MiB VRAM).
 - **Long-context sparse KV offload (`--basinkv`):** opt-in BasinKV sparse KV offload (`--basinkv`, off by default) keeps
   a fixed `2,048`-token FP16 hot slab in VRAM (`62–122 MiB` total GPU KV at 128K, `84–204 MiB` at 256K) and streams
-  top-scoring cold blocks from pinned RAM, passing 100% of NIAH checks through 256K on RTX 4090 D (`UD-IQ2_XS`). See
+  top-scoring cold blocks from pinned RAM, passing 100% of NIAH checks through 256K on RTX 4090 D (`UD-IQ2_XS`) and on
+  an 8 GB RTX 5060 Laptop (`UD-IQ2_XS` and `UD-Q4_K_XL`, 10/10 PASS at `6,112–6,118 MiB` peak VRAM). See
   [docs/BASINKV.md](../BASINKV.md) for flags and full 8K–256K measurements.
 - **Bring your own GGUF:** pass `--custom-gguf <path>` or inspect headers without downloading via
   `START-HERE.bat --inspect <file-or-folder>`.
@@ -49,7 +50,7 @@ Useful options:
 ## Quantization choices
 
 All downloads come from [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) pinned to commit
-`742bc191ff171a5678cc369d5d82436612426e23` and checked by SHA-256. Each tier is a 2-shard GGUF: shard 1 holds the trunk
+`85a51187d937d87d799be9a10fa30732ee31432c` and checked by SHA-256. Each tier is a 2-shard GGUF: shard 1 holds the trunk
 and embedded MTP weights, and shard 2 holds the PLE n-gram table (shared by hardlink across tiers that use the same PLE
 table). `strata-poly` opens shard 1 via `--model` and maps shard 2 automatically.
 
@@ -131,15 +132,21 @@ All numbers below were measured directly on `strata-poly` with greedy decoding u
   DFlash2 optimizations (`316008cc7`), `UD-IQ2_XS` reaches `210.5–211.2 tok/s` (`--no-draft`), `306.4–319.1 tok/s`
   (embedded MTP), and `314.0–399.1 tok/s` (DFlash2 `Q8_0`), matching 12/12 greedy outputs bit-for-bit across `short`,
   `code`, `math`, and `long_qsa`. `UD-Q4_K_XL` on local NVMe holds 9,859/10,240 (96.3%) routed experts in VRAM
-  (99.7%–100% hit rate), matching 256/256 (`code`), 128/128 (`short`), and 8/8 (`long_qsa`) tokens bit-for-bit across
-  `--no-draft`, MTP, and DFlash2, and passing 8K–256K NIAH 100% (`--kv q8_0`, peak `23.7 GiB` VRAM / `8.1 GiB` RSS,
-  0 OOM). See [docs/BASINKV.md](../BASINKV.md) for opt-in `--basinkv` 8K–256K NIAH & 8 GB cap numbers (`+56.6%` to
-  `+72.1%` at 128K under a 7.5 GiB cap).
-- **RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows Blackwell `sm_120`, `UD-IQ2_XS`, 8K context):** peak `6.6 GiB` VRAM
-  / `8.8 GiB` RAM with zero OOM, matching 8/8 greedy outputs bit-for-bit against the RTX 4090 D. Tuning with
-  `--vram-pool --kv q8_0 --expert-profile --tail-skip 4 --defer-rank 4` reaches `82.6 tok/s` (`code`) with `0.0 MiB`
-  inference disk IO. On 32 GB RAM PCs with the 11.52 GiB PLE shard, leave `--cold-lut` and `--lock-experts` off so the
-  PLE shard stays resident in the OS file cache.
+  (99.7%–100% hit rate), reaching `161.3–166.1 tok/s` (`--no-draft`; `long_qsa` `179.8 tok/s`), `207.2–224.6 tok/s`
+  (embedded MTP), and `245.4 tok/s` (DFlash2 `Q8_0`; `long_qsa` `218.0 tok/s`) on `v0.2.20-poly.10` (`df2c3ff30`),
+  matching 256/256 (`code`), 128/128 (`short`), and 8/8 (`long_qsa`) tokens bit-for-bit, and passing 8K–256K NIAH 100%
+  (`--kv q8_0`, peak `23.7 GiB` VRAM / `8.1 GiB` RSS, 0 OOM). See [docs/BASINKV.md](../BASINKV.md) for opt-in
+  `--basinkv` 8K–256K NIAH & 8 GB cap numbers (`+56.6%` to `+72.1%` at 128K under a 7.5 GiB cap).
+- **RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows Blackwell `sm_120`, `UD-IQ2_XS` & `UD-Q4_K_XL`):** on
+  `v0.2.20-poly.10` (`df2c3ff30`), `UD-IQ2_XS` default embedded MTP jumps **+34%** (`48.9 → 65.7–68.2 tok/s`, matching
+  8/8 greedy outputs bit-for-bit against the RTX 4090 D), and tuning with
+  `--vram-pool --kv q8_0 --expert-profile --tail-skip 4 --defer-rank 4` reaches `84.9 tok/s` with `0.0 MiB` inference
+  disk IO. `UD-Q4_K_XL` with `--cold-q2-lut --tail-skip 4 --defer-rank 4` (compressing cold experts 53.1%,
+  `18.0 → 8.46 GiB`) reaches `60.3–68.2 tok/s` in `6,132 MiB` peak VRAM. With `--basinkv --vram-pool`, both sizes pass
+  10/10 NIAH checks across 8K–256K with zero OOM and flat ~6.1 GiB peak VRAM (`UD-IQ2_XS`: 8K `977` / `50.0` → 256K
+  `405` / `33.6 tok/s` at `6,112 MiB` VRAM; `UD-Q4_K_XL`: 8K `491` / `11.1` → 256K `403` / `9.5 tok/s` at `6,118 MiB`
+  VRAM). On 32 GB RAM PCs with the 11.52 GiB PLE shard, leave `--cold-lut` and `--lock-experts` off so the PLE shard
+  stays resident in the OS file cache.
 - **Apple M5 Ultra (256 GB unified memory, macOS 27.2.1 Metal, `UD-IQ2_XS` & `UD-Q4_K_XL`):** `--metal-optimize
   --metal-memory balanced` with 100% routed experts resident in unified GPU memory (~12.5–13.6 GiB for `UD-IQ2_XS`,
   20.0–20.5 GiB for `UD-Q4_K_XL`; DFlash2 adds 542 MiB for `Q8_0` or 414 MiB for `Q4_0`). Matched 40/40 golden tokens
@@ -158,15 +165,18 @@ All numbers below were measured directly on `strata-poly` with greedy decoding u
 | RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | Short / Code / Math (`316008cc7`) | Embedded MTP (`blk.40`) | — | 306.4–319.1 | +15.4–21.7%, 12/12 bit-exact (`long_qsa`: 273.3) |
 | RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | Short / Code / Math (`316008cc7`) | DFlash2 `Q8_0` | — | 314.0–399.1 | `code` 370.0 / `math` 399.1 / `long_qsa` 281.8 (+21.8–33.5%) |
 | RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-IQ2_XS | 7,075 (QSA) | QSA sparse prefill | 4,988.5 | — | Long-context QSA verified |
-| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | `--no-draft` | 2,820.6 | 137.5–143.1 | 96.3% experts in VRAM, 256/256 bit-exact |
-| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | Embedded MTP (`--kv q8_0` / FP16) | — | 139.6–188.5 | Up to 188.5 (`code`) / 179.4 (`short`) tok/s |
-| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | DFlash2 `Q8_0` | — | 149.4–198.5 | Up to 198.5 (`code`) / 155.3 (`long_qsa`) tok/s |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | Short / 8K (`df2c3ff30`) | `--no-draft` | — | 161.3–166.1 | `long_qsa`: 179.8 tok/s; 96.3% experts in VRAM, bit-exact |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | Short / 8K (`df2c3ff30`) | Embedded MTP (`blk.40`) | — | 207.2–224.6 | 96.3% experts in VRAM, bit-exact |
+| RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | Short / 8K (`df2c3ff30`) | DFlash2 `Q8_0` | — | 245.4 | `long_qsa`: 218.0 tok/s (+15–40% vs pre-RC build) |
 | RTX 4090 D (24 GB, Linux) | CUDA 13 | UD-Q4_K_XL | 8K → 256K NIAH | `--no-draft --kv q8_0` | 3,433.3 → 2,894.3 | 111.0 → 90.8 | 100% PASS (8K/32K/64K/128K/256K), 23.7 GiB VRAM |
 | RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | `--no-draft` | — | 54.8 | Peak 6.6 GiB VRAM / 8.8 GiB RAM, 0 OOM |
-| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | Embedded MTP (`blk.40`) | — | 72.1–72.4 | +32.2% vs `--no-draft`, 8/8 bit-exact vs 4090 D |
-| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | 8K (`code` / `short` / 2,943 QSA) | MTP + `--vram-pool --kv q8_0 --defer-rank 4` | — | 68.9–82.6 | Up to 82.6 (`code`) / 74.9 (`long_qsa`), 0.0 MiB disk IO |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K (`df2c3ff30`) | Embedded MTP (default) | — | 65.7–68.2 | +34% vs pre-RC (48.9 tok/s), 8/8 bit-exact vs 4090 D |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | 8K (`df2c3ff30`) | MTP + `--vram-pool --kv q8_0 --expert-profile --tail-skip 4 --defer-rank 4` | — | 84.9 | Tuned peak, 0.0 MiB inference disk IO |
 | RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | Short / 8K | DFlash2 `Q8_0` + `--kv q8_0` | — | 69.4 | Peak 6.6 GiB VRAM / 8.8 GiB RAM, 0 OOM |
 | RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | 2,943 / 8K (QSA) | QSA sparse prefill | 1,152–1,300 | — | 8/8 bit-exact vs 4090 D |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-IQ2_XS | 8K → 256K NIAH (`df2c3ff30`) | `--basinkv --vram-pool` | 977 → 405 | 50.0 → 33.6 | 5/5 PASS (8K/32K/64K/128K/256K), 6,112 MiB VRAM, 0 OOM |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-Q4_K_XL | Short / 8K (`df2c3ff30`) | `--cold-q2-lut --tail-skip 4 --defer-rank 4` | — | 60.3–68.2 | 6,132 MiB VRAM, cold experts 53.1% smaller (18.0 → 8.46 GiB) |
+| RTX 5060 Laptop (8 GB VRAM / 32 GB RAM, Windows `sm_120`) | CUDA 13 | UD-Q4_K_XL | 8K → 256K NIAH (`df2c3ff30`) | `--basinkv --vram-pool` | 491 → 403 | 11.1 → 9.5 | 5/5 PASS (8K/32K/64K/128K/256K; 10/10 with `UD-IQ2_XS`), 6,118 MiB VRAM, 0 OOM |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | `--no-draft --lookup 0` (FP16 KV, 64 tok) | 79.1–83.3 | 107.3–107.8 | 2 runs, 40/40 golden |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | Embedded MTP (FP16 KV, 64 tok) | 81.6–85.2 | 153.4–153.6 | 2 runs, 36/45 acc., 40/40 golden |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-IQ2_XS | 22 / 8K | Embedded MTP (`--kv q8_0`, 64 tok) | 81.1–82.0 | 157.0–157.6 | 2 runs, 36/44 acc., 40/40 golden |
@@ -183,5 +193,5 @@ All numbers below were measured directly on `strata-poly` with greedy decoding u
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | Embedded MTP (FP16 KV) | — | 124.0–148.3 | Up to 148.3 (`code`) / 137.4 (`short`) tok/s |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K (`code` / `short` / 2,943 QSA) | Native DFlash2 `Q8_0` (FP16 KV) | — | 97.0–143.2 | Up to 143.2 (`code`) tok/s, 256/256 bit-exact |
 | Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K → 256K NIAH | Embedded MTP (FP16 KV) | 2,206.5 → 1,228.8 | 120.8 → 105.0 | 100% PASS (8K/32K/64K/128K/256K), ~5.5 GiB KV growth |
-| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 256K NIAH | `--no-draft` (FP16 KV) | 1,235.0 | 75.3 | 100% PASS (`AMBER-4921`) |
+| Apple M5 Ultra (256 GB, macOS 27.2.1) | Metal | UD-Q4_K_XL | 8K → 256K NIAH | `--no-draft` (FP16 KV) | 1,235.0 (256K) | 63.8 / 77.7 / 92.0 / 87.1 / 75.3 | 100% PASS (8K/32K/64K/128K/256K; 256K `AMBER-4921`) |
 | AMD HIP (not yet measured on hardware) | HIP | — | — | ROCm `10.2.0a20260930` build verified | — | — | Compiled and linked cleanly; not yet run on physical AMD GPU |

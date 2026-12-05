@@ -16,6 +16,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -160,6 +161,68 @@ class Qwen4CatalogAndPins(unittest.TestCase):
         self.assertEqual(setup.qwen4_recommended_size(fam, 32.0), "UD-Q4_K_XL")
         self.assertEqual(setup.qwen4_recommended_size(fam, 64.0), "UD-Q4_K_XL")
 
+    def test_hf_revisions_integrity_and_docs_sync(self):
+        """Offline integrity guard for HF_REVISIONS (#471): valid repo/40-hex pins, no known-404 SHAs,
+        and docs/models/qwen4.md stays in sync with setup.HF_REVISIONS[QWEN4_REPO]."""
+        repo_re = re.compile(r"^[^/\s]+/[^/\s]+$")
+        dead_revs = {
+            "742bc191ff171a5678cc369d5d82436612426e23",  # unsloth/Qwen4-35B-A3B-GGUF (#471)
+            "0912d33141f77e10705345a6732bfd83f0252fdc",  # LiquidAI/LFM2.5-24B-A2B-GGUF (#471)
+        }
+        self.assertGreaterEqual(len(setup.HF_REVISIONS), 30)
+        for repo, rev in setup.HF_REVISIONS.items():
+            with self.subTest(repo=repo):
+                self.assertRegex(repo, repo_re)
+                self.assertRegex(rev, HEX40)
+                self.assertNotIn(rev, dead_revs)
+
+        self.assertEqual(
+            setup.HF_REVISIONS["unsloth/Qwen4-35B-A3B-GGUF"],
+            "85a51187d937d87d799be9a10fa30732ee31432c",
+        )
+        self.assertEqual(
+            setup.HF_REVISIONS["LiquidAI/LFM2.5-24B-A2B-GGUF"],
+            "d790f111166905bfb36a81e12a403701ac23a1ca",
+        )
+
+        # Every hf() URL across setup catalogs must point to a pinned repo in HF_REVISIONS (or an explicit REV_PINS commit)
+        url_re = re.compile(r"^https?://[^/]+/(?P<repo>[^/]+/[^/]+)/resolve/(?P<rev>[0-9a-f]{40})/")
+        rev_pin_keys = set(setup.REV_PINS)
+        for catalog in (setup.FAMILIES, setup.OWN_PATH_FAMILIES, setup.HY4_FAMILIES, setup.QWEN4_FAMILIES):
+            for fam_name, fam in catalog.items():
+                urls = [fam[k] for k in ("hf", "mmproj_hf", "draft_hf", "template_hf", "mtp_hf", "dflash2_hf")
+                        if isinstance(fam.get(k), str)]
+                for m_cfg in (fam.get("models") or {}).values():
+                    if isinstance(m_cfg, dict):
+                        for k in ("hf", "mmproj_hf", "draft_hf"):
+                            if isinstance(m_cfg.get(k), str):
+                                urls.append(m_cfg[k])
+                for u in urls:
+                    m = url_re.match(u)
+                    self.assertIsNotNone(m, f"{fam_name}: unpinned URL {u}")
+                    repo, rev = m.group("repo"), m.group("rev")
+                    self.assertIn(repo, setup.HF_REVISIONS)
+                    if (repo, rev) not in rev_pin_keys:
+                        self.assertEqual(rev, setup.HF_REVISIONS[repo], f"{fam_name}: stale rev in {u}")
+
+        qwen4_doc = (ROOT.parent / "docs" / "models" / "qwen4.md").read_text(encoding="utf-8")
+        self.assertIn(setup.HF_REVISIONS[setup.QWEN4_REPO], qwen4_doc)
+        self.assertNotIn("742bc191ff171a5678cc369d5d82436612426e23", qwen4_doc)
+
+    @unittest.skipUnless(
+        os.environ.get("STRATA_LIVE_HF_CHECK") == "1",
+        "offline by default; set STRATA_LIVE_HF_CHECK=1 to verify all HF_REVISIONS against Hugging Face",
+    )
+    def test_hf_revisions_live_api(self):
+        for repo, rev in setup.HF_REVISIONS.items():
+            url = f"https://huggingface.co/api/models/{repo}/revision/{rev}"
+            req = urllib.request.Request(url, headers={"User-Agent": "polystrata-hf-pin-check"})
+            with self.subTest(repo=repo, rev=rev):
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    self.assertEqual(resp.status, 200)
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(payload.get("sha"), rev)
+
 
 class Qwen4InspectCustomGgufAndPreflight(unittest.TestCase):
     def test_inspect_and_plan_import_identify_qwen4_on_strata_poly(self):
@@ -301,7 +364,7 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             # Pre-seed UD-IQ2_XS shard 2 (same 11.52 GB IQ4_NL PLE hash as UD-Q4_K_XL)
-            other_dir = t / "models" / "qwen4-ud-iq2_xs"
+            other_dir = t / "models" / "qwen4-UD-IQ2_XS"
             other_dir.mkdir(parents=True)
             other_ple = other_dir / "Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf"
             other_ple.write_bytes(b"ple-table-data")
@@ -317,7 +380,8 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
             # Only shard 1 was downloaded; shard 2 was hardlinked from UD-IQ2_XS
             dl_names = [p.name for _url, p in dl]
             self.assertEqual(dl_names, ["Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"])
-            s2 = t / "models" / "qwen4-ud-q4_k_xl" / "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+            s2 = t / "models" / "qwen4-UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+            self.assertIn(s2.parent.name, {p.name for p in (t / "models").iterdir()})
             self.assertEqual(s2.read_bytes(), b"ple-table-data")
 
     def test_choices_from_config_prefers_longest_tag_without_shadowing_feed_models(self):

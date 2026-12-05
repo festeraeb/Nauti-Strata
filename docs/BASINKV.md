@@ -8,7 +8,7 @@ KV history in pinned system RAM (`int8` or `wht_int4`). A compact GPU block inde
 step and prefetches the highest-scoring blocks asynchronously over PCIe before the next token needs them.
 
 Supported in v1:
-- **Architectures**: `qwen35moe`, `clover_moe`, and `qwen4exp` (`Qwen3.6-35B-A3B`, `Qwen4-35B-A3B`, `Ornith 1.5`, `Tiel Coder`, `Clover`) on `strata-poly`.
+- **Architectures**: `qwen35moe`, `clover_moe`, and `qwen4exp` (`Qwen3.6-35B-A3B`, `Qwen4-35B-A3B`, `Groot 19B-A3B`, `Ornith 1.5`, `Tiel Coder`, `Clover`) on `strata-poly`.
 - **Backends**: CUDA (validated on NVIDIA RTX 4070 Laptop 8 GB on Windows and NVIDIA RTX 4090 D 24 GB on Linux) and HIP (shared `hip_compat` code; compiled and linked cleanly under ROCm `10.2.0a20260930`, not yet executed on physical AMD GPU hardware). Not supported on Metal unified memory (stubbed in `engine/metal/src/poly/unported.cpp`, compiled and passed 8/8 Metal `ctest` parity checks on Apple M5 Ultra).
 - **Limits**: single sequence (`--batch 0`), not combined with `--kv-resident` or `--kv` (BasinKV manages its own FP16 hot slab and quantized host tier).
 - **Speculative decoding**: compatible with embedded MTP (`qwen35moe` and `qwen4exp` `blk.40`) and external DFlash2 (`qwen4exp` `--draft-model`).

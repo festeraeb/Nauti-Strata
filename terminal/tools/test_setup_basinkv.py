@@ -33,11 +33,12 @@ class TestBasinKvSetupAndServer(unittest.TestCase):
     def test_default_off_returns_empty(self):
         self.assertEqual(setup.poly_basinkv_args("qwen36", _ns(), is_mac=False), [])
         self.assertEqual(setup.poly_basinkv_args("qwen4", _ns(), is_mac=False), [])
+        self.assertEqual(setup.poly_basinkv_args("groot", _ns(), is_mac=False), [])
         self.assertEqual(server.poly_basinkv_args({}, ["--model", "x.gguf"]), [])
         self.assertEqual(server.poly_basinkv_args({"basinkv": False}, ["--model", "x.gguf"]), [])
 
     def test_opt_in_supported_families(self):
-        for fam in ("qwen36", "qwen4", "ornith", "ornith122", "tiel", "clover"):
+        for fam in ("qwen36", "qwen4", "groot", "ornith", "ornith122", "tiel", "clover"):
             args = setup.poly_basinkv_args(
                 fam,
                 _ns(
@@ -69,6 +70,7 @@ class TestBasinKvSetupAndServer(unittest.TestCase):
         self.assertEqual(setup.poly_basinkv_args("glm", _ns(basinkv=True), is_mac=False), [])
         self.assertEqual(setup.poly_basinkv_args("qwen36", _ns(basinkv=True), is_mac=True), [])
         self.assertEqual(setup.poly_basinkv_args("qwen4", _ns(basinkv=True), is_mac=True), [])
+        self.assertEqual(setup.poly_basinkv_args("groot", _ns(basinkv=True), is_mac=True), [])
 
     def test_setup_validation_errors(self):
         with self.assertRaises(ValueError):

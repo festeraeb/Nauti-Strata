@@ -234,6 +234,18 @@ class Main(unittest.TestCase):
         self.assertIn("--context 0", out)
         self.assertIsNone(cfg)
 
+    def test_basinkv_is_opt_in_and_accepted_for_groot(self):
+        code, out, cfg = self.main(family="groot", ram=32.0, vram=8.0, win=True)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("--basinkv", cfg["args"])
+
+        code2, out2, cfg2 = self.main(
+            ["--context", "131072", "--basinkv"], family="groot", ram=32.0, vram=12.0, win=True
+        )
+        self.assertEqual(code2, 0, out2)
+        self.assertIn("--basinkv", cfg2["args"])
+        self.assertNotIn("not used with Groot", out2)
+
 
 if __name__ == "__main__":
     unittest.main()
