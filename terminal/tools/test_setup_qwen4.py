@@ -58,6 +58,7 @@ def _write_synthetic_gguf(
     experts: int = 256,
     pre: str = "qwen4",
     include_merges: bool = True,
+    extra_tensors: tuple[str, ...] = (),
 ) -> None:
     """Write a minimal valid GGUF v3 file with bounded metadata + small F32/Q8_0 tensors for inspect & preflight tests."""
     kvs: list[tuple[str, int, bytes]] = [
@@ -80,6 +81,7 @@ def _write_synthetic_gguf(
         ("output_norm.weight", [embd], 0, embd * 4),
         ("blk.0.ffn_gate_exps.weight", [32, 1, 1], 8, 34),
         (f"blk.{last_blk}.ffn_gate_exps.weight", [32, 1, 1], 8, 34),
+        *((name, [8], 0, 32) for name in extra_tensors),
     ]
     buf = bytearray()
     buf += b"GGUF" + struct.pack("<IQQ", 3, len(tensor_specs), len(kvs))
@@ -383,6 +385,96 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
             s2 = t / "models" / "qwen4-UD-Q4_K_XL" / "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
             self.assertIn(s2.parent.name, {p.name for p in (t / "models").iterdir()})
             self.assertEqual(s2.read_bytes(), b"ple-table-data")
+
+    def _single_file_model(self, folder: Path, *sidecars: str, probe: bool = True) -> Path:
+        """A single-file GGUF without the draft block (llama.cpp --no-mtp: 40 blocks, no nextn key) and MTP sidecars."""
+        main = folder / "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"
+        _write_synthetic_gguf(main, blocks=40, nextn=0)
+        for name in sidecars:
+            _write_synthetic_gguf(folder / name, blocks=41, nextn=1,
+                                  extra_tensors=("blk.40.nextn.eh_proj.weight",) if probe else ())
+        return main
+
+    def test_mtp_sidecar_is_found_for_a_file_without_the_draft_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # Unsloth's layout: the block is in the file (blk.40, nextn_predict_layers = 1): no sidecar is looked for
+            own = t / "own" / "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+            _write_synthetic_gguf(own, blocks=41, nextn=1, extra_tensors=("blk.40.nextn.eh_proj.weight",))
+            _write_synthetic_gguf(own.with_name("mtp-Qwen4-35B-A3B-Q8_0.gguf"), blocks=41, nextn=1,
+                                  extra_tensors=("blk.40.nextn.eh_proj.weight",))
+            self.assertEqual(setup.qwen4_mtp_sidecar([own]), (True, None))
+
+            # the model's own quantization before Q8_0, Q8_0 before any other
+            both = self._single_file_model(t / "both", "mtp-Qwen4-35B-A3B-Uncensored-BF16.gguf",
+                                           "mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf",
+                                           "mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
+            self.assertEqual(setup.qwen4_mtp_sidecar([both]),
+                             (False, both.with_name("mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")))
+            q8 = self._single_file_model(t / "q8", "mtp-Qwen4-35B-A3B-Uncensored-BF16.gguf",
+                                         "mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf")
+            self.assertEqual(setup.qwen4_mtp_sidecar([q8]),
+                             (False, q8.with_name("mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf")))
+
+            # a sidecar named after this model before another model's, whatever its quantization; another model's
+            # is taken when it is the only one
+            mixed = self._single_file_model(t / "mixed", "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
+                                            "mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf")
+            self.assertEqual(setup.qwen4_mtp_sidecar([mixed]),
+                             (False, mixed.with_name("mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf")))
+            other = self._single_file_model(t / "other", "mtp-Qwen4-35B-A3B-Q8_0.gguf")
+            self.assertEqual(setup.qwen4_mtp_sidecar([other]),
+                             (False, other.with_name("mtp-Qwen4-35B-A3B-Q8_0.gguf")))
+
+            # no sidecar, or one without the block after the model's last: nothing to pass
+            self.assertEqual(setup.qwen4_mtp_sidecar([self._single_file_model(t / "none")]), (False, None))
+            bad = self._single_file_model(t / "bad", "mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", probe=False)
+            self.assertEqual(setup.qwen4_mtp_sidecar([bad]), (False, None))
+
+    def test_custom_single_file_gguf_passes_its_mtp_sidecar_as_draft_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            main = self._single_file_model(t / "mine", "mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
+            sidecar = main.with_name("mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
+            fam = setup.QWEN4_FAMILIES["qwen4"]
+            size = dict(fam["models"]["UD-Q4_K_XL"], about="your own file")
+            with mock.patch.dict(fam["models"], {"Q4_K_M": size}):
+                a = self._base_args(t, model="Q4_K_M", vision="no", _custom_gguf_shards=[main])
+                rc, out, _eng, _cmds, dl = self._run_install(t, a)
+                self.assertEqual(rc, 0)
+                self.assertEqual(dl, [])                   # one's own files: nothing is downloaded
+                self.assertIn("MTP sidecar mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", out)
+                cfg = json.loads((t / "strata-qwen4-qwen4-35b-a3b-uncensored-q4_k_m.json").read_text(encoding="utf-8"))
+                args = cfg["args"]
+                self.assertEqual(args[args.index("--model") + 1], str(main))
+                self.assertEqual(args[args.index("--draft-model") + 1], str(sidecar))
+                self.assertNotIn("--no-draft", args)
+                self.assertNotIn("drafting", cfg)          # the model's own MTP, not DFlash2
+                # the server keeps a .gguf draft block for strata-poly, with drafting unset and with "mtp" asked by name
+                for asked in (cfg, {**cfg, "drafting": "mtp"}):
+                    resolved = S.engine_args(asked, announce=False)
+                    self.assertEqual(resolved[resolved.index("--draft-model") + 1], str(sidecar))
+
+                # --mtp off: no sidecar is passed
+                a = self._base_args(t, model="Q4_K_M", vision="no", mtp="off", _custom_gguf_shards=[main])
+                rc, _out, _eng, _cmds, _dl = self._run_install(t, a)
+                self.assertEqual(rc, 0)
+                cfg = json.loads((t / "strata-qwen4-qwen4-35b-a3b-uncensored-q4_k_m.json").read_text(encoding="utf-8"))
+                self.assertNotIn("--draft-model", cfg["args"])
+                self.assertIn("--no-draft", cfg["args"])
+
+        # without a sidecar the model is installed, with a warning, and runs without drafting (a folder of its own:
+        # the config above keeps "mtp": false until --mtp on)
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            alone = self._single_file_model(t / "alone")
+            with mock.patch.dict(fam["models"], {"Q4_K_M": size}):
+                a = self._base_args(t, model="Q4_K_M", vision="no", _custom_gguf_shards=[alone])
+                rc, out, _eng, _cmds, _dl = self._run_install(t, a)
+                self.assertEqual(rc, 0)
+                self.assertIn("no draft block of its own", out)
+                cfg = json.loads((t / "strata-qwen4-qwen4-35b-a3b-uncensored-q4_k_m.json").read_text(encoding="utf-8"))
+                self.assertNotIn("--draft-model", cfg["args"])
 
     def test_choices_from_config_prefers_longest_tag_without_shadowing_feed_models(self):
         with tempfile.TemporaryDirectory() as tmp:

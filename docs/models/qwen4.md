@@ -45,7 +45,9 @@ Useful options:
   an 8 GB RTX 5060 Laptop (`UD-IQ2_XS` and `UD-Q4_K_XL`, 10/10 PASS at `6,112–6,118 MiB` peak VRAM). See
   [docs/BASINKV.md](../BASINKV.md) for flags and full 8K–256K measurements.
 - **Bring your own GGUF:** pass `--custom-gguf <path>` or inspect headers without downloading via
-  `START-HERE.bat --inspect <file-or-folder>`.
+  `START-HERE.bat --inspect <file-or-folder>`. A single-file GGUF without the MTP block (converted with llama.cpp's
+  `--no-mtp`) drafts from its MTP file: put `mtp-<name>-<quant>.gguf` in the same folder and setup passes it via
+  `--draft-model`. Without that file the model runs without drafting, and setup says so.
 
 ## Quantization choices
 

@@ -12754,6 +12754,44 @@ def qwen4_recommended_size(fam: dict, ram: float) -> str:
     return "UD-IQ2_XS" if "UD-IQ2_XS" in fam["models"] else next(iter(fam["models"]))
 
 
+def qwen4_mtp_sidecar(shards: list[Path]) -> tuple[bool, Path | None]:
+    """A Qwen4 GGUF of one's own (--custom-gguf): (whether the file carries the draft block itself, the MTP sidecar
+    beside it).  Unsloth's files carry the block (blk.40, nextn_predict_layers = 1).  A file converted with llama.cpp's
+    --no-mtp (ggml-org's recipe: OpenUncensored's single-file GGUFs) has 40 blocks and its MTP head in a file of its
+    own, mtp-<name>-<quant>.gguf, which strata-poly reads with --draft-model.  Of several sidecars: one named after
+    this model (mtp-<name>-...) before one of another model, then the one of the model's own quantization, else Q8_0,
+    else the smallest.  A sidecar is taken only if its header has the block after the model's last one."""
+    from quantscope import Source, read_gguf
+    main = shards[0]
+    meta, tensors = read_gguf(Source(name=main.name, size=main.stat().st_size, path=str(main)))
+    arch = meta.get("general.architecture") or "qwen4exp"
+    blocks = int(meta.get(f"{arch}.block_count") or 0)
+    nextn = int(meta.get(f"{arch}.nextn_predict_layers") or 0)
+    trunk = blocks - nextn
+    probe = f"blk.{trunk}.nextn.eh_proj.weight"
+    if nextn == 1 and any(t["name"] == probe for t in tensors):
+        return True, None
+    def named(f: Path) -> tuple[str, str]:             # (the name before the quantization, the quantization)
+        m_q = GGUF_QUANT.search(f.name)
+        return (f.name[:m_q.start()] if m_q else f.stem).lower(), (m_q.group(1).lower() if m_q else "")
+
+    base, quant = named(main)
+
+    def rank(f: Path) -> tuple[bool, bool, bool, int]:
+        b, q = named(f)
+        return b != "mtp-" + base, not (quant and q == quant), q != "q8_0", f.stat().st_size
+
+    cands = [f for f in main.parent.glob("*.gguf") if f.name.lower().startswith("mtp-")]
+    for f in sorted(cands, key=rank):
+        try:
+            m2, t2 = read_gguf(Source(name=f.name, size=f.stat().st_size, path=str(f)))
+        except (OSError, ValueError):
+            continue
+        if m2.get("general.architecture") == arch and any(t["name"] == probe for t in t2):
+            return False, f
+    return False, None
+
+
 def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, adopted):
     """Steps 2-7 for Qwen4-35B-A3B (--family qwen4) on strata-poly: uses the standard strata-poly engine
     (prebuilt release archive or local --build), pinned 2-shard Unsloth Dynamic GGUFs (read natively by strata-poly
@@ -12848,12 +12886,22 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
 
     drafter = getattr(a, "drafter", None)
     draft_choice = poly_draft_on(a, [cfg_path, earlier])
+    mtp_sidecar = None
     if drafter == "dflash2" and draft_choice:
         ok("drafter: DFlash2 (RadixArk/Qwen4-35B-A3B-Dflash2)")
     elif not draft_choice:
         ok("drafting: off (--no-draft; kept in the run config until --mtp on)")
     else:
-        ok("drafter: embedded MTP layer (native strata-poly)")
+        embedded = True
+        if _sg:                                        # one's own file: it may keep its MTP head in a sidecar
+            embedded, mtp_sidecar = qwen4_mtp_sidecar(list(_sg))
+        if mtp_sidecar is not None:
+            ok(f"drafter: MTP sidecar {mtp_sidecar.name} (--draft-model)")
+        elif embedded:
+            ok("drafter: embedded MTP layer (native strata-poly)")
+        else:
+            warn(f"{Path(_sg[0]).name} has no draft block of its own and no mtp-*.gguf of this model is beside it: "
+                 "it runs without drafting (put the MTP file in the same folder and run setup again)")
 
     folder = Path(a.gguf_dir) if a.gguf_dir else Path(a.models_dir) / tag
     shards = list(_sg) if _sg else [folder / fam["file"].format(q=model, i=i) for i in range(1, fam["shards"] + 1)]
@@ -12973,6 +13021,8 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
     args = ["--model", str(shards[0]), "--max-context", str(ctx), "--expert-profile", str(profile)]
     if dflash2_dir is not None:
         args += ["--draft-model", str(dflash2_dir / "model.safetensors")]
+    elif mtp_sidecar is not None:
+        args += ["--draft-model", str(mtp_sidecar)]
     elif not draft_choice:
         args.append("--no-draft")
     if conv:
