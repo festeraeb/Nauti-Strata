@@ -4168,6 +4168,8 @@ void Engine::load(const Options& o) {
     if (block_ != dg_.get()) dg_.reset();
     hi_ = end_ < 0 ? n_layer_ : end_;
 
+    // STRATA_POLY_PIN_WORKERS=auto|off|LIST: --pin-workers
+    if (const char* v = std::getenv("STRATA_POLY_PIN_WORKERS"); v && *v) opt_.pin_workers = v;
     // STRATA_POLY_STAGE_RING=1: --stage-ring 1
     if (const char* v = std::getenv("STRATA_POLY_STAGE_RING"); v && *v) opt_.stage_ring = v[0] != '0';
     // STRATA_POLY_STAGE_NEXT=1: --stage-next 1
@@ -4576,6 +4578,24 @@ void Engine::load(const Options& o) {
             node_ = stay_near(spans, files, threads, node_share_);
         }
         workers_ = std::make_shared<Workers>(threads);
+        if (!opt_.pin_workers.empty() && opt_.pin_workers != "off") {   // --pin-workers
+            std::vector<int> cpus;
+            if (opt_.pin_workers == "auto") {
+                cpus = worker_cpu_order(cpu_slots());
+            } else if (!parse_cpu_list(opt_.pin_workers, cpus)) {
+                throw std::invalid_argument("--pin-workers takes auto, off or a CPU list such as 2,4,6-9, not '" +
+                                            opt_.pin_workers + "'");
+            }
+            const int pinned = workers_->pin(cpus);
+            std::string used;
+            for (int i = 0; i < pinned; ++i) used += (i ? "," : "") + std::to_string(cpus[(size_t) i % cpus.size()]);
+            if (pinned > 0)
+                std::fprintf(stderr, "strata-poly: %d CPU threads pinned to CPUs %s (--pin-workers %s; the first "
+                                     "thread is not)\n", pinned, used.c_str(), opt_.pin_workers.c_str());
+            else
+                std::fprintf(stderr, "strata-poly: --pin-workers %s: the CPU threads are not pinned (Linux only, or "
+                                     "no CPU to give them)\n", opt_.pin_workers.c_str());
+        }
     }
     if (!aside_) aside_ = std::make_unique<Aside>();
     if (opt_.defer_rank >= 0 && !defer_aside_) defer_aside_ = std::make_unique<Aside>();

@@ -1,6 +1,11 @@
 // src/poly/cpu_experts.cpp - see the header.
 #include "cpu_experts.hpp"
 
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
+
 #include "strata/platform/cpu_relax.hpp"
 #include "strata/poly/cpu_topology.hpp"
 #include "strata/quant/act.hpp"
@@ -11,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <numeric>
@@ -138,6 +144,117 @@ CpuDotX4 cpu_dot_x4(int type) {
 
 Workers::Workers(int threads) : busy_((size_t) std::max(threads - 1, 0)) {
     for (int i = 1; i < threads; ++i) th_.emplace_back([this, i] { loop(i - 1); });
+}
+
+int Workers::pin(const std::vector<int>& cpus) {
+    if (cpus.empty()) return 0;
+#if defined(__linux__)
+    int done = 0;
+    for (size_t i = 0; i < th_.size(); ++i) {
+        const int c = cpus[i % cpus.size()];
+        if (c < 0 || c >= CPU_SETSIZE) continue;
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(c, &set);
+        if (pthread_setaffinity_np(th_[i].native_handle(), sizeof set, &set) == 0) ++done;
+    }
+    return done;
+#else
+    return 0;
+#endif
+}
+
+bool parse_cpu_list(const std::string& s, std::vector<int>& out) {
+    out.clear();
+    size_t i = 0;
+    const auto number = [&](int& v) {
+        if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
+        long n = 0;
+        for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+            n = n * 10 + (s[i] - '0');
+            if (n > 1 << 20) return false;
+        }
+        v = (int) n;
+        return true;
+    };
+    while (i < s.size()) {
+        int a = 0, b = 0;
+        if (!number(a)) return false;
+        b = a;
+        if (i < s.size() && s[i] == '-') {
+            ++i;
+            if (!number(b) || b < a) return false;
+        }
+        for (int c = a; c <= b; ++c) out.push_back(c);
+        if (i < s.size()) {
+            if (s[i] != ',' || i + 1 == s.size()) return false;
+            ++i;
+        }
+    }
+    return !out.empty();
+}
+
+std::vector<int> worker_cpu_order(std::vector<CpuSlot> cpus) {
+    std::vector<int> order;
+    if (cpus.empty()) return order;
+    std::sort(cpus.begin(), cpus.end(), [](const CpuSlot& a, const CpuSlot& b) { return a.cpu < b.cpu; });
+    // the first performance core (or the first core of all where there is none): the caller's
+    int first = -1;
+    for (const CpuSlot& c : cpus)
+        if (!c.efficient) {
+            first = c.core;
+            break;
+        }
+    if (first < 0) first = cpus.front().core;
+    std::vector<int> seen, firsts, efficient, seconds, own;
+    for (const CpuSlot& c : cpus) {
+        if (c.core == first) {
+            own.push_back(c.cpu);
+        } else if (c.efficient) {
+            efficient.push_back(c.cpu);
+        } else if (std::find(seen.begin(), seen.end(), c.core) == seen.end()) {
+            seen.push_back(c.core);
+            firsts.push_back(c.cpu);
+        } else {
+            seconds.push_back(c.cpu);
+        }
+    }
+    for (const std::vector<int>* v : {&firsts, &efficient, &seconds, &own}) order.insert(order.end(), v->begin(), v->end());
+    return order;
+}
+
+std::vector<CpuSlot> cpu_slots() {
+    std::vector<CpuSlot> out;
+#if defined(__linux__)
+    cpu_set_t may;
+    if (sched_getaffinity(0, sizeof may, &may) != 0) return out;
+    const auto read_int = [](const std::string& path, int& v) {
+        FILE* f = std::fopen(path.c_str(), "r");
+        if (!f) return false;
+        const bool ok = std::fscanf(f, "%d", &v) == 1;
+        std::fclose(f);
+        return ok;
+    };
+    std::vector<int> atom;   // a hybrid Intel CPU's efficiency cores (the cpu_atom PMU's CPUs)
+    if (FILE* f = std::fopen("/sys/devices/cpu_atom/cpus", "r")) {
+        char buf[512] = {};
+        if (std::fgets(buf, sizeof buf, f)) {
+            std::string s(buf);
+            while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
+            if (!parse_cpu_list(s, atom)) atom.clear();
+        }
+        std::fclose(f);
+    }
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &may)) continue;
+        const std::string dir = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/topology/";
+        int core = c, pkg = 0;
+        read_int(dir + "core_id", core);
+        read_int(dir + "physical_package_id", pkg);
+        out.push_back({c, pkg * 65536 + core, std::find(atom.begin(), atom.end(), c) != atom.end()});
+    }
+#endif
+    return out;
 }
 
 Workers::~Workers() {

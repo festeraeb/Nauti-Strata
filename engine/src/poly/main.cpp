@@ -2280,6 +2280,9 @@ void usage() {
                  "  --no-gpu-experts       keep every routed expert on the CPU\n"
                  "  --any-node             on a PC with several NUMA nodes, let the CPU threads run on any of them\n"
                  "                         (default: on the node whose memory holds most of the experts)\n"
+                 "  --pin-workers MODE     Linux: keep each CPU thread on one CPU.  auto: one thread a performance\n"
+                 "                         core but the first, then the efficiency cores; or a list such as 2,4,6-9\n"
+                 "                         (default off: the system places them; also STRATA_POLY_PIN_WORKERS)\n"
                  "  --window N             the most tokens that go through the model at once while an answer is\n"
                  "                         written: the one that is known and guesses at the ones after it, which\n"
                  "                         count when they turn out right (1 = no guesses; default 8, of which\n"
@@ -2522,6 +2525,7 @@ int main(int argc, char** argv) {
         else if (a == "--pin-cache-mib") cache.o.pin_mib = std::atoll(val());
         else if (a == "--no-gpu-experts") o.gpu_experts = false;
         else if (a == "--any-node") o.stay_near = false;
+        else if (a == "--pin-workers") o.pin_workers = val();
         else if (a == "--lock-experts") o.lock_experts = true;
         else if (a == "--cold-lut") o.cold_lut = true;
         else if (a == "--cold-q2-lut") o.cold_q2_lut = true;

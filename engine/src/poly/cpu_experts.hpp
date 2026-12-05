@@ -31,6 +31,9 @@ public:
 
     void run(int n, const std::function<void(int)>& fn);
     int threads() const { return (int) th_.size() + 1; }
+    /// --pin-workers: worker i (not the calling thread) runs on CPU cpus[i % size] from now on.  The workers pinned;
+    /// 0 where the system has no way to (only Linux here).
+    int pin(const std::vector<int>& cpus);
 
 private:
     // Every thread takes tasks from next and counts what it ran down from left once, when it finds no more: with a
@@ -57,6 +60,25 @@ private:
     alignas(64) std::atomic<uint32_t> posted_{0};   ///< counts the batches: what a sleeping worker waits on
     std::atomic<bool> quit_{false};
 };
+
+/// A logical CPU for --pin-workers: its number, its physical core (package and core), and whether it is an
+/// efficiency core of a hybrid CPU.
+struct CpuSlot {
+    int cpu = 0;
+    int core = 0;
+    bool efficient = false;
+};
+
+/// The order --pin-workers auto gives the workers the CPUs in: one thread of each performance core but the first,
+/// then the efficiency cores, then the performance cores' second threads, then the first core's.  While the
+/// workers are fewer, the first core and the second threads stay to the calling thread and the GPU driver's threads,
+/// and two workers do not share a core.  (Measured on an i9-12900H: workers on both threads of the P-cores were
+/// slower than one a core.)
+std::vector<int> worker_cpu_order(std::vector<CpuSlot> cpus);
+/// The CPUs this process may run on, with their cores and kinds: Linux's /sys; empty elsewhere.
+std::vector<CpuSlot> cpu_slots();
+/// A CPU list as Linux writes one ("2,4,6-9") into its numbers; false on anything else.
+bool parse_cpu_list(const std::string& s, std::vector<int>& out);
 
 /// A thread of its own that runs one function at a time beside the caller: start() hands it over, finish() returns
 /// once it has run and throws what it threw.  Workers::run() returns when every task of a batch is done, so work

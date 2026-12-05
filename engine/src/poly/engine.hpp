@@ -68,6 +68,9 @@ struct Options {
     std::string model;
     int max_context = 8192;
     int threads = 0;              ///< 0: the CPUs this process may use
+    std::string pin_workers;      ///< the CPU threads' CPUs: "" or "off" none (the system places them), "auto"
+                                  ///< (worker_cpu_order()), or a list such as "2,4,6-9" (STRATA_POLY_PIN_WORKERS,
+                                  ///< --pin-workers; Linux)
     int vram_reserve_mib = -1;    ///< left free after the expert cache is filled; below 0: by the card's size
     bool vram_pool = false;       ///< one pool of VRAM claimed at load, kept for the whole run: the expert cache and the
                                   ///< attention caches trade pieces of it and nothing is given back to the card; the

@@ -256,6 +256,7 @@ goes on from where it stopped, and an edit goes back to the nearest checkpoint.
 | `--expert-profile FILE` | | expert use counts, read at the start and written back after an answer, every 10 seconds at most, and at the end |
 | `--no-gpu-experts` | | keep every routed expert on the CPU |
 | `--any-node` | | on a PC with several NUMA nodes, let the CPU threads run on any of them |
+| `--pin-workers MODE` | off | Linux: keep each CPU thread on one CPU. `auto`: one thread a performance core but the first, then the efficiency cores, then the second threads of the cores; or a list such as `2,4,6-9`; also `STRATA_POLY_PIN_WORKERS`. On an i9-12900H laptop it was not faster; with the default `balance_performance` power setting the speed varied less from run to run |
 | `--no-graphs` | | launch a token's kernels one by one, not as the CUDA graph a layer that is recorded at the first token |
 | `--expert-swaps N` | 64 | while an answer is written, experts on their way into VRAM at a time, each in place of a cached one the answer uses less; 0 = the cache stays as it was loaded |
 | `--window N` | 4; 8 for the other models | the most tokens that go through the model together while an answer is written: the known one and guesses after it: the draft block's three at most, and more than three only from a repeat of eight tokens or more; 1 = no guesses |
