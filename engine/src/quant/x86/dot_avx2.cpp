@@ -21,6 +21,7 @@ namespace avx2 {
 
 #include "x86_helpers.inc"
 #include "x86_dots.inc"
+#include "x86_nvfp4_x4.inc"
 
 // ---- Q2_0 x Q8_0 in AVX2 (ported from the Inkling 2 engine of PR #200, src/poly/cpu_lowbit.cpp) ----
 
@@ -1367,6 +1368,7 @@ const DotX4Kernel kX4Table[] = {
     ENTRY_X4(Q8_0, Q8_0, q8_0_q8_0),
     ENTRY_X4(Q4_K, Q8_K, q4_K_q8_K),
     ENTRY_X4(IQ4_XS, Q8_K, iq4_xs_q8_K),
+    {avx2::dot_nvfp4_q8_0_x4, Type::NVFP4, Type::Q8_0, Arith::Avx2, Isa::Avx2, "avx2_nvfp4_q8_0_x4"},
 };
 #undef ENTRY_X4
 #undef ENTRY_OPT

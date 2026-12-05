@@ -21,6 +21,7 @@ namespace avxvnni {
 
 #include "x86_helpers.inc"
 #include "x86_dots.inc"
+#include "x86_nvfp4_x4.inc"
 
 }  // namespace avxvnni
 
@@ -31,8 +32,15 @@ const DotKernel kTable[] = {
     ENTRY(Q8_0, Q8_0, q8_0_q8_0), ENTRY(IQ4_NL, Q8_0, iq4_nl_q8_0), ENTRY(MXFP4, Q8_0, mxfp4_q8_0), ENTRY(NVFP4, Q8_0, nvfp4_q8_0),
 };
 #undef ENTRY
+
+// four rows a call, for the formats above whose one-row kernel cpu_experts() takes from this tier (it takes a four-row
+// kernel of the one-row kernel's own tier only)
+const DotX4Kernel kX4Table[] = {
+    {avxvnni::dot_nvfp4_q8_0_x4, Type::NVFP4, Type::Q8_0, Arith::Avx2, Isa::AvxVnni, "avxvnni_nvfp4_q8_0_x4"},
+};
 }  // namespace
 
 DotTable avxvnni_dot_table() noexcept { return {kTable, (int) (sizeof kTable / sizeof kTable[0])}; }
+DotX4Table avxvnni_dot_x4_table() noexcept { return {kX4Table, (int) (sizeof kX4Table / sizeof kX4Table[0])}; }
 
 }  // namespace strata::quant

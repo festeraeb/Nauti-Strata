@@ -420,6 +420,21 @@ that costs nothing. With the experts' cache frozen (`--expert-swaps 0`) 40 token
 same with and without it. Not measured: a card that holds every expert (nothing is staged there), a CPU share of the
 experts, a Mac, an AMD card (the code is the same, not built), and `--layer-split`.
 
+## Writing faster when the CPU computes experts: four NVFP4 rows at a time
+
+The experts the card does not hold are computed on the CPU. UD-Q4_K_XL's are NVFP4 (layers 0 to 19), and the CPU's
+NVFP4 dot product was bound by its instructions, not by the RAM: with 14 threads of an i9-12900H it read 42.2 GB/s of
+weights where Q4_K and Q8_0 reach the RAM's 63-65 GB/s. The CPU now computes four NVFP4 weight rows against an
+activation row at a time (AVX2, and AVX-VNNI where the CPU has it), which loads the activations once for the four
+rows and puts a block's codes in order with fewer shuffles: 48.4 GB/s with 14 threads, 12.2 instead of 9.8 GB/s on
+one performance core. Every value has the bits of the one-row kernel (`poly_cpu_x4_test`), so the answers do not change.
+
+On an RTX 4060 Laptop (8 GB) with that i9-12900H, UD-Q4_K_XL, 14 threads, a short chat with the experts held still
+(`STRATA_FREEZE_EXPERTS=1 --expert-swaps 0`, so the CPU computes the most): 21.3 instead of 19.7 tokens/s once the
+runs settled (6 interleaved pairs, faster in each; CPU experts 27.9 instead of 30.8 ms a token), the same tokens in
+all 12 runs. With the default settings the CPU experts took 9.0 instead of 9.6 ms a token and the speed was the same
+within the noise (40.4 against 39.9 tokens/s, 4 runs each). `STRATA_QUANT_NVFP4_X4=0` turns it off.
+
 ## A new install starts from the experts the model picks most
 
 On a card that holds only part of the experts, the engine fills the expert cache with the ones its profile counts as

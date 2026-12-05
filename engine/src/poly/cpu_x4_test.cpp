@@ -37,6 +37,7 @@ bool fill(Q::Type t, std::vector<uint8_t>& w, int blocks, std::mt19937& rng) {
             case Q::Type::Q4_K: case Q::Type::Q5_K: put(0); put(2); break;
             case Q::Type::Q6_K: put(208); break;
             case Q::Type::MXFP4: b[0] = (uint8_t) (118 + rng() % 18); break;
+            case Q::Type::NVFP4: break;   // any UE4M3 scale byte decodes to a finite value (0x7F and bit 7 included)
             default: return false;
         }
     }

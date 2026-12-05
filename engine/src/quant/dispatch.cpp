@@ -85,13 +85,29 @@ DotRowsFn dot_rows_kernel(Type w, Arith a) noexcept {
     return nullptr;
 }
 
+// STRATA_QUANT_NVFP4_X4=0: no four-row NVFP4 kernel (cpu_experts() then takes the one-row one, with the same bits)
+static bool nvfp4_x4_on() noexcept {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_QUANT_NVFP4_X4");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
 const DotX4Kernel* dot_x4_kernel(Type w, Arith a, Isa max_isa) noexcept {
 #ifdef STRATA_QUANT_X86_TIERS
-    const DotX4Table tables[] = {avx512_dot_x4_table(), avx2_dot_x4_table()};
+    const DotX4Table tables[] = {
+        avx512_dot_x4_table(),
+#ifdef STRATA_QUANT_AVXVNNI
+        avxvnni_dot_x4_table(),
+#endif
+        avx2_dot_x4_table(),
+    };
     const DotX4Kernel* best = nullptr;
     for (const DotX4Table& tb : tables) {
         for (int i = 0; i < tb.n; ++i) {
             const DotX4Kernel& k = tb.v[i];
+            if (k.weight == Type::NVFP4 && !nvfp4_x4_on()) continue;   // STRATA_QUANT_NVFP4_X4=0
             if (k.weight == w && k.arith == a && (int) k.isa <= (int) max_isa && isa_ok(k.isa)) {
                 if (!best || (int) k.isa > (int) best->isa) best = &k;
             }
