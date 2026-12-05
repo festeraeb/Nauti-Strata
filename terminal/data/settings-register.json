@@ -50746,9 +50746,9 @@
    "since": null,
    "last_commit": "dbfda7b9d5",
    "last_date": "2026-12-05",
-   "status": "",
-   "owner": "",
-   "note": "",
+   "status": "research",
+   "owner": "poly/qwen4",
+   "note": "Test-only env override pointing poly_qwen4_test at a real Looped Qwen4 sidecar adapter directory (engine/src/poly/qwen4_test.cu)",
    "retire_after": "",
    "retired_in": ""
   },
