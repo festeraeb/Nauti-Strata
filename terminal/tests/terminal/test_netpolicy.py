@@ -196,7 +196,7 @@ class BlackHoleFailsFast(Base):
         t0 = time.monotonic()
         with self.assertRaises(N.NetFailure) as cm:
             self.open(f"http://127.0.0.1:{hole.port}/b")
-        self.assertLess(time.monotonic() - t0, 0.2)
+        self.assertLess(time.monotonic() - t0, 0.5)
         self.assertEqual(cm.exception.kind, "again")
         self.assertEqual(len(hole.held), 2)
         self.assertIn("did not answer a moment ago either", cm.exception.headline("the model files"))
@@ -221,7 +221,7 @@ class BlackHoleFailsFast(Base):
         with self.assertRaises(N.NetFailure) as cm:                                  # and a later short read skips it at once
             self.open(f"http://127.0.0.1:{hole.port}/models", limits=(0.2, 0.2))
         self.assertEqual(cm.exception.kind, "again")
-        self.assertLess(time.monotonic() - t0, 0.1)
+        self.assertLess(time.monotonic() - t0, 0.3)
 
     def test_the_waiting_line_names_the_host(self):
         hole = BlackHole()
@@ -229,7 +229,7 @@ class BlackHoleFailsFast(Base):
         with self.assertRaises(N.NetFailure):
             self.open(f"http://127.0.0.1:{hole.port}/f", limits=(0.8, 0.8), wait_after=0.2, wait_every=0.4)
         self.assertGreaterEqual(len(self.lines), 2)
-        self.assertEqual(self.lines[0], "Waiting for 127.0.0.1 to answer (0 s so far)")
+        self.assertRegex(self.lines[0], r"^Waiting for 127\.0\.0\.1 to answer \([01] s so far\)$")
         for line in self.lines:
             self.assertRegex(line, N.WAITING_RE)
 

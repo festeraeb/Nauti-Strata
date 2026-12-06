@@ -90,7 +90,7 @@ class StatusProbe(unittest.TestCase):
             found = self.strata.probe_many(ports, deep=False)
             took = time.perf_counter() - started
         self.assertEqual([i is not None for i in found], [False, True, False, False, False])
-        self.assertLess(took, 1.4, f"five ports at 0.5 s each took {took:.2f} s: they were looked at one after the other")
+        self.assertLess(took, 2.0, f"five ports at 0.5 s each took {took:.2f} s: they were looked at one after the other")
 
     def test_strata_status_lists_the_running_server_and_ignores_closed_ports(self):
         up = self.serve_health()

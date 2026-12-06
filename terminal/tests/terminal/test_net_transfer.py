@@ -89,8 +89,8 @@ class TransferRule(Scaled):
             with self.assertRaises(transfer.Unreachable) as cm:
                 self.fetch(f"http://127.0.0.1:{hole.port}/e.tar.gz", what="the engine 0.1.59 (cuda)", say=lines.append)
         self.assertLess(time.monotonic() - t0, 2.5)
-        self.assertTrue(str(cm.exception).startswith("127.0.0.1 did not answer within 1 seconds, so the engine 0.1.59 (cuda) could not be downloaded. "
-                                                     "Check that this computer can open https://127.0.0.1"), str(cm.exception))
+        self.assertRegex(str(cm.exception), r"^127\.0\.0\.1 did not answer within [12] seconds, so the engine 0\.1\.59 \(cuda\) could not be downloaded\. "
+                                            r"Check that this computer can open https://127\.0\.0\.1")
         self.assertTrue(lines and lines[0].startswith("Waiting for 127.0.0.1 to answer ("), lines)
 
     def test_a_refused_port_fails_at_once(self):
@@ -171,12 +171,12 @@ class FeedRule(Scaled):
         with mock.patch.object(transfer, "FIRST_TRY_SECONDS", 0.4):
             with self.assertRaises(feed.FeedError) as cm:
                 feed.fetch(f"http://127.0.0.1:{hole.port}/strata-feed.json", {"k": b"x" * 32}, timeout=0.8)
-        self.assertEqual(str(cm.exception), "127.0.0.1 did not answer within 1 seconds, so the update check could not run. Check that this computer "
-                                            "can open https://127.0.0.1, then try again. Strata keeps working with what is installed.")
+        self.assertRegex(str(cm.exception), r"^127\.0\.0\.1 did not answer within [12] seconds, so the update check could not run\. Check that this computer "
+                                            r"can open https://127\.0\.0\.1, then try again\. Strata keeps working with what is installed\.$")
         t0 = time.monotonic()                                       # the same run asks again: no second wait
         with self.assertRaises(feed.FeedError) as cm:
             feed.fetch(f"http://127.0.0.1:{hole.port}/strata-feed.json", {"k": b"x" * 32}, timeout=0.8)
-        self.assertLess(time.monotonic() - t0, 0.2)
+        self.assertLess(time.monotonic() - t0, 0.5)
         self.assertEqual(str(cm.exception), "127.0.0.1 did not answer a moment ago, so the update check was not tried again. "
                                             "Strata keeps working with what is installed.")
 

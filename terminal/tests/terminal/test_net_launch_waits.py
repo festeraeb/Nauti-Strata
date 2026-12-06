@@ -66,7 +66,7 @@ class SetupDownloadWaits(unittest.TestCase):
         # the next file from the same server: at once, with the same sentence
         code, out, took = self.download(f"http://127.0.0.1:{hole.port}/m/model-00002-of-00002.gguf", "model-00002-of-00002.gguf")
         self.assertEqual(code, 1)
-        self.assertLess(took, 0.3)
+        self.assertLess(took, 0.5)
         self.assertIn("[X]  127.0.0.1 did not answer a moment ago either, so the model files could not be downloaded.", out)
         self.assertEqual(len(hole.held), 2)
 

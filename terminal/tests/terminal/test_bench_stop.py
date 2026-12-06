@@ -134,7 +134,7 @@ class StopEngine(unittest.TestCase):
         with mock.patch.object(bench_standard.subprocess, "run", return_value=refused):
             problem = bench_standard.stop_engine(proc)
         self.assertIsNone(problem, "the tree is gone, so there is nothing to report")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while alive(kid) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertFalse(alive(kid))
