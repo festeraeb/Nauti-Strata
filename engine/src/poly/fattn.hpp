@@ -32,6 +32,19 @@ bool fattn_q8(const float* q, Kvq8 kq8, Kvq8 vq8, int64_t pos, int n, float* out
 bool fattn_f16(const float* q, const uint16_t* keys, const uint16_t* vals, int64_t pos, int n, float* out, int dim,
                int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats, void* stream);
 
+/// fattn_q8() over a native unrotated NVFP4-G16 cache (k_nvfp4 and v_nvfp4, kv_heads * (dim/2 + dim/16) bytes a row).
+/// Every finite E2M1 * UE4M3 product is mathematically exact in IEEE FP16, so each block dequantizes straight into
+/// exact FP16 scratch rows and runs the SM80+ FP16 Tensor Core flash-attention kernel.
+#if defined(STRATA_GPU_METAL)
+inline bool fattn_nvfp4(const float*, const uint8_t*, const uint8_t*, int64_t, int, float*, int, int, int, float,
+                        float*, size_t, void*) {
+    return false;
+}
+#else
+bool fattn_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nvfp4, int64_t pos, int n, float* out,
+                 int dim, int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats, void* stream);
+#endif
+
 /// This build has the decode kernel for this shape on the current card (Ampere or later), and a scratch of
 /// scratch_floats floats holds its splits for `rows` cache rows: fdec_q8() and fdec_f16() then take every call up to
 /// that many.

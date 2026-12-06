@@ -9,12 +9,16 @@
 // Builds tiny synthetic GGUF v3 files in a temporary directory and deletes them on exit; no model downloads needed.
 // Exit 0: all checks passed; 77: no GPU device available.
 #include "engine.hpp"
+#include "fattn.hpp"
+#include "qwen4_kernels.hpp"
+#include "qwen4_kv_nvfp4.hpp"
 #include "sampler.hpp"
 #include "inkling2_kernels.hpp"
 #include "strata/poly/kernels.hpp"
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -82,8 +87,27 @@ public:
         tensors_.push_back({name, std::move(dims), kTypeF32, std::move(raw)});
     }
 
-    void add_q8_0_tensor(const std::string& name, std::vector<uint64_t> dims) {
-        add_quant_tensor(name, kTypeQ8_0, 32, 34, std::move(dims));
+    void add_q8_0_tensor(const std::string& name, std::vector<uint64_t> dims, uint32_t seed = 0) {
+        if (seed == 0) {
+            add_quant_tensor(name, kTypeQ8_0, 32, 34, std::move(dims));
+            return;
+        }
+        uint64_t elems = 1;
+        for (uint64_t d : dims) elems *= d;
+        const size_t nblk = (size_t) (elems / 32);
+        std::vector<uint8_t> raw(nblk * 34, 0);
+        // Deterministic small non-zero Q8_0 blocks (fp16 scale ~0.002 = 0x1819, int8 codes in [-30, 30])
+        uint32_t s = seed;
+        const uint16_t sc_f16 = 0x1819u;  // ~0.001999 in IEEE FP16
+        for (size_t b = 0; b < nblk; ++b) {
+            uint8_t* blk = raw.data() + b * 34;
+            std::memcpy(blk, &sc_f16, 2);
+            for (int j = 0; j < 32; ++j) {
+                s = s * 1664525u + 1013904223u;
+                blk[2 + j] = (uint8_t) (int8_t) ((int) ((s >> 24) % 61u) - 30);
+            }
+        }
+        tensors_.push_back({name, std::move(dims), kTypeQ8_0, std::move(raw)});
     }
 
     void add_quant_tensor(const std::string& name, uint32_t ggml_type, uint64_t block_vals, size_t block_bytes,
@@ -350,6 +374,93 @@ void write_synthetic_inkling2(const fs::path& model_path, bool mixed_odd_quant =
             m.add_q8_0_tensor(p + "ffn_gate_up_exps.weight", {kEmbd, 2 * kFfExp, kExp});
             m.add_q8_0_tensor(p + "ffn_down_exps.weight", {kFfExp, kEmbd, kExp});
         }
+    }
+    m.write(model_path);
+}
+
+void write_synthetic_qwen4(const fs::path& model_path) {
+    constexpr uint32_t kLayers = 2, kEmbd = 256, kVocab = 64, kHc = 4, kHcLr = 64, kHcDim = kHc * kEmbd;
+    constexpr uint32_t kExp = 4, kUsed = 2, kFfExp = 64, kFfSh = 64;
+    constexpr uint32_t kHead = 16, kKv = 2, kDim = 256, kRot = 64;
+    constexpr uint32_t kSDim = 64, kKHeads = 2, kVHeads = 4, kDInner = kVHeads * kSDim;
+    constexpr uint32_t kConvDim = 2 * kKHeads * kSDim + kDInner, kConv = 4;
+    constexpr uint32_t kIdxHeads = 4, kIdxDim = 64, kIdxTopK = 16;
+
+    GgufBuilder m;
+    m.add_str("general.architecture", "qwen4exp");
+    m.add_u32("qwen4exp.block_count", kLayers);
+    m.add_u32("qwen4exp.embedding_length", kEmbd);
+    m.add_u32("qwen4exp.vocab_size", kVocab);
+    m.add_f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6f);
+    m.add_u32("qwen4exp.expert_count", kExp);
+    m.add_u32("qwen4exp.expert_used_count", kUsed);
+    m.add_u32("qwen4exp.expert_feed_forward_length", kFfExp);
+    m.add_u32("qwen4exp.expert_shared_feed_forward_length", kFfSh);
+    m.add_u32("qwen4exp.hyper_connection.count", kHc);
+    m.add_u32("qwen4exp.hyper_connection.low_rank", kHcLr);
+    m.add_u32("qwen4exp.attention.head_count", kHead);
+    m.add_u32("qwen4exp.attention.head_count_kv", kKv);
+    m.add_u32("qwen4exp.attention.key_length", kDim);
+    m.add_u32("qwen4exp.attention.value_length", kDim);
+    m.add_u32("qwen4exp.rope.dimension_count", kRot);
+    m.add_f32("qwen4exp.rope.freq_base", 10000000.0f);
+    m.add_u32("qwen4exp.ssm.state_size", kSDim);
+    m.add_u32("qwen4exp.ssm.group_count", kKHeads);
+    m.add_u32("qwen4exp.ssm.time_step_rank", kVHeads);
+    m.add_u32("qwen4exp.ssm.inner_size", kDInner);
+    m.add_u32("qwen4exp.ssm.conv_kernel", kConv);
+    m.add_u32_arr("qwen4exp.attention.recurrent_layers", {1u, 0u});
+    m.add_u32_arr("qwen4exp.attention.compress_ratios", {0u, 4u});
+    m.add_u32("qwen4exp.attention.indexer.head_count", kIdxHeads);
+    m.add_u32("qwen4exp.attention.indexer.key_length", kIdxDim);
+    m.add_u32("qwen4exp.attention.indexer.top_k", kIdxTopK);
+
+    uint32_t seed = 100;
+    m.add_q8_0_tensor("token_embd.weight", {kEmbd, kVocab}, ++seed);
+    m.add_q8_0_tensor("output.weight", {kEmbd, kVocab}, ++seed);
+    m.add_f32_tensor("output_hc_norm.weight", {kHcDim}, 1.0f);
+    m.add_q8_0_tensor("output_hc_down.weight", {kHcDim, kHcLr}, ++seed);
+    m.add_q8_0_tensor("output_hc_up.weight", {kHcLr, kHcDim}, ++seed);
+
+    for (uint32_t il = 0; il < kLayers; ++il) {
+        const std::string p = "blk." + std::to_string(il) + ".";
+        m.add_f32_tensor(p + "hc_attn_norm.weight", {kHcDim}, 1.0f);
+        m.add_q8_0_tensor(p + "hc_attn_down.weight", {kHcDim, kHcLr}, ++seed);
+        m.add_q8_0_tensor(p + "hc_attn_inject.weight", {kHcDim, kHc}, ++seed);
+        m.add_q8_0_tensor(p + "hc_attn_up.weight", {kHcLr, kHcDim}, ++seed);
+        m.add_f32_tensor(p + "hc_ffn_norm.weight", {kHcDim}, 1.0f);
+        m.add_q8_0_tensor(p + "hc_ffn_down.weight", {kHcDim, kHcLr}, ++seed);
+        m.add_q8_0_tensor(p + "hc_ffn_inject.weight", {kHcDim, kHc}, ++seed);
+        m.add_q8_0_tensor(p + "hc_ffn_up.weight", {kHcLr, kHcDim}, ++seed);
+        if (il == 0) {
+            m.add_q8_0_tensor(p + "attn_qkv.weight", {kEmbd, kConvDim}, ++seed);
+            m.add_q8_0_tensor(p + "attn_gate.weight", {kEmbd, kDInner}, ++seed);
+            m.add_q8_0_tensor(p + "ssm_alpha.weight", {kEmbd, kVHeads}, ++seed);
+            m.add_q8_0_tensor(p + "ssm_beta.weight", {kEmbd, kVHeads}, ++seed);
+            m.add_f32_tensor(p + "ssm_conv1d.weight", {kConv, kConvDim}, 0.1f);
+            m.add_f32_tensor(p + "ssm_dt.bias", {kVHeads}, 0.0f);
+            m.add_f32_tensor(p + "ssm_a", {kVHeads}, -0.5f);
+            m.add_f32_tensor(p + "ssm_norm.weight", {kSDim}, 1.0f);
+            m.add_q8_0_tensor(p + "ssm_out.weight", {kDInner, kEmbd}, ++seed);
+        } else {
+            m.add_q8_0_tensor(p + "attn_q.weight", {kEmbd, 2 * kHead * kDim}, ++seed);
+            m.add_q8_0_tensor(p + "attn_k.weight", {kEmbd, kKv * kDim}, ++seed);
+            m.add_q8_0_tensor(p + "attn_v.weight", {kEmbd, kKv * kDim}, ++seed);
+            m.add_f32_tensor(p + "attn_q_norm.weight", {kDim}, 1.0f);
+            m.add_f32_tensor(p + "attn_k_norm.weight", {kDim}, 1.0f);
+            m.add_q8_0_tensor(p + "attn_output.weight", {kHead * kDim, kEmbd}, ++seed);
+            m.add_q8_0_tensor(p + "indexer.q_proj.weight", {kEmbd, kIdxHeads * kIdxDim}, ++seed);
+            m.add_q8_0_tensor(p + "indexer.k_proj.weight", {kEmbd, kIdxDim}, ++seed);
+            m.add_f32_tensor(p + "indexer.q_norm.weight", {kIdxDim}, 1.0f);
+            m.add_f32_tensor(p + "indexer.k_norm.weight", {kIdxDim}, 1.0f);
+        }
+        m.add_f32_tensor(p + "ffn_gate_inp.weight", {kEmbd, kExp}, 0.01f);
+        m.add_f32_tensor(p + "ffn_gate_inp_shexp.weight", {kEmbd}, 0.01f);
+        m.add_q8_0_tensor(p + "ffn_gate_shexp.weight", {kEmbd, kFfSh}, ++seed);
+        m.add_q8_0_tensor(p + "ffn_up_shexp.weight", {kEmbd, kFfSh}, ++seed);
+        m.add_q8_0_tensor(p + "ffn_down_shexp.weight", {kFfSh, kEmbd}, ++seed);
+        m.add_q8_0_tensor(p + "ffn_gate_up_exps.weight", {kEmbd, 2 * kFfExp, kExp}, ++seed);
+        m.add_q8_0_tensor(p + "ffn_down_exps.weight", {kFfExp, kEmbd, kExp}, ++seed);
     }
     m.write(model_path);
 }
@@ -885,6 +996,272 @@ int main() {
             std::fprintf(stderr, "  #495/#507 mixed-quant odd-slot alignment test failed: %s\n", e.what());
         }
         expect(align_ok, "#495/#507: odd IQ2_S/IQ3_XXS slots + Q4_K i8_mma + dense kv_q4_0 + resize_cache stay 16B-aligned");
+    }
+
+    // 8. Qwen4 native NVFP4-G16 KV cache (--kv nvfp4): fail-fast checks, fattn_nvfp4 TC prefill parity vs FP64,
+    //    and synthetic Qwen4 E2E (dense + QSA + multi-turn + CUDA graphs + --batch 2 + --kv-resident + snapshots).
+    {
+        const fs::path qwen4_path = tmp.path / "qwen4.gguf";
+        write_synthetic_qwen4(qwen4_path);
+
+        // Fail-fast: non-Qwen4 models must reject --kv nvfp4 clearly.
+        for (const auto& [label, path] : std::vector<std::pair<const char*, fs::path>>{
+                 {"Gemma 4", gemma_path}, {"Inkling 2", inkling_path}}) {
+            Options o;
+            o.model = path.string();
+            o.max_context = 64;
+            o.kv_format = KvFmt::kNvfp4;
+            bool rejected = false;
+            try {
+                (void) Engine::open(o);
+            } catch (const std::exception& e) {
+                rejected = std::string(e.what()).find("--kv nvfp4") != std::string::npos &&
+                           std::string(e.what()).find("Qwen4") != std::string::npos;
+            }
+            expect(rejected, (std::string("NVFP4 KV: non-Qwen4 model rejected cleanly (") + label + ")").c_str());
+        }
+
+        // Fail-fast: --basinkv combined with --kv nvfp4 must be rejected clearly.
+        {
+            Options o;
+            o.model = qwen4_path.string();
+            o.max_context = 64;
+            o.basinkv = true;
+            o.kv_format = KvFmt::kNvfp4;
+            bool rejected = false;
+            try {
+                (void) Engine::open(o);
+            } catch (const std::exception& e) {
+                rejected = std::string(e.what()).find("--basinkv") != std::string::npos;
+            }
+            expect(rejected, "NVFP4 KV: --basinkv + --kv nvfp4 rejected cleanly");
+        }
+
+        bool is_cuda_sm80 = false;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        int dev = 0, major = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major >= 8) {
+            is_cuda_sm80 = true;
+        }
+#endif
+        if (!is_cuda_sm80) {
+            // Non-CUDA or pre-SM80 CUDA must also fail fast cleanly on Qwen4 --kv nvfp4.
+            Options o;
+            o.model = qwen4_path.string();
+            o.max_context = 64;
+            o.kv_format = KvFmt::kNvfp4;
+            bool rejected = false;
+            try {
+                (void) Engine::open(o);
+            } catch (const std::exception& e) {
+                rejected = std::string(e.what()).find("SM80") != std::string::npos;
+            }
+            expect(rejected, "NVFP4 KV: non-SM80 / non-CUDA backend fails fast cleanly");
+        } else {
+            // 8a. fattn_nvfp4() SM80+ FP16 Tensor Core dense prefill parity vs FP64 across non-16-multiple lengths
+            {
+                constexpr int kDim = 256, kHeads = 16, kKv = 2, kG = kHeads / kKv, kTotal = 77;
+                const size_t head_b = kv_nvfp4_bytes_per_head(kDim);
+                const size_t row_b = kv_nvfp4_bytes_per_row(kKv, kDim);
+                std::mt19937 rng(20261206);
+                std::normal_distribution<float> nd(0.0f, 1.0f);
+                std::vector<float> h_K((size_t) kTotal * kKv * kDim), h_V((size_t) kTotal * kKv * kDim);
+                for (float& x : h_K) x = nd(rng);
+                for (float& x : h_V) x = nd(rng);
+                std::vector<uint8_t> h_knv((size_t) kTotal * row_b), h_vnv((size_t) kTotal * row_b);
+                std::vector<float> deq_k(h_K.size()), deq_v(h_V.size());
+                for (int t = 0; t < kTotal; ++t) {
+                    for (int h = 0; h < kKv; ++h) {
+                        const size_t fo = ((size_t) t * kKv + h) * kDim;
+                        const size_t bo = ((size_t) t * kKv + h) * head_b;
+                        kv_nvfp4_quantize_head_host(h_K.data() + fo, kDim, h_knv.data() + bo);
+                        kv_nvfp4_quantize_head_host(h_V.data() + fo, kDim, h_vnv.data() + bo);
+                        kv_nvfp4_dequantize_head_host(h_knv.data() + bo, kDim, deq_k.data() + fo);
+                        kv_nvfp4_dequantize_head_host(h_vnv.data() + bo, kDim, deq_v.data() + fo);
+                    }
+                }
+                uint8_t *d_k = nullptr, *d_v = nullptr;
+                float *d_scratch = nullptr;
+                const size_t scr_f = size_t(4) << 20;
+                cudaMalloc(&d_k, h_knv.size());
+                cudaMalloc(&d_v, h_vnv.size());
+                cudaMalloc(&d_scratch, scr_f * sizeof(float));
+                cudaMemcpy(d_k, h_knv.data(), h_knv.size(), cudaMemcpyHostToDevice);
+                cudaMemcpy(d_v, h_vnv.data(), h_vnv.size(), cudaMemcpyHostToDevice);
+
+                const float scale = 1.0f / std::sqrt((float) kDim);
+                const std::pair<int, int> spans[3] = {{0, 19}, {19, 23}, {42, 35}};  // multi-turn non-16-multiple
+                bool fattn_ok = true;
+                for (auto [p0, n] : spans) {
+                    std::vector<float> h_Q((size_t) n * kHeads * kDim);
+                    for (float& x : h_Q) x = nd(rng) * 0.5f;
+                    float *d_q = nullptr, *d_out = nullptr;
+                    cudaMalloc(&d_q, h_Q.size() * 4);
+                    cudaMalloc(&d_out, h_Q.size() * 4);
+                    cudaMemcpy(d_q, h_Q.data(), h_Q.size() * 4, cudaMemcpyHostToDevice);
+                    cudaMemset(d_out, 0, h_Q.size() * 4);
+                    const bool ran = fattn_nvfp4(d_q, d_k, d_v, p0, n, d_out, kDim, kHeads, kKv, scale,
+                                                 d_scratch, scr_f, nullptr);
+                    cudaDeviceSynchronize();
+                    std::vector<float> got(h_Q.size());
+                    cudaMemcpy(got.data(), d_out, got.size() * 4, cudaMemcpyDeviceToHost);
+                    cudaFree(d_q);
+                    cudaFree(d_out);
+                    if (!ran) { fattn_ok = false; break; }
+                    double md = 0.0, max_ref = 1.0;
+                    for (int qi = 0; qi < n; ++qi) {
+                        const int nv = p0 + qi + 1;
+                        for (int h = 0; h < kHeads; ++h) {
+                            const int kvh = h / kG;
+                            std::vector<double> sc((size_t) nv);
+                            double mx = -1e300;
+                            for (int c = 0; c < nv; ++c) {
+                                double dot = 0.0;
+                                for (int d = 0; d < kDim; ++d)
+                                    dot += (double) h_Q[((size_t) qi * kHeads + h) * kDim + d] *
+                                           (double) deq_k[((size_t) c * kKv + kvh) * kDim + d];
+                                sc[(size_t) c] = dot * (double) scale;
+                                mx = std::max(mx, sc[(size_t) c]);
+                            }
+                            double ls = 0.0;
+                            for (int c = 0; c < nv; ++c) { sc[(size_t) c] = std::exp(sc[(size_t) c] - mx); ls += sc[(size_t) c]; }
+                            for (int d = 0; d < kDim; ++d) {
+                                double acc = 0.0;
+                                for (int c = 0; c < nv; ++c)
+                                    acc += sc[(size_t) c] * (double) deq_v[((size_t) c * kKv + kvh) * kDim + d];
+                                const double r = acc / ls;
+                                max_ref = std::max(max_ref, std::fabs(r));
+                                md = std::max(md, std::fabs((double) got[((size_t) qi * kHeads + h) * kDim + d] - r));
+                            }
+                        }
+                    }
+                    if (md > 7.5e-3 * max_ref || !std::isfinite(md)) {
+                        std::fprintf(stderr, "  fattn_nvfp4 pos=%d n=%d md=%.3e max_ref=%.3e\n", p0, n, md, max_ref);
+                        fattn_ok = false;
+                    }
+                }
+                cudaFree(d_k); cudaFree(d_v); cudaFree(d_scratch);
+                expect(fattn_ok, "NVFP4 KV: fattn_nvfp4 SM80+ FP16 TC prefill matches FP64 (multi-turn non-16 lengths)");
+            }
+
+            // 8b. Synthetic Qwen4 E2E with --kv nvfp4 (dense + QSA + multi-turn + CUDA graphs + snapshot + --batch + --kv-resident)
+            {
+                auto make_q4_opts = [&](KvFmt fmt, int batch = 0, int resident = 0, bool graphs = true) {
+                    Options o;
+                    o.model = qwen4_path.string();
+                    o.max_context = 128;
+                    o.prompt_batch = 64;
+                    o.graphs = graphs;
+                    o.kv_grow = (resident == 0);
+                    o.kv_resident = resident;
+                    o.batch = batch;
+                    o.kv_format = fmt;
+                    return o;
+                };
+                std::vector<int32_t> prompt(23);
+                for (int i = 0; i < 23; ++i) prompt[(size_t) i] = (i * 7 + 3) % 64;
+                std::vector<int32_t> turn2(11);
+                for (int i = 0; i < 11; ++i) turn2[(size_t) i] = (i * 5 + 11) % 64;
+                const int32_t dec_toks[3] = {17, 29, 41};
+
+                // Single sequence: prefill (23 -> QSA), multi-turn continuation (11), 3x single-token decode (graphs on)
+                std::vector<float> logits_nvfp4_end;
+                bool single_ok = false;
+                try {
+                    auto eng = Engine::open(make_q4_opts(KvFmt::kNvfp4, 0, 0, true));
+                    // 1 QSA attention layer: 576 B KV + 64*4 B idx_pool = 832 B/row
+                    const bool row_ok = eng->kv_format() == (int) KvFmt::kNvfp4 && eng->row_bytes() == (576 + 256);
+                    eng->eval(prompt.data(), (int) prompt.size(), true);
+                    // Save snapshot at pos 23 before turn 2
+                    std::vector<uint8_t> snap_rows((size_t) 23 * eng->row_bytes());
+                    std::vector<uint8_t> snap_state(eng->state_bytes());
+                    eng->save_rows(0, 23, snap_rows.data());
+                    eng->save_state(snap_state.data());
+
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    for (int32_t tok : dec_toks) eng->eval(&tok, 1, true);
+                    logits_nvfp4_end.assign(eng->logits(), eng->logits() + eng->n_vocab());
+                    bool finite = !logits_nvfp4_end.empty();
+                    for (float v : logits_nvfp4_end) finite = finite && std::isfinite(v);
+
+                    // Restore snapshot at pos 23 and replay turn 2 + dec_toks -> exact match!
+                    eng->reset();
+                    eng->load_rows(snap_rows.data(), 0, 23, 0, 23);
+                    eng->load_state(snap_state.data(), 23);
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    for (int32_t tok : dec_toks) eng->eval(&tok, 1, true);
+                    double snap_md = 0.0;
+                    for (int v = 0; v < eng->n_vocab(); ++v)
+                        snap_md = std::max(snap_md, std::fabs((double) eng->logits()[v] - (double) logits_nvfp4_end[(size_t) v]));
+                    single_ok = row_ok && finite && snap_md < 1e-4;
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "  Qwen4 --kv nvfp4 single/snapshot failed: %s\n", e.what());
+                }
+                expect(single_ok, "NVFP4 KV: Qwen4 E2E (576 B/cell, dense+QSA, multi-turn, CUDA graphs, snapshot restore)");
+
+                // --batch 2 multi-sequence decode with --kv nvfp4
+                bool batch_ok = false;
+                try {
+                    auto eng = Engine::open(make_q4_opts(KvFmt::kNvfp4, 2, 0, false));
+                    eng->bind(0);
+                    eng->eval(prompt.data(), (int) prompt.size(), true);
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    eng->bind(1);
+                    eng->eval(prompt.data(), (int) prompt.size(), true);
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    for (int32_t tok : dec_toks) {
+                        const int seqs[2] = {0, 1};
+                        const int32_t toks[2] = {tok, tok};
+                        eng->step(seqs, toks, 2);
+                    }
+                    double md = 0.0;
+                    const float* l0 = eng->logits_of(0);
+                    const float* l1 = eng->logits_of(1);
+                    for (int v = 0; v < eng->n_vocab(); ++v) {
+                        md = std::max(md, std::fabs((double) l0[v] - (double) logits_nvfp4_end[(size_t) v]));
+                        md = std::max(md, std::fabs((double) l1[v] - (double) logits_nvfp4_end[(size_t) v]));
+                    }
+                    batch_ok = eng->sequences() == 3 && std::isfinite(md) && md < 1e-3;
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "  Qwen4 --kv nvfp4 --batch 2 failed: %s\n", e.what());
+                }
+                expect(batch_ok, "NVFP4 KV: Qwen4 --batch 2 multi-sequence matches single-sequence logits");
+
+                // --kv-resident 24 streaming across ring wraparound (23 + 11 + 3 = 37 > 24)
+                bool stream_ok = false;
+                try {
+                    auto eng = Engine::open(make_q4_opts(KvFmt::kNvfp4, 0, 24, false));
+                    eng->eval(prompt.data(), (int) prompt.size(), true);
+                    eng->eval(turn2.data(), (int) turn2.size(), true);
+                    for (int32_t tok : dec_toks) eng->eval(&tok, 1, true);
+                    double md = 0.0;
+                    for (int v = 0; v < eng->n_vocab(); ++v)
+                        md = std::max(md, std::fabs((double) eng->logits()[v] - (double) logits_nvfp4_end[(size_t) v]));
+                    stream_ok = std::isfinite(md) && md < 1e-3;
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "  Qwen4 --kv nvfp4 --kv-resident 24 failed: %s\n", e.what());
+                }
+                expect(stream_ok, "NVFP4 KV: Qwen4 --kv-resident 24 ring streaming matches resident logits");
+
+                // Default-off (--kv fp16) path remains deterministic and unaffected
+                bool fp16_ok = false;
+                try {
+                    auto e1 = Engine::open(make_q4_opts(KvFmt::kFp16, 0, 0, true));
+                    e1->eval(prompt.data(), (int) prompt.size(), true);
+                    e1->eval(dec_toks, 1, true);
+                    std::vector<float> a(e1->logits(), e1->logits() + e1->n_vocab());
+                    auto e2 = Engine::open(make_q4_opts(KvFmt::kFp16, 0, 0, true));
+                    e2->eval(prompt.data(), (int) prompt.size(), true);
+                    e2->eval(dec_toks, 1, true);
+                    std::vector<float> b(e2->logits(), e2->logits() + e2->n_vocab());
+                    fp16_ok = (a == b) && !a.empty() && std::isfinite(a[0]);
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "  Qwen4 default FP16 check failed: %s\n", e.what());
+                }
+                expect(fp16_ok, "NVFP4 KV: default-off (--kv fp16) path stays bit-exact deterministic");
+            }
+        }
     }
 
     std::printf("%d checks, %d failed\n", checks, failed);

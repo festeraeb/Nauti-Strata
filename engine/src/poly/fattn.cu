@@ -4,6 +4,7 @@
 // (fattn_mma.cuh, change 2).  A build without llama.cpp (STRATA_POLY_OWN) has the same kernel cut down to this
 // launch, from fattn_mma_d256.cuh.  Both builds compile this file with --use_fast_math, as llama.cpp's kernels are.
 #include "fattn.hpp"
+#include "qwen4_kv_nvfp4.hpp"
 
 #if !defined(GGML_USE_HIP) && !defined(STRATA_POLY_OWN)
 #include "fattn_mma.cuh"
@@ -159,6 +160,43 @@ __global__ void dequant_kernel(const int8_t* __restrict__ codes, const uint16_t*
     out[size_t(r) * width + i] = x;
 }
 
+// rows [row, row + valid) of a native unrotated NVFP4-G16 cache as exact IEEE FP16, and zeros on to `blockIdx.y`'s
+// last row. One thread per 16-element sub-block; every finite E2M1 * UE4M3 product has 0.0 rounding error in FP16.
+__global__ void dequant_nvfp4_kernel(const uint8_t* __restrict__ src, half* __restrict__ out, int kv_heads, int dim,
+                                     long long row, int valid) {
+    const int subs_per_head = dim >> 4;
+    const int total_subs = kv_heads * subs_per_head;
+    const int sub_idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (sub_idx >= total_subs) return;
+    const int r = blockIdx.y;
+    const int kvh = sub_idx / subs_per_head;
+    const int sb = sub_idx % subs_per_head;
+    half* dst = out + ((size_t) r * (size_t) kv_heads + (size_t) kvh) * (size_t) dim + (size_t) sb * 16;
+    if (r < valid) {
+        const size_t packed = (size_t) (dim >> 1);
+        const size_t head_bytes = packed + (size_t) subs_per_head;
+        const uint8_t* base = src + ((size_t) (row + r) * (size_t) kv_heads + (size_t) kvh) * head_bytes;
+        const float sf = kv_nvfp4_ue4m3_to_f32(__ldg(base + packed + sb));
+        const uint2 raw = __ldg(reinterpret_cast<const uint2*>(base + sb * 8));
+        half2* dst2 = reinterpret_cast<half2*>(dst);
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const float v0 = kv_nvfp4_e2m1_to_f32((raw.x >> (8 * k)) & 0xFu) * sf;
+            const float v1 = kv_nvfp4_e2m1_to_f32((raw.x >> (8 * k + 4)) & 0xFu) * sf;
+            dst2[k] = __floats2half2_rn(v0, v1);
+        }
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const float v0 = kv_nvfp4_e2m1_to_f32((raw.y >> (8 * k)) & 0xFu) * sf;
+            const float v1 = kv_nvfp4_e2m1_to_f32((raw.y >> (8 * k + 4)) & 0xFu) * sf;
+            dst2[4 + k] = __floats2half2_rn(v0, v1);
+        }
+    } else {
+        reinterpret_cast<uint4*>(dst)[0] = make_uint4(0, 0, 0, 0);
+        reinterpret_cast<uint4*>(dst)[1] = make_uint4(0, 0, 0, 0);
+    }
+}
+
 // The last step of keys a tile of tokens reads in the causal block: token j sees the keys up to j + delta.
 template <int Cols1>
 __global__ void kv_max_kernel(int* __restrict__ kv_max, int tiles, int n, long long delta, int keys, int step) {
@@ -183,11 +221,12 @@ __global__ void merge_kernel(float* __restrict__ out, float2* __restrict__ meta,
     if (threadIdx.x == 0) meta[row] = make_float2(top, wa + wb);
 }
 
-// The q8 cache (kq8, vq8) or the fp16 one (keys, vals): an fp16 cache's whole steps before pos are read where they
-// lie, in one block, and only the last block is copied into the scratch.
+// The q8 cache (kq8, vq8), the fp16 one (keys, vals), or the NVFP4-G16 one (knv4, vnv4): an fp16 cache's whole steps
+// before pos are read where they lie, in one block, and only the last block is copied into the scratch.
 template <int Group>
 bool run(const float* q, Kvq8 kq8, Kvq8 vq8, const half* keys, const half* vals, int64_t pos, int n, float* out,
-         int dim, int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats, void* stream) {
+         int dim, int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats, void* stream,
+         const uint8_t* knv4 = nullptr, const uint8_t* vnv4 = nullptr) {
     if (n <= 0 || !fattn_fits(dim, n_head, kv_heads, n, scratch_floats)) return false;
     constexpr int kCols1 = kCols / Group;
     const auto kKernel = flash_attn_ext_f16<kD, kD, kCols1, Group, false, false, false>;
@@ -224,6 +263,11 @@ bool run(const float* q, Kvq8 kq8, Kvq8 vq8, const half* keys, const half* vals,
         const half* vb = vw;
         if (keys && !last) {
             kb = keys, vb = vals;
+        } else if (knv4) {
+            const int total_subs = kv_heads * (dim >> 4);
+            const int bdim = total_subs <= 32 ? 32 : 64;
+            dequant_nvfp4_kernel<<<dim3(grid(total_subs, bdim), nk), bdim, 0, s>>>(knv4, kw, kv_heads, dim, k0, (int) m);
+            dequant_nvfp4_kernel<<<dim3(grid(total_subs, bdim), nk), bdim, 0, s>>>(vnv4, vw, kv_heads, dim, k0, (int) m);
         } else {
             dequant_kernel<<<dim3(grid(width, 256), nk), 256, 0, s>>>(kq8.codes, kq8.scales, keys, kw, width, k0,
                                                                       (int) m, kq8.rs ? kq8.rs : size_t(width));
@@ -626,6 +670,16 @@ bool fattn_f16(const float* q, const uint16_t* keys, const uint16_t* vals, int64
                          kv_heads, scale, scratch, scratch_floats, stream));
 }
 
+bool fattn_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nvfp4, int64_t pos, int n, float* out,
+                 int dim, int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats, void* stream) {
+    return k_nvfp4 && v_nvfp4 &&
+           (n_head == 16 * kv_heads
+                ? run<16>(q, Kvq8{}, Kvq8{}, nullptr, nullptr, pos, n, out, dim, n_head, kv_heads, scale, scratch,
+                          scratch_floats, stream, k_nvfp4, v_nvfp4)
+                : run<8>(q, Kvq8{}, Kvq8{}, nullptr, nullptr, pos, n, out, dim, n_head, kv_heads, scale, scratch,
+                         scratch_floats, stream, k_nvfp4, v_nvfp4));
+}
+
 bool fdec_fits(int dim, int n_head, int kv_heads, int rows, size_t scratch_floats) {
     if (dim != kD || kv_heads <= 0 || (n_head != 8 * kv_heads && n_head != 16 * kv_heads) || rows <= 0) return false;
 #if !defined(STRATA_POLY_OWN)
@@ -711,6 +765,11 @@ bool fattn_q8(const float*, Kvq8, Kvq8, int64_t, int, float*, int, int, int, flo
 
 bool fattn_f16(const float*, const uint16_t*, const uint16_t*, int64_t, int, float*, int, int, int, float, float*,
                size_t, void*) {
+    return false;
+}
+
+bool fattn_nvfp4(const float*, const uint8_t*, const uint8_t*, int64_t, int, float*, int, int, int, float, float*,
+                 size_t, void*) {
     return false;
 }
 

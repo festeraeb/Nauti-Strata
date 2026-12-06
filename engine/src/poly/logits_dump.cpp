@@ -258,10 +258,11 @@ int main(int argc, char** argv) {
                 else if (f == "fp8") o.kv_format = strata::poly::KvFmt::kFp8;
                 else if (f == "q8_0") o.kv_format = strata::poly::KvFmt::kQ8_0;
                 else if (f == "q4_0") o.kv_format = strata::poly::KvFmt::kQ4_0;
+                else if (f == "nvfp4" || f == "fp4") o.kv_format = strata::poly::KvFmt::kNvfp4;
                 else if (f == "int8") o.kv_format = strata::poly::KvFmt::kInt8;
                 else if (f == "int8k") o.kv_format = strata::poly::KvFmt::kInt8K;
                 else if (f == "auto") o.kv_format = strata::poly::KvFmt::kAuto;
-                else throw std::runtime_error("--kv must be fp16, fp8, q8_0, q4_0, int8, int8k, or auto");
+                else throw std::runtime_error("--kv must be fp16, fp8, q8_0, q4_0, nvfp4, int8, int8k, or auto");
             }
             else if (a == "--tail-skip") o.tail_skip = number(a, val(), 0);
             else if (a == "--skip-weight") o.skip_weight = real_num(a, val(), 0.f, 1.f);
