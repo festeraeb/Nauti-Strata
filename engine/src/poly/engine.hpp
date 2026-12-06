@@ -130,6 +130,9 @@ struct Options {
     std::string basinkv_kv_quant = "int8";  ///< BasinKV pinned host KV format: "int8" or "wht_int4" (--basinkv-kv-quant)
     float basinkv_alpha = -1.f;   ///< BasinKV Quest shrunk-box radius weight in [0, 1]; < 0: auto (0.25 if D>=256 else 1.0)
     float basinkv_beta = 0.10f;   ///< BasinKV SphereIndex subspace radius weight beta >= 0 (--basinkv-beta)
+    bool ple_direct = false;      ///< --ple-direct (opt-in, not Metal): a qwen4exp PLE n-gram table read row by row from
+                                  ///< disk through the Direct row reader (the Flash Next engine's own); by default the
+                                  ///< table is mapped on host, as before
     bool freeze_experts = false;  ///< the experts' split held still for the whole run, as STRATA_FREEZE_EXPERTS=1
 #if defined(STRATA_GPU_METAL)
     KvFmt kv_format = KvFmt::kAuto;   ///< Q8 for compatible Qwen35MoE geometry, otherwise fp16
@@ -702,6 +705,9 @@ protected:
     /// A token's experts outside VRAM may go to the host's threads through the doorbell (h_bell_): the architecture
     /// routes on the card (route_card()) and sums a token's experts in moe_card() when moe_sum_later() is false.
     virtual bool bells() const { return false; }
+    /// Bytes of the model's files the architecture reads straight from disk, with no page cache (Qwen4's PLE n-gram
+    /// table through the Direct reader): they are not RAM the files need, which fill_expert_cache()'s reserve counts.
+    virtual size_t direct_file_bytes() const { return 0; }
     /// follow(): the tokens over which an expert's recent uses halve (kSwapHalf for every family but Inkling 2).
     virtual int swap_half() const;
     /// Options::expert_swaps when it is not given (-1): the uploads on their way into the cache at a time.
