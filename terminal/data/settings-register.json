@@ -42650,6 +42650,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_QWEN4_DRAFT_HEAD2",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/qwen4.cpp",
+     "line": 477,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/models/qwen4.md:42"
+   ],
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "1: Qwen4 (qwen4exp) with its MTP draft block on CUDA/HIP and a Q6_K output matrix of rows of 2,048 takes the block's guesses from a 2-bit copy of the whole output matrix (640 bytes a row, 152 MiB for 248,320 rows), the rows within 5 of the best copy score scored again from the Q6_K rows (q4_head2_pick()), where the head's product takes the first 131,072 rows (guess_vocab()). Only the guesses change; the answer is the verify step's, which can differ in late bits with other guesses, as with --window. Off by default: English text gains nothing for the VRAM (engine/src/poly/qwen4.cpp, qwen4.cu)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_QWEN4_KERNEL_TABLES",
    "backends": [
     "cuda"

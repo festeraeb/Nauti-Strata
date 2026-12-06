@@ -11789,8 +11789,8 @@ int32_t Engine::draft(int32_t token, int i, float* prob) {
     sync_st("draft");
     draft_step(token, i);
     // The guess and its probability are found on the card.  On the host a vocabulary's softmax takes up to 2 ms
-    // where the block is unsure, four times what the block takes.
-    likeliest(logits_, draft_rows(), h_guess_, st_);
+    // where the block is unsure, four times what the block takes.  An architecture may pick it its own way.
+    if (!pick_guess(h_guess_)) likeliest(logits_, draft_rows(), h_guess_, st_);
     sync_st("draft");
     if (i == 0) {
         ahead_pos_ = pos_;

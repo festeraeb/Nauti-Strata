@@ -611,6 +611,9 @@ protected:
     /// model's output for the token before pos(); the second is this step's to leave and the next step's to read.
     /// The engine's own runs the draft block.
     virtual void draft_step(int32_t token, int i);
+    /// After draft_step(): the guess and its probability into *out (mapped host memory) on the stream, true where the
+    /// architecture picks them itself (and draft_step() left logits_ alone); false: likeliest() over logits_.
+    virtual bool pick_guess(Likeliest* out) { (void) out; return false; }
     /// The floats of every recurrent layer's state together.  They are state_'s first.
     virtual size_t recurrent_floats() const = 0;
     /// Whether the recurrent layers leave their state after any tokens of a call, and not only after its first
