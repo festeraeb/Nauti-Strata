@@ -154,8 +154,11 @@ All numbers below were measured directly on `strata-poly` with greedy decoding u
   20.0–20.5 GiB for `UD-Q4_K_XL`; DFlash2 adds 542 MiB for `Q8_0` or 414 MiB for `Q4_0`). Matched 40/40 golden tokens
   and 48/48 QSA tokens on `UD-IQ2_XS`, and passed 8K–256K NIAH 100% on `UD-Q4_K_XL` (FP16 KV, ~5.5 GiB KV growth from
   8K to 256K).
-- **AMD HIP:** compiled and linked cleanly under ROCm `10.2.0a20260930` (zero inline PTX); not yet measured on physical
-  AMD GPU hardware.
+- **AMD HIP:** compiled and linked cleanly under ROCm `10.2.0a20260930` (zero inline PTX); community-verified on
+  physical AMD Radeon RX 9070 XT 16 GB (`gfx1201`, Windows 11, `UD-IQ4_XS` `--basinkv`: `85.6 tok/s` short chat /
+  `110.8 tok/s` agent / `83.2 tok/s` decode at `505K`, `70.0%` embedded MTP acceptance, `8/8` exact NIAH `8K–505K`
+  at flat `13.69–14.28 GB` VRAM — see
+  [community RX 9070 XT report](../bench-results/2026-12-04-community-rx-9070-xt-qwen4-35b-a3b-ud-iq4-xs/README.md)).
 
 | Hardware | Backend | Size | Prompt / Max Context | Mode | Prefill (tokens/s) | Decode (tokens/s) | Peak Memory / Notes |
 | --- | --- | --- | --- | --- | ---: | ---: | --- |

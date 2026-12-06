@@ -9,7 +9,7 @@ step and prefetches the highest-scoring blocks asynchronously over PCIe before t
 
 Supported in v1:
 - **Architectures**: `qwen35moe`, `clover_moe`, `qwen4exp`, and `inkling2` (`Qwen3.6-35B-A3B`, `Qwen4-35B-A3B`, `Groot 19B-A3B`, `Ornith 1.5`, `Tiel Coder`, `Clover`, `Inkling 2 Mini`) on `strata-poly`.
-- **Backends**: CUDA (validated on NVIDIA RTX 4070 Laptop 8 GB on Windows and NVIDIA RTX 4090 D 24 GB on Linux) and HIP (shared `hip_compat` code; compiled and linked cleanly under ROCm `10.2.0a20260930`, not yet executed on physical AMD GPU hardware). Not supported on Metal unified memory (stubbed in `engine/metal/src/poly/unported.cpp`, compiled and passed 8/8 Metal `ctest` parity checks on Apple M5 Ultra).
+- **Backends**: CUDA (validated on NVIDIA RTX 4070 Laptop 8 GB on Windows and NVIDIA RTX 4090 D 24 GB on Linux) and HIP (shared `hip_compat` code; compiled and linked cleanly under ROCm `10.2.0a20260930` and community-verified on physical AMD Radeon RX 9070 XT 16 GB `gfx1201` with `UD-IQ4_XS` `8/8` exact NIAH `8K–505K` at flat `13.69–14.28 GB` VRAM — see [community RX 9070 XT report](bench-results/2026-12-04-community-rx-9070-xt-qwen4-35b-a3b-ud-iq4-xs/README.md)). Not supported on Metal unified memory (stubbed in `engine/metal/src/poly/unported.cpp`, compiled and passed 8/8 Metal `ctest` parity checks on Apple M5 Ultra).
 - **Limits**: single sequence (`--batch 0`), not combined with `--kv-resident` or `--kv` (BasinKV manages its own FP16 hot slab and quantized host tier).
 - **Speculative decoding**: compatible with embedded MTP (`qwen35moe` and `qwen4exp` `blk.40`) and external DFlash2 (`qwen4exp` `--draft-model`). On `inkling2`, `--draft-model` is not yet combined with `--basinkv`.
 

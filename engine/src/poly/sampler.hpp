@@ -157,7 +157,14 @@ private:
         float mx = cand_[0].logit;
         for (const Cand& c : cand_) mx = std::max(mx, c.logit);
         double sum = 0.0;
-        for (size_t i = 0; i < cand_.size(); ++i) sum += p_[i] = std::exp((double) (cand_[i].logit - mx));
+        if (std::isfinite(mx)) {
+            for (size_t i = 0; i < cand_.size(); ++i) sum += p_[i] = std::exp((double) (cand_[i].logit - mx));
+        }
+        if (!(sum > 0.0) || !std::isfinite(sum)) {
+            const double u = 1.0 / (double) cand_.size();
+            for (double& p : p_) p = u;
+            return;
+        }
         for (double& p : p_) p /= sum;
     }
 

@@ -263,6 +263,20 @@ class Qwen4InspectCustomGgufAndPreflight(unittest.TestCase):
             self.assertEqual(plan["candidate_selection"]["model"], "UD-IQ2_XS")
             self.assertEqual(plan["candidate_selection"]["engine"], "strata-poly")
 
+    def test_qwen4_mtp_sidecar_scans_later_shards(self):
+        """Multi-shard custom GGUF where blk.40.nextn.eh_proj.weight resides in a later shard (#481)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            s1 = Path(tmp) / "Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf"
+            s2 = Path(tmp) / "Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf"
+            _write_synthetic_gguf(s1, embd=2048, blocks=41, nextn=1, experts=256, pre="qwen4")
+            _write_synthetic_gguf(
+                s2, embd=2048, blocks=41, nextn=1, experts=256, pre="qwen4",
+                extra_tensors=("blk.40.nextn.eh_proj.weight",),
+            )
+            has_own, sidecar = setup.qwen4_mtp_sidecar([s1, s2])
+            self.assertTrue(has_own)
+            self.assertIsNone(sidecar)
+
 
 class InstallQwen4OnStrataPoly(unittest.TestCase):
     def _base_args(self, t: Path, **overrides) -> argparse.Namespace:

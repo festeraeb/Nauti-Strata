@@ -2159,6 +2159,8 @@ void Inkling2::assign_scratch() {
 Inkling2::Inkling2() = default;
 
 Inkling2::~Inkling2() {
+    if (bell_pending_) bell_unwind();
+    if (st_) cudaStreamSynchronize(cs(st_));
     if (basin_prefill_k_) cudaFree(basin_prefill_k_);
     if (basin_prefill_v_) cudaFree(basin_prefill_v_);
     basin_prefill_k_ = basin_prefill_v_ = nullptr;
@@ -3709,6 +3711,7 @@ bool Inkling2::can_record(int n) const {
 }
 
 void Inkling2::on_before_capture() {
+    if (basin_prefill_k_ || basin_prefill_v_) free_basin_prefill();
     if (basinkv_) basinkv_->join_all_pending(st_);
 }
 
@@ -3717,6 +3720,7 @@ void Inkling2::on_end_capture() {
 }
 
 void Inkling2::on_graph_launch() {
+    if (basin_prefill_k_ || basin_prefill_v_) free_basin_prefill();
     if (basinkv_) {
         basinkv_->join_all_pending(st_);
         basinkv_->mark_device_state_dirty();

@@ -10409,18 +10409,20 @@ STRATA_KV = ("int8", "q4_0", "k8v4")
 POLY_KV_STREAMING = ("ornith122", "ornith", "qwen36", "tiel")
 # the strata-poly families that support opt-in BasinKV sparse KV-cache offload & lookahead prefetch (CUDA/HIP)
 POLY_BASINKV = ("ornith122", "ornith", "qwen36", "groot", "tiel", "clover", "qwen4", "inkling")
-# AMD UMA integrated GPUs share system DRAM with the CPU, so offloading KV blocks to host RAM via BasinKV adds
-# quantization and re-staging overhead without freeing discrete VRAM (see #489).
-POLY_UMA_IGPU_ARCHS = frozenset({"gfx1103", "gfx1150", "gfx1151"})
+# AMD UMA integrated GPUs (and UMA devices like GB10) share system DRAM with the CPU, so offloading KV blocks to host
+# RAM via BasinKV adds quantization and re-staging overhead without freeing discrete VRAM (see #489).
+POLY_UMA_IGPU_ARCHS = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152"})
 
 
 def is_uma_igpu(gpu) -> bool:
-    """True when `gpu` is an AMD unified-memory iGPU/APU (gfx1103, gfx1150, gfx1151, or 'igpu' family)."""
+    """True when `gpu` is a unified-memory iGPU/APU (gfx1103/1150/1151/1152, 'igpu' family, or uma=True)."""
     if not gpu or not isinstance(gpu, dict):
         return False
+    if gpu.get("uma"):
+        return True
     raw = gpu.get("archs") or ([gpu["arch"]] if gpu.get("arch") else [])
-    cards = {str(x).lower() for x in raw if x}
-    if cards and cards <= POLY_UMA_IGPU_ARCHS:
+    cards = [str(x).lower() for x in raw if x]
+    if cards and all(any(gfx_arch_is(c, a) for a in POLY_UMA_IGPU_ARCHS) for c in cards):
         return True
     return poly_hip_family(gpu) == "igpu"
 
@@ -12785,8 +12787,16 @@ def qwen4_mtp_sidecar(shards: list[Path]) -> tuple[bool, Path | None]:
     nextn = int(meta.get(f"{arch}.nextn_predict_layers") or 0)
     trunk = blocks - nextn
     probe = f"blk.{trunk}.nextn.eh_proj.weight"
-    if nextn == 1 and any(t["name"] == probe for t in tensors):
-        return True, None
+    if nextn == 1:
+        if any(t["name"] == probe for t in tensors):
+            return True, None
+        for sh in reversed(shards[1:]):
+            try:
+                _, st = read_gguf(Source(name=sh.name, size=sh.stat().st_size, path=str(sh)))
+            except (OSError, ValueError):
+                continue
+            if any(t["name"] == probe for t in st):
+                return True, None
     def named(f: Path) -> tuple[str, str]:             # (the name before the quantization, the quantization)
         m_q = GGUF_QUANT.search(f.name)
         return (f.name[:m_q.start()] if m_q else f.stem).lower(), (m_q.group(1).lower() if m_q else "")
@@ -13848,7 +13858,7 @@ def main() -> int:
                          "experts fit on the GPU); auto: when the RAM has room for it")
     ap.add_argument("--basinkv", action="store_true",
                     help="opt-in BasinKV sparse KV-cache offload & lookahead prefetch on strata-poly (qwen36, qwen4, "
-                         "groot, ornith, ornith122, tiel, clover; CUDA/HIP only; default off)")
+                         "groot, ornith, ornith122, tiel, clover, inkling; CUDA/HIP only; default off)")
     ap.add_argument("--basinkv-resident", type=int, default=None, metavar="N",
                     help="BasinKV GPU hot-slab budget in tokens (multiple of 256, >= 256; engine default 2048)")
     ap.add_argument("--basinkv-cap", type=int, default=None, metavar="N",

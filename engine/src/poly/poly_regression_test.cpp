@@ -601,6 +601,17 @@ int main() {
         s_oob.logit_bias = {{999999, -100.f}, {2, -3.5f}};
         expect(sampler.pick(logits.data(), 4, s_oob, hist, rng) == 1,
                "#436: out-of-range bias ID ignored and soft negative bias (-3.5) demotes token 2 below token 1");
+        // All-banned top_k subset with temperature > 0 must fall back cleanly (no NaN/UB in softmax)
+        Sampling s_all_ban;
+        s_all_ban.temperature = 1.0f;
+        s_all_ban.top_k = 2;
+        s_all_ban.logit_bias = {{0, -100.f}, {1, -100.f}, {2, -100.f}, {3, -100.f}};
+        bool valid_all_ban = true;
+        for (int i = 0; i < 16; ++i) {
+            const int tok = sampler.pick(logits.data(), 4, s_all_ban, hist, rng);
+            if (tok < 0 || tok >= 4) valid_all_ban = false;
+        }
+        expect(valid_all_ban, "#436: all-banned softmax falls back cleanly without NaN/UB");
     }
 
     std::printf("%d checks, %d failed\n", checks, failed);

@@ -976,12 +976,12 @@ Engine::~Engine() {
         lock_cv_.notify_all();
         lock_thread_.join();
     }
+    // #419: if a doorbell ring is still queued on st_ (e.g. after an early error/throw), abort it before
+    // synchronizing any streams so teardown never deadlocks or aborts the GPU/rocBLAS context.
+    if (bell_pending_) bell_unwind();
     if (swap_st_) cudaStreamSynchronize(cs(swap_st_));
     if (up_) cudaStreamSynchronize(cs(up_));
     if (rs_) cudaStreamSynchronize(cs(rs_));
-    // #419: if a doorbell ring is still queued on st_ (e.g. after an early error/throw), abort it before
-    // synchronizing st_ so teardown never deadlocks or aborts the GPU/rocBLAS context.
-    if (bell_pending_) bell_unwind();
     if (st_) cudaStreamSynchronize(cs(st_));
     defer_aside_.reset();
     aside_.reset();
@@ -3536,6 +3536,14 @@ void Engine::narrow_stage() {
     }
     if (exp_ && stage_cut_ > 0) grow_cache(stage_cut_, true);
     stage_cut_ = 0;
+}
+
+void Engine::end_read() {
+    OnCard here(device_, split_);
+    if (stage_lent_ || stage_cut_ > 0) narrow_stage();
+    if (carry_lent_ || carry_cut_ > 0) carry_give();
+    if (prompt_lends_) lend_prompt();
+    if (next_) next_->end_read();
 }
 
 // ROCm on Linux lends nothing (vmm_unmap() gives VRAM back only with its addresses), so the staging buffer is a
@@ -6771,6 +6779,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
                 uint8_t* slot = stage_ + (size_t) kAheadGroups * ahead_slots_ * ahead_stride_;
                 staged_il_ = -1;   // uploading into stage_ invalidates any prompt-staged layer
                 ring_il_ = -1;
+                drop_ring_next();
                 g.il = il;
                 g.n = 1;
                 g.e[0] = best;
@@ -7187,6 +7196,7 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
             uint8_t* slot = stage_ + (size_t) kAheadGroups * ahead_slots_ * ahead_stride_;
             staged_il_ = -1;   // uploading into stage_ invalidates any prompt-staged layer
             ring_il_ = -1;
+            drop_ring_next();
             g.il = il;
             g.n = 1;
             g.e[0] = best;
@@ -7556,11 +7566,13 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
             bell_ring(table, d_ids_, d_wts_, n_expert_, n_used_, skip_from, il, xn_, h_x_, n_embd_, h_bell_,
                       d_bell_seq_, st_, n);
         }
-        if (!recording_) bell_pending_ = true;
+        if (!recording_ || direct_) bell_pending_ = true;
         table = d_zslots_ + (size_t) il * n_expert_;
     } else if (!all_cached()) {   // card_far_: the experts it lacks, from the mirror into the staging buffer first
         staged_il_ = -1;
         ring_il_ = -1;
+        if (!recording_) drop_ring_next();
+        else ring_next_il_ = -1;
         far_plan(table, d_far_ + (size_t) il * n_expert_, d_ids_, rr, n_expert_, stage_, ahead_stride_, d_tab_,
                  d_fetch_, d_nfetch_, st_);
         far_pull(d_fetch_, d_nfetch_, rr, (L.gu2() + L.d_bytes + 15) / 16 * 16, st_);
@@ -7902,8 +7914,11 @@ void Engine::stage(const Layer& L, const int32_t* experts, int m, void* stream, 
     staged_il_ = -1;   // whatever the buffer held
     if (!ring_staging_) {   // (the ring's own copies keep what the halves hold)
         ring_il_ = -1;
-        if (ring_next_il_ >= 0) {   // STRATA_POLY_STAGE_NEXT: the next layer's copy is in before this one overwrites it
-            ck(cudaStreamWaitEvent(cs(stream), (cudaEvent_t) ev_slot_ready_[ring_next_base_ & 1u], 0), "expert staging");
+        if (ring_next_il_ >= 0) {   // STRATA_POLY_STAGE_NEXT: the next layer's copies are in before this one overwrites them
+            for (int k = 0; k < ring_next_rounds_; ++k)
+                ck(cudaStreamWaitEvent(cs(stream),
+                                       (cudaEvent_t) ev_slot_ready_[(ring_next_base_ + (unsigned) k) & 1u], 0),
+                   "expert staging");
             ring_next_il_ = -1;
         }
     }
@@ -8747,6 +8762,14 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     const bool ring = opt_.stage_ring && ahead && ring_plan(&ring_n);
     unsigned ring_base = ring_seq_;   // (a call that finds its experts in the halves keeps their places: below)
     const auto ring_copy = [&](Layer& LL, const int32_t* ex, int m, unsigned slot) {
+        if (ring_next_il_ >= 0) {
+            for (int k = 0; k < ring_next_rounds_; ++k) {
+                if (slot == ((ring_next_base_ + (unsigned) k) & 1u)) {
+                    ring_next_il_ = -1;
+                    break;
+                }
+            }
+        }
         ck(cudaStreamWaitEvent(cs(up_), (cudaEvent_t) ev_slot_free_[slot], 0), "expert staging");
         ring_staging_ = true;
         stage(LL, ex, m, up_, false, (size_t) slot * ring_stride_);
@@ -9594,7 +9617,6 @@ bool Engine::step_replay(std::map<std::vector<int>, void*>& in, const std::vecto
         return false;
     }
     ck(cudaGraphLaunch((cudaGraphExec_t) g, cs(st_)), "layer graph");
-    if (bell_) bell_pending_ = true;
     step_used_[g] = step_no_;
     return true;
 }
@@ -9753,14 +9775,15 @@ void Engine::run(const int32_t* tokens, int n) {
                   !opt_.dump && !prompt_scratch_;
     for (int t = 0; t < n && replay; ++t) replay = !image_at(pos_ + t);
     if (replay && n == 1 && !layer_records() && !card_routes() && !bell_on(n)) replay = false;   // a token's own launches
-    const auto replayed = [&](std::vector<void*>& made, size_t key, auto&& work) {
+    const auto replayed = [&](std::vector<void*>& made, size_t key, auto&& work) -> bool {
         if (made.size() <= key) made.resize(key + 1, nullptr);
         if (!made[key]) made[key] = record(work);
         if (made[key]) {
             on_graph_launch();
             ck(cudaGraphLaunch((cudaGraphExec_t) made[key], cs(st_)), "layer graph");   // null: run
-            if (bell_) bell_pending_ = true;
+            return true;
         }
+        return false;
     };
     if (replay) {   // a pair a token: a window's tokens may go one by one, each from its own
         for (int t = 0; t < n; ++t) {
@@ -9916,7 +9939,7 @@ void Engine::run(const int32_t* tokens, int n) {
         if (bell_defer_) {
             if (!moe_card(L, il, m, true, prev_il, prev_pass, can_defer_step(il))) return false;
         } else if (replay && L.card == 1) {
-            replayed(L.card_moe, rec, [&] { moe_card(L, il, m); });
+            if (replayed(L.card_moe, rec, [&] { moe_card(L, il, m); }) && bell_) bell_pending_ = true;
         } else if (!moe_card(L, il, m)) {
             return false;
         }
@@ -10190,10 +10213,14 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
 
     const size_t wn = (size_t) opt_.window, recs = 3 * wn + (size_t) opt_.batch + 1, rec = (size_t) R - 1;
     const bool replay = opt_.graphs && !opt_.dump && !prompt_scratch_;
-    const auto replayed = [&](std::vector<void*>& made, size_t key, auto&& work) {
+    const auto replayed = [&](std::vector<void*>& made, size_t key, auto&& work) -> bool {
         if (made.size() <= key) made.resize(key + 1, nullptr);
         if (!made[key]) made[key] = record(work);
-        if (made[key]) ck(cudaGraphLaunch((cudaGraphExec_t) made[key], cs(st_)), "layer graph");   // null: run
+        if (made[key]) {
+            ck(cudaGraphLaunch((cudaGraphExec_t) made[key], cs(st_)), "layer graph");   // null: run
+            return true;
+        }
+        return false;
     };
     // A step of one row rings the doorbell as run() rings it for a token (bell_on(): card_moe() routes such a row on
     // the card for it): its misses go to this thread's workers from inside the launches, which bell_serve() answers
@@ -10304,7 +10331,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
                 logits_rows(0, R);
             };
         if (tail_by_rows()) {
-            step_replay(step_passes_, wkey, whole_work);
+            if (step_replay(step_passes_, wkey, whole_work) && bell_) bell_pending_ = true;
         } else {
             void*& pass = step_passes_[wkey];
             if (!pass) pass = record(whole_work);
@@ -10501,7 +10528,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
                 on_card = card && moe_card(L, il, R, true, step_prev_il, step_prev_pass, can_defer_step(il));
                 rows_of_ = nullptr;
             } else if (card && L.card == 1 && replay) {
-                replayed(L.card_moe, rec, [&] { moe_card(L, il, R); });
+                if (replayed(L.card_moe, rec, [&] { moe_card(L, il, R); }) && bell_) bell_pending_ = true;
             } else {
                 on_card = card && moe_card(L, il, R);
             }
@@ -11213,9 +11240,17 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
     // the next layer's experts on the card's one copy engine for uploads (6,000 tokens read 35% slower)
     ring_next_read_ = !host && stage_two_;
     struct NextOff {
-        bool& b;
-        ~NextOff() { b = false; }
-    } next_off{ring_next_read_};
+        Engine& e;
+        ~NextOff() {
+            e.ring_next_read_ = false;
+            e.ring_last_call_ = false;
+            try {
+                e.drop_ring_next();
+            } catch (...) {
+                e.ring_next_il_ = -1;
+            }
+        }
+    } next_off{*this};
     try {
         for (int k = 0; k < turns; ++k) {
             const int il = lo_ + k;
