@@ -2462,9 +2462,9 @@ void Engine::load_moe(int il, bool shared) {
                                      + std::to_string(L.gu_bytes) + " bytes, not a multiple of 8");
     }
     L.gu_step = L.gu2();
-    if (L.mixed()) {   // Flint NanoPlus: 335,872 + 270,336 bytes, whole blocks of neither IQ2_S (82) nor IQ2_XXS (66)
+    if (L.mixed() || L.gu_step % 16 != 0) {   // Flint NanoPlus: 335,872 + 270,336 bytes, whole blocks of neither IQ2_S (82) nor IQ2_XXS (66); 16B for cp.async
         const size_t unit = std::lcm(std::lcm(type_block_bytes(L.gu_type), type_block_bytes(L.u_type)),
-                                     size_t(8));
+                                     size_t(16));
         L.gu_step = (L.gu_step + unit - 1) / unit * unit;
     }
     // NVFP4 experts converted from NVIDIA's checkpoints carry each expert's global scale of gate, up and down
@@ -2936,12 +2936,12 @@ void Engine::fill_expert_cache() {
             !kernels::native_mmvq_supported((int) L.u_type) || !kernels::native_mmvq_supported((int) L.d_type))
             continue;
         // A slot is a whole number of blocks of each of the experts' types, so the slots of a layer that lie one
-        // behind the other are the matrices of one launch (moe_rows()), and of 8 bytes, which keeps every block
-        // where its type may be read.
+        // behind the other are the matrices of one launch (moe_rows()), and of 16 bytes, which keeps every slot
+        // aligned for 16-byte cp.async / vectorized global loads across all layers in arena_ (#495, #507).
         const size_t unit = std::lcm(std::lcm(std::lcm(type_block_bytes(L.gu_type),
                                                        type_block_bytes(L.u_type)),
                                               type_block_bytes(L.d_type)),
-                                     size_t(8));
+                                     size_t(16));
         const size_t bytes = (L.gu2() + L.d_bytes + kTail + unit - 1) / unit * unit;
         L.slot_bytes = bytes;
         if (std::find(sizes.begin(), sizes.end(), bytes) == sizes.end()) sizes.push_back(bytes);
@@ -3251,15 +3251,21 @@ void Engine::resize_card_cache(int mib) {
     metal_invalidate_graphs();
 #endif
     sync_st("resize");
-    const auto failed = [&] {
-        std::lock_guard<std::mutex> l(swap_m_);
-        return !swap_error_.empty();
-    };
-    for (int j = 0; j < n_swap_; ++j)   // one that is asked for is the follower's, now or in a moment
-        while (swap_[(size_t) j].at.load() == Swap::kAsked && !failed()) std::this_thread::yield();
-    if (failed()) throw std::runtime_error("expert upload: " + swap_error_);
-    if (swap_st_) ck(cudaStreamSynchronize(cs(swap_st_)), "resize");
-    for (int j = 0; j < n_swap_; ++j) swap_[(size_t) j].at.store(Swap::kFree);
+    // Drain in-flight swaps via settle_swaps() so pool_pin_[s.from], s.mirror, and s.spare are released cleanly
+    // instead of leaking pins/spares or leaving stale metadata on Swap slots reused by later grow_cache() refills.
+    settle_swaps();
+    for (int j = 0; j < n_swap_; ++j) {
+        Swap& s = swap_[(size_t) j];
+        s.at.store(Swap::kFree);
+        s.mirror = nullptr;
+        s.spare = nullptr;
+        s.out = -1;
+        s.from = -1;
+        s.gets = -1;
+        s.takes = -1;
+        s.adds = false;
+        s.wait_freed = false;
+    }
     std::fill(coming_.begin(), coming_.end(), (uint8_t) 0);
     for (Layer& L : layers_) std::fill(L.slot.begin(), L.slot.end(), nullptr);
     refill_.clear();
@@ -4020,6 +4026,10 @@ void Engine::follow(int written) {
         s.e = r.e;
         s.slot = r.slot;
         s.adds = true;
+        s.spare = nullptr;
+        s.out = -1;
+        s.gets = -1;
+        s.wait_freed = false;
         from_pool(s);
         s.mirror = mirror(s.il, s.e);
         s.mapped = ((!pool_ && opt_.ram_experts_mib < 0) || (!kept_.empty() && kept_[(size_t) s.il * ne + (size_t) s.e])) &&
@@ -9126,6 +9136,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             const uint8_t* p = L.slot[(size_t) group_[(size_t) g]];
             if (!slot0 || p < slot0) slot0 = p;
         }
+        by_at = by_at && ((uintptr_t) slot0 % 16 == 0) && (gu2 % 16 == 0);
         for (int g = 0; g < n_cached; ++g) {
             h_slot_at_[g] = L.slot[(size_t) group_[(size_t) g]] - slot0;
             by_at = by_at && h_slot_at_[g] % 16 == 0;

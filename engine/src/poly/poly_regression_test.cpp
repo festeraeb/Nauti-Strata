@@ -83,10 +83,15 @@ public:
     }
 
     void add_q8_0_tensor(const std::string& name, std::vector<uint64_t> dims) {
+        add_quant_tensor(name, kTypeQ8_0, 32, 34, std::move(dims));
+    }
+
+    void add_quant_tensor(const std::string& name, uint32_t ggml_type, uint64_t block_vals, size_t block_bytes,
+                          std::vector<uint64_t> dims) {
         uint64_t elems = 1;
         for (uint64_t d : dims) elems *= d;
-        const size_t bytes = (size_t) (elems / 32) * 34;
-        tensors_.push_back({name, std::move(dims), kTypeQ8_0, std::vector<uint8_t>(bytes, 0)});
+        const size_t bytes = (size_t) (elems / block_vals) * block_bytes;
+        tensors_.push_back({name, std::move(dims), ggml_type, std::vector<uint8_t>(bytes, 0)});
     }
 
     void write(const fs::path& path) const {
@@ -249,9 +254,10 @@ void write_synthetic_gemma4(const fs::path& model_path, const fs::path& draft_pa
     d.write(draft_path);
 }
 
-void write_synthetic_inkling2(const fs::path& model_path) {
+void write_synthetic_inkling2(const fs::path& model_path, bool mixed_odd_quant = false) {
     constexpr uint32_t kLayers = 3, kEmbd = 256, kVocab = 64, kFfExp = 256;
-    constexpr uint32_t kExp = 4, kUsed = 2, kHead = 2, kKv = 1, kDim = 128, kRel = 16;
+    const uint32_t kExp = mixed_odd_quant ? 3u : 4u;
+    constexpr uint32_t kUsed = 2, kHead = 2, kKv = 1, kDim = 128, kRel = 16;
     constexpr uint32_t kTaps = 4, kWin = 16, kRank = 32;
     const uint32_t swa[kLayers] = {1u, 1u, 0u};
 
@@ -330,8 +336,20 @@ void write_synthetic_inkling2(const fs::path& model_path) {
             }
         }
         m.add_f32_tensor(p + "ffn_gate_inp.weight", {kEmbd, kExp}, 0.0f);
-        m.add_q8_0_tensor(p + "ffn_gate_up_exps.weight", {kEmbd, 2 * kFfExp, kExp});
-        m.add_q8_0_tensor(p + "ffn_down_exps.weight", {kFfExp, kEmbd, kExp});
+        if (mixed_odd_quant && il == 0) {
+            // IQ2_S (type 22: 82 B/256) + IQ3_XXS (type 18: 98 B/256):
+            // With 8-byte LCM (16072), slot_bytes = 80360 (%16 == 8); 3 odd slots shift Layer 1 (Q4_K) to 8 mod 16.
+            // With 16-byte LCM (32144), slot_bytes = 96432 (%16 == 0) so every layer stays 16-byte aligned (#495, #507).
+            m.add_quant_tensor(p + "ffn_gate_up_exps.weight", 22u, 256u, 82u, {kEmbd, 2 * kFfExp, kExp});
+            m.add_quant_tensor(p + "ffn_down_exps.weight", 18u, 256u, 98u, {kFfExp, kEmbd, kExp});
+        } else if (mixed_odd_quant) {
+            // Q4_K (type 12: 144 B/256, RB%16==0): i8_mma.cuh uses 16-byte cp.async.cg.shared.global on mat base.
+            m.add_quant_tensor(p + "ffn_gate_up_exps.weight", 12u, 256u, 144u, {kEmbd, 2 * kFfExp, kExp});
+            m.add_quant_tensor(p + "ffn_down_exps.weight", 12u, 256u, 144u, {kFfExp, kEmbd, kExp});
+        } else {
+            m.add_q8_0_tensor(p + "ffn_gate_up_exps.weight", {kEmbd, 2 * kFfExp, kExp});
+            m.add_q8_0_tensor(p + "ffn_down_exps.weight", {kFfExp, kEmbd, kExp});
+        }
     }
     m.write(model_path);
 }
@@ -812,6 +830,61 @@ int main() {
             std::fprintf(stderr, "  Inkling 2 BasinKV e2e failed: %s\n", e.what());
         }
         expect(e2e_ok, "#507: Inkling 2 --basinkv (wht_int4) survives batch + small-chunk long prefill + decode");
+    }
+
+    // 7. #495 / #507: Mixed-quant MoE expert slots (IQ2_S/IQ3_XXS -> Q4_K, odd 3 experts/layer) must stay 16-byte
+    //    aligned in arena_ (so subsequent layers and mul_at / i8_mma.cuh RAW cp.async / gather_pieces stay 16B-aligned),
+    //    and dense --kv q4_0 + resize_cache() + trim_kv() stay clean across prefill and decode.
+    {
+        const fs::path mixed_model = tmp.path / "inkling2-mixed-odd-align.gguf";
+        write_synthetic_inkling2(mixed_model, /*mixed_odd_quant=*/true);
+        bool align_ok = false;
+        uint64_t exp_bytes_0 = 0, exp_bytes_1 = 0;
+        try {
+            Options o;
+            o.model = mixed_model.string();
+            o.max_context = 512;
+            o.prompt_batch = 32;
+            o.prompt_int8 = 1;
+            o.kv_format = ink_kv8_ok() ? KvFmt::kQ4_0 : KvFmt::kFp16;
+            o.draft = false;
+            o.threads = 2;
+            o.vram_reserve_mib = 0;
+            auto eng = Engine::open(o);
+            // double has 53-bit exact mantissa and 2^30 is an exact power of 2, so exp_at_ round-trips bit-exact here.
+            exp_bytes_0 = (uint64_t) std::llround(eng->cached_gib() * double(1ull << 30));
+            std::vector<int32_t> prompt(96);
+            for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = (int32_t) (i % 64);
+            // Multi-batch prefill exercises moe_rows() -> i8_mma.cuh (Q4_K at Layer 1/2 after 3 odd IQ2_S/IQ3_XXS slots)
+            for (size_t at = 0; at < prompt.size(); at += 32) {
+                eng->eval(prompt.data() + at, 32, false);
+            }
+            const int32_t dec1 = 7;
+            eng->eval(&dec1, 1, true);
+            const float* lg1 = eng->logits();
+            bool ok1 = lg1 != nullptr;
+            for (int v = 0; ok1 && v < eng->n_vocab(); ++v) ok1 = std::isfinite(lg1[v]);
+            // Exercise resize_cache() + trim_kv() + second batch prefill + decode
+            eng->resize_cache(0);
+            exp_bytes_1 = (uint64_t) std::llround(eng->cached_gib() * double(1ull << 30));
+            eng->reset();
+            (void) eng->trim_kv(32);
+            eng->eval(prompt.data(), 32, false);
+            const int32_t dec2 = 11;
+            eng->eval(&dec2, 1, true);
+            const float* lg2 = eng->logits();
+            bool ok2 = lg2 != nullptr;
+            for (int v = 0; ok2 && v < eng->n_vocab(); ++v) ok2 = std::isfinite(lg2[v]);
+            align_ok = exp_bytes_0 > 0 && (exp_bytes_0 % 16) == 0 && exp_bytes_1 > 0 && (exp_bytes_1 % 16) == 0 &&
+                       ok1 && ok2 && cudaGetLastError() == cudaSuccess;
+            if (!align_ok)
+                std::fprintf(stderr, "  exp_bytes_0=%llu (mod16=%llu) exp_bytes_1=%llu (mod16=%llu)\n",
+                             (unsigned long long) exp_bytes_0, (unsigned long long) (exp_bytes_0 % 16),
+                             (unsigned long long) exp_bytes_1, (unsigned long long) (exp_bytes_1 % 16));
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "  #495/#507 mixed-quant odd-slot alignment test failed: %s\n", e.what());
+        }
+        expect(align_ok, "#495/#507: odd IQ2_S/IQ3_XXS slots + Q4_K i8_mma + dense kv_q4_0 + resize_cache stay 16B-aligned");
     }
 
     std::printf("%d checks, %d failed\n", checks, failed);
