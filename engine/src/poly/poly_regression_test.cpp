@@ -87,6 +87,12 @@ public:
         tensors_.push_back({name, std::move(dims), kTypeF32, std::move(raw)});
     }
 
+    void add_f32_tensor_data(const std::string& name, std::vector<uint64_t> dims, const std::vector<float>& vals) {
+        std::vector<uint8_t> raw(vals.size() * sizeof(float));
+        if (!vals.empty()) std::memcpy(raw.data(), vals.data(), raw.size());
+        tensors_.push_back({name, std::move(dims), kTypeF32, std::move(raw)});
+    }
+
     void add_q8_0_tensor(const std::string& name, std::vector<uint64_t> dims, uint32_t seed = 0) {
         if (seed == 0) {
             add_quant_tensor(name, kTypeQ8_0, 32, 34, std::move(dims));
@@ -378,7 +384,7 @@ void write_synthetic_inkling2(const fs::path& model_path, bool mixed_odd_quant =
     m.write(model_path);
 }
 
-void write_synthetic_qwen4(const fs::path& model_path) {
+void write_synthetic_qwen4_nvfp4(const fs::path& model_path) {
     constexpr uint32_t kLayers = 2, kEmbd = 256, kVocab = 64, kHc = 4, kHcLr = 64, kHcDim = kHc * kEmbd;
     constexpr uint32_t kExp = 4, kUsed = 2, kFfExp = 64, kFfSh = 64;
     constexpr uint32_t kHead = 16, kKv = 2, kDim = 256, kRot = 64;
@@ -464,6 +470,120 @@ void write_synthetic_qwen4(const fs::path& model_path) {
     }
     m.write(model_path);
 }
+
+void write_synthetic_qwen4_draft(const fs::path& model_path) {
+    constexpr uint32_t kTrunk = 1, kNextn = 1, kAll = kTrunk + kNextn;
+    constexpr uint32_t kEmbd = 256, kVocab = 512, kHc = 4, kHcDim = kHc * kEmbd, kHcLr = 64;
+    constexpr uint32_t kExp = 4, kUsed = 2, kFfExp = 64, kFfShexp = 64;
+    constexpr uint32_t kHead = 2, kKv = 1, kDim = 64;
+
+    GgufBuilder m;
+    m.add_str("general.architecture", "qwen4exp");
+    m.add_u32("qwen4exp.block_count", kAll);
+    m.add_u32("qwen4exp.nextn_predict_layers", kNextn);
+    m.add_u32("qwen4exp.embedding_length", kEmbd);
+    m.add_u32("qwen4exp.vocab_size", kVocab);
+    m.add_f32("qwen4exp.attention.layer_norm_rms_epsilon", 1e-6f);
+    m.add_u32("qwen4exp.hyper_connection.count", kHc);
+    m.add_u32("qwen4exp.hyper_connection.low_rank", kHcLr);
+    m.add_u32("qwen4exp.expert_count", kExp);
+    m.add_u32("qwen4exp.expert_used_count", kUsed);
+    m.add_u32("qwen4exp.expert_feed_forward_length", kFfExp);
+    m.add_u32("qwen4exp.expert_shared_feed_forward_length", kFfShexp);
+    m.add_u32("qwen4exp.attention.head_count", kHead);
+    m.add_u32("qwen4exp.attention.head_count_kv", kKv);
+    m.add_u32("qwen4exp.attention.key_length", kDim);
+    m.add_u32("qwen4exp.attention.value_length", kDim);
+    m.add_f32("qwen4exp.rope.freq_base", 10000000.0f);
+    m.add_u32("qwen4exp.ssm.conv_kernel", 4u);
+    m.add_u32("qwen4exp.ssm.state_size", 32u);
+    m.add_u32("qwen4exp.ssm.group_count", 1u);
+    m.add_u32("qwen4exp.ssm.time_step_rank", 1u);
+    m.add_u32("qwen4exp.ssm.inner_size", 32u);
+    m.add_u32_arr("qwen4exp.attention.recurrent_layers", {0u, 0u});
+    m.add_u32_arr("qwen4exp.attention.compress_ratios", {0u, 0u});
+
+    // Non-zero constant-pattern token embeddings so hidden state entering output.weight is strictly non-zero and
+    // aligned with planted rows 17 (strongest overall) and 411 (second strongest, in upper vocab).
+    std::vector<float> emb((size_t) kVocab * kEmbd, 0.25f);
+    m.add_f32_tensor_data("token_embd.weight", {kEmbd, kVocab}, emb);
+
+    std::vector<float> out_w((size_t) kVocab * kEmbd, 0.0f);
+    for (uint32_t i = 0; i < kEmbd; ++i) {
+        out_w[(size_t) 17 * kEmbd + i] = 2.0f;    // global winner when full/prefix vocab is active
+        out_w[(size_t) 411 * kEmbd + i] = 1.25f;  // high-ID winner when 17 is absent & curated vocab includes 411
+        out_w[(size_t) 5 * kEmbd + i] = 0.40f;    // low-ID runner-up
+    }
+    m.add_f32_tensor_data("output.weight", {kEmbd, kVocab}, out_w);
+
+    auto add_gr = [&](const std::string& prefix, bool need_inject) {
+        m.add_f32_tensor(prefix + "_norm.weight", {kHcDim}, 1.0f);
+        m.add_f32_tensor(prefix + "_down.weight", {kHcDim, kHcLr}, 0.0f);
+        m.add_f32_tensor(prefix + "_up.weight", {kHcLr, kHcDim}, 0.0f);
+        if (need_inject) m.add_f32_tensor(prefix + "_inject.weight", {kHcDim, kHc}, 0.0f);
+    };
+    add_gr("output_hc", false);
+
+    for (uint32_t il = 0; il < kAll; ++il) {
+        const std::string p = "blk." + std::to_string(il) + ".";
+        add_gr(p + "hc_attn", true);
+        add_gr(p + "hc_ffn", true);
+        m.add_q8_0_tensor(p + "attn_q.weight", {kEmbd, 2u * kHead * kDim});
+        m.add_q8_0_tensor(p + "attn_k.weight", {kEmbd, kKv * kDim});
+        m.add_q8_0_tensor(p + "attn_v.weight", {kEmbd, kKv * kDim});
+        m.add_f32_tensor(p + "attn_q_norm.weight", {kDim}, 1.0f);
+        m.add_f32_tensor(p + "attn_k_norm.weight", {kDim}, 1.0f);
+        m.add_q8_0_tensor(p + "attn_output.weight", {kHead * kDim, kEmbd});
+        m.add_f32_tensor(p + "ffn_gate_inp.weight", {kEmbd, kExp}, 0.0f);
+        m.add_f32_tensor(p + "ffn_gate_inp_shexp.weight", {kEmbd}, 0.0f);
+        m.add_q8_0_tensor(p + "ffn_gate_shexp.weight", {kEmbd, kFfShexp});
+        m.add_q8_0_tensor(p + "ffn_up_shexp.weight", {kEmbd, kFfShexp});
+        m.add_q8_0_tensor(p + "ffn_down_shexp.weight", {kFfShexp, kEmbd});
+        m.add_q8_0_tensor(p + "ffn_gate_up_exps.weight", {kEmbd, 2u * kFfExp, kExp});
+        m.add_q8_0_tensor(p + "ffn_down_exps.weight", {kFfExp, kEmbd, kExp});
+    }
+    // Embedded MTP tensors on blk.1: identity-like projection from token embedding half so r_ carries positive signal
+    const std::string mp = "blk." + std::to_string(kTrunk) + ".";
+    std::vector<float> eh((size_t) kEmbd * (2u * kEmbd), 0.0f);
+    for (uint32_t i = 0; i < kEmbd; ++i) eh[(size_t) i * (2u * kEmbd) + i] = 1.0f;
+    m.add_f32_tensor_data(mp + "nextn.eh_proj.weight", {2u * kEmbd, kEmbd}, eh);
+    m.add_f32_tensor(mp + "nextn.enorm.weight", {kEmbd}, 1.0f);
+    m.add_f32_tensor(mp + "nextn.hnorm.weight", {kHcDim}, 1.0f);
+    add_gr(mp + "nextn.hc_head", false);
+    m.write(model_path);
+}
+
+struct ScopedEnv {
+    std::string key;
+    bool had = false;
+    std::string old_val;
+    ScopedEnv(const char* k, const char* v) : key(k) {
+        if (const char* cur = std::getenv(k)) {
+            had = true;
+            old_val = cur;
+        }
+        set(v);
+    }
+    ~ScopedEnv() {
+        if (had) set(old_val.c_str());
+        else unset();
+    }
+    void set(const char* v) {
+#if defined(_WIN32)
+        _putenv_s(key.c_str(), v ? v : "");
+#else
+        if (v) setenv(key.c_str(), v, 1);
+        else unsetenv(key.c_str());
+#endif
+    }
+    void unset() {
+#if defined(_WIN32)
+        _putenv_s(key.c_str(), "");
+#else
+        unsetenv(key.c_str());
+#endif
+    }
+};
 
 struct TempDir {
     fs::path path;
@@ -1002,7 +1122,7 @@ int main() {
     //    and synthetic Qwen4 E2E (dense + QSA + multi-turn + CUDA graphs + --batch 2 + --kv-resident + snapshots).
     {
         const fs::path qwen4_path = tmp.path / "qwen4.gguf";
-        write_synthetic_qwen4(qwen4_path);
+        write_synthetic_qwen4_nvfp4(qwen4_path);
 
         // Fail-fast: non-Qwen4 models must reject --kv nvfp4 clearly.
         for (const auto& [label, path] : std::vector<std::pair<const char*, fs::path>>{
@@ -1261,6 +1381,193 @@ int main() {
                 }
                 expect(fp16_ok, "NVFP4 KV: default-off (--kv fp16) path stays bit-exact deterministic");
             }
+        }
+    }
+
+    // 9. Poly.12 Qwen4 curated draft vocab + 4-bit (Q4_0) draft head: default-OFF bit-exactness, high-ID remapping,
+    //    target-head losslessness, and illegal parameter combination fast-fail checks.
+    {
+        const fs::path q4_path = tmp.path / "qwen4_synth.gguf";
+        write_synthetic_qwen4_draft(q4_path);
+        const fs::path vocab_cur = tmp.path / "curated_q4.bin";
+        const fs::path vocab_dup = tmp.path / "dup_q4.bin";
+        const fs::path vocab_oob = tmp.path / "oob_q4.bin";
+        auto write_ids = [](const fs::path& p, const std::vector<int32_t>& ids) {
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            f.write(reinterpret_cast<const char*>(ids.data()), (std::streamsize) (ids.size() * sizeof(int32_t)));
+        };
+        // Curated subset includes low IDs (including runner-up 5, excluding global winner 17) + high-ID 411
+        std::vector<int32_t> cur_ids = {0, 1, 2, 3, 4, 5, 10, 20, 300, 411, 500, 511};
+        write_ids(vocab_cur, cur_ids);
+        write_ids(vocab_dup, {0, 5, 411, 5});
+        write_ids(vocab_oob, {0, 5, 512});
+
+        auto base_q4_opts = [&]() {
+            Options o;
+            o.model = q4_path.string();
+            o.max_context = 64;
+            o.prompt_batch = 32;
+            o.graphs = false;
+            o.kv_grow = false;
+            return o;
+        };
+
+        // Ensure clean env for baseline checks
+        ScopedEnv e_vf("STRATA_QWEN4_DRAFT_VOCAB_FILE", nullptr);
+        ScopedEnv e_q4("STRATA_QWEN4_DRAFT_HEAD_Q4", nullptr);
+        ScopedEnv e_h2("STRATA_QWEN4_DRAFT_HEAD2", nullptr);
+        ScopedEnv e_dv("STRATA_POLY_DF2_VOCAB", nullptr);
+
+        // Baseline: --no-draft and default-OFF MTP must produce bit-exact identical target eval logits
+        std::vector<float> base_logits;
+        int32_t base_pick = -1;
+        int32_t base_draft = -1;
+        {
+            Options o = base_q4_opts();
+            o.draft = false;
+            auto eng = Engine::open(o);
+            const int32_t toks[2] = {1, 2};
+            eng->eval(toks, 2, true);
+            base_logits.assign(eng->logits(), eng->logits() + eng->n_vocab());
+            base_pick = most_likely(base_logits.data(), (int) base_logits.size());
+        }
+        {
+            Options o = base_q4_opts();
+            expect(o.draft_vocab_file.empty() && !o.draft_head_q4,
+                   "poly.12: draft_vocab_file and draft_head_q4 default OFF");
+            auto eng = Engine::open(o);
+            const int32_t toks[2] = {1, 2};
+            eng->eval(toks, 2, true);
+            const bool exact = std::memcmp(eng->logits(), base_logits.data(), base_logits.size() * sizeof(float)) == 0;
+            float prob = 0.f;
+            base_draft = eng->draft(base_pick, 0, &prob);
+            expect(exact && base_pick == 17 && base_draft == 17,
+                   "poly.12: default-OFF Qwen4 MTP is bit-exact with --no-draft and drafts token 17");
+        }
+
+        // Feature 1 only (--draft-vocab-file): target logits 100% bit-exact, MTP drafts high-ID token 411
+        {
+            Options o = base_q4_opts();
+            o.draft_vocab_file = vocab_cur.string();
+            auto eng = Engine::open(o);
+            const int32_t toks[2] = {1, 2};
+            eng->eval(toks, 2, true);
+            const bool exact = std::memcmp(eng->logits(), base_logits.data(), base_logits.size() * sizeof(float)) == 0;
+            float prob = 0.f;
+            const int32_t g = eng->draft(base_pick, 0, &prob);
+            expect(exact && g == 411,
+                   "poly.12: --draft-vocab-file keeps target logits bit-exact and remaps MTP draft to high-ID 411");
+        }
+
+        // Feature 2 only (--draft-head-q4): target logits 100% bit-exact, MTP Q4_0 draft head drafts token 17
+        {
+            Options o = base_q4_opts();
+            o.draft_head_q4 = true;
+            auto eng = Engine::open(o);
+            const int32_t toks[2] = {1, 2};
+            eng->eval(toks, 2, true);
+            const bool exact = std::memcmp(eng->logits(), base_logits.data(), base_logits.size() * sizeof(float)) == 0;
+            float prob = 0.f;
+            const int32_t g = eng->draft(base_pick, 0, &prob);
+            expect(exact && g == 17,
+                   "poly.12: --draft-head-q4 keeps target logits bit-exact and drafts token 17 via Q4_0 head");
+        }
+
+        // Both orthogonal features together (--draft-vocab-file + --draft-head-q4): target bit-exact, drafts 411
+        {
+            Options o = base_q4_opts();
+            o.draft_vocab_file = vocab_cur.string();
+            o.draft_head_q4 = true;
+            auto eng = Engine::open(o);
+            const int32_t toks[2] = {1, 2};
+            eng->eval(toks, 2, true);
+            const bool exact = std::memcmp(eng->logits(), base_logits.data(), base_logits.size() * sizeof(float)) == 0;
+            float prob = 0.f;
+            const int32_t g = eng->draft(base_pick, 0, &prob);
+            expect(exact && g == 411,
+                   "poly.12: --draft-vocab-file + --draft-head-q4 keeps target bit-exact and remaps Q4_0 draft to 411");
+        }
+
+        // Env var activation parity (STRATA_QWEN4_DRAFT_VOCAB_FILE + STRATA_QWEN4_DRAFT_HEAD_Q4=1)
+        {
+            ScopedEnv sv("STRATA_QWEN4_DRAFT_VOCAB_FILE", vocab_cur.string().c_str());
+            ScopedEnv sq("STRATA_QWEN4_DRAFT_HEAD_Q4", "1");
+            Options o = base_q4_opts();
+            auto eng = Engine::open(o);
+            const int32_t toks[2] = {1, 2};
+            eng->eval(toks, 2, true);
+            const bool exact = std::memcmp(eng->logits(), base_logits.data(), base_logits.size() * sizeof(float)) == 0;
+            float prob = 0.f;
+            const int32_t g = eng->draft(base_pick, 0, &prob);
+            expect(exact && g == 411,
+                   "poly.12: STRATA_QWEN4_DRAFT_VOCAB_FILE + STRATA_QWEN4_DRAFT_HEAD_Q4=1 match CLI behavior");
+        }
+
+        // Fast-fail illegal parameter combinations
+        auto expect_reject = [&](const Options& o, const char* substr, const char* label) {
+            bool rejected = false;
+            try {
+                (void) Engine::open(o);
+            } catch (const std::exception& e) {
+                rejected = std::string(e.what()).find(substr) != std::string::npos;
+                if (!rejected) std::fprintf(stderr, "  unexpected error for %s: %s\n", label, e.what());
+            }
+            expect(rejected, label);
+        };
+        {
+            Options o = base_q4_opts();
+            o.draft_vocab_file = vocab_cur.string();
+            o.draft_vocab = 128;
+            expect_reject(o, "cannot be combined with --draft-vocab",
+                          "poly.12: reject --draft-vocab-file + --draft-vocab");
+        }
+        {
+            ScopedEnv sdv("STRATA_POLY_DF2_VOCAB", "128");
+            Options o = base_q4_opts();
+            o.draft_vocab_file = vocab_cur.string();
+            expect_reject(o, "cannot be combined with STRATA_POLY_DF2_VOCAB",
+                          "poly.12: reject --draft-vocab-file + STRATA_POLY_DF2_VOCAB");
+        }
+        {
+            ScopedEnv sh2("STRATA_QWEN4_DRAFT_HEAD2", "1");
+            Options o1 = base_q4_opts();
+            o1.draft_head_q4 = true;
+            expect_reject(o1, "cannot be combined with STRATA_QWEN4_DRAFT_HEAD2=1",
+                          "poly.12: reject --draft-head-q4 + STRATA_QWEN4_DRAFT_HEAD2=1");
+            Options o2 = base_q4_opts();
+            o2.draft_vocab_file = vocab_cur.string();
+            expect_reject(o2, "cannot be combined with STRATA_QWEN4_DRAFT_HEAD2=1",
+                          "poly.12: reject --draft-vocab-file + STRATA_QWEN4_DRAFT_HEAD2=1");
+        }
+        {
+            ScopedEnv sq("STRATA_QWEN4_DRAFT_HEAD_Q4", "2");
+            Options o = base_q4_opts();
+            expect_reject(o, "expected 0 or 1", "poly.12: reject invalid STRATA_QWEN4_DRAFT_HEAD_Q4=2");
+        }
+        {
+            Options o1 = base_q4_opts();
+            o1.draft_vocab_file = (tmp.path / "does_not_exist.bin").string();
+            expect_reject(o1, "cannot open draft vocabulary file", "poly.12: reject missing --draft-vocab-file");
+            Options o2 = base_q4_opts();
+            o2.draft_vocab_file = vocab_dup.string();
+            expect_reject(o2, "duplicate token id", "poly.12: reject duplicate IDs in --draft-vocab-file");
+            Options o3 = base_q4_opts();
+            o3.draft_vocab_file = vocab_oob.string();
+            expect_reject(o3, "out-of-range token id", "poly.12: reject out-of-range IDs in --draft-vocab-file");
+        }
+        {
+            Options o1;
+            o1.model = gemma_path.string();
+            o1.max_context = 64;
+            o1.prompt_batch = 32;
+            o1.graphs = false;
+            o1.kv_grow = false;
+            o1.draft_head_q4 = true;
+            expect_reject(o1, "supported only for qwen4exp", "poly.12: reject --draft-head-q4 on non-qwen4exp");
+            Options o2 = o1;
+            o2.draft_head_q4 = false;
+            o2.draft_vocab_file = vocab_cur.string();
+            expect_reject(o2, "supported only for qwen4exp", "poly.12: reject --draft-vocab-file on non-qwen4exp");
         }
     }
 

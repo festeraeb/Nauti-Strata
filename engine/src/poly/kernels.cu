@@ -5661,3 +5661,5 @@ void coreset_mask(float* logits, int n_expert, int n_used, int rows, float share
 }
 
 }  // namespace strata::poly
+
+#include "draft_head_q4.cuh"

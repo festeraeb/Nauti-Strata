@@ -4244,6 +4244,12 @@ void Engine::load(const Options& o) {
     }
 #endif
     load_geometry();
+    {
+        const MetaValue* ga = gg_->get("general.architecture");
+        const bool is_qwen4 = ga && ga->s == "qwen4exp";
+        if ((!opt_.draft_vocab_file.empty() || opt_.draft_head_q4) && !is_qwen4)
+            throw std::runtime_error("--draft-vocab-file and --draft-head-q4 are supported only for qwen4exp");
+    }
 #if defined(STRATA_GPU_METAL)
     std::fprintf(stderr, "strata-poly: Metal optimize=%s memory=%s kv=%s\n",
                  opt_.metal_optimize ? "on" : "off", opt_.metal_balanced ? "balanced" : "legacy",
