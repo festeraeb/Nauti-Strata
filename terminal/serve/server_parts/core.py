@@ -378,7 +378,12 @@ def _line_state(line: str, fence: str, span: int) -> tuple[bool, bool]:
                 prev_word = i > 0 and _ascii_word(line[i - 1])
                 next_word = i + 1 < n and _ascii_word(line[i + 1])
                 if sq:
-                    if not (prev_word and next_word):
+                    bs = 0
+                    k = i - 1
+                    while k >= 0 and line[k] == "\\":
+                        bs += 1
+                        k -= 1
+                    if bs % 2 == 0 and not (prev_word and next_word):
                         sq = False
                 elif not prev_word:
                     sq = True
@@ -485,6 +490,18 @@ def tool_retry_note(reason: str, names: list[str], declared: list[str], near: st
             "or answer in plain text if no tool is needed.")
 
 
+def _partial_opener_start(text: str) -> int:
+    """Index of a trailing proper prefix of `<tool_call>` or `<function=` in `text`, or -1."""
+    k = text.rfind("<")
+    if k < 0:
+        return -1
+    tail = text[k:]
+    if ((len(tail) < len(CALL_START) and CALL_START.startswith(tail))
+            or (len(tail) < len(FUNC_START) and FUNC_START.startswith(tail))):
+        return k
+    return -1
+
+
 class ToolMarkupHold:
     """(a) The answer's text from a tool-call opener (at a line start, or an inline `<tool_call>` outside code and
     quotes) is held back until the reply goes on past the block (then it is sent as it is) or ends in it (then the
@@ -497,6 +514,7 @@ class ToolMarkupHold:
         self.text = ""
         self.closed = False                             # a closer (`</tool_call>` / `</function>`) is in the held text
         self._inline_pending = False                    # an inline `<tool_call>` waiting for its first non-space follower
+        self._tag_buf = ""                              # trailing partial `<tool_call>` / `<function=` split across chunks
         self.sent: list[str] = []
         self._fence = ""                                # open ``` / ~~~ fence in sent text
         self._span = 0                                  # open inline backtick span carried from a previous sent line
@@ -557,7 +575,7 @@ class ToolMarkupHold:
     def push(self, evs: list) -> list:
         if not evs:
             return evs
-        if not self.held and len(evs) == 1:
+        if not self.held and not self._tag_buf and len(evs) == 1:
             ev = evs[0]
             if ev.kind == "content":
                 text = ev.text or ""
@@ -582,8 +600,20 @@ class ToolMarkupHold:
                     else:
                         out += self.release()
             if not self.held:
+                if self._tag_buf:
+                    if not text:
+                        continue
+                    text = self._tag_buf + text
+                    self._tag_buf = ""
+                    ev = Event("content", text)
                 p, inline = self._opener(text) if self.armed and text else (-1, False)
                 if p < 0:
+                    k = _partial_opener_start(text) if self.armed and text else -1
+                    if k >= 0:
+                        if k:
+                            out.append(self._send(Event("content", text[:k])))
+                        self._tag_buf = text[k:]
+                        continue
                     out.append(self._send(ev))
                     continue
                 if p:
@@ -595,16 +625,22 @@ class ToolMarkupHold:
             if not self.closed:                         # (until a closer arrives the block is open: held, no scan)
                 near = self.text[-(len(text) + len(CALL_END)):]
                 self.closed = CALL_END in near or FUNC_END in near
-            if self.closed and text.strip() and dead_markup_tail(self.text) is None:
+            if (self.closed and text.strip() and dead_markup_tail(self.text) is None
+                    and _partial_opener_start(self.text) < 0):
                 out += self.release()                   # text after the block: the reply goes on
         return out
 
     def release(self) -> list:
+        out = []
+        if self._tag_buf:
+            buf, self._tag_buf = self._tag_buf, ""
+            out.append(self._send(Event("content", buf)))
         evs, self.held, self.text, self.closed, self._inline_pending = self.held, [], "", False, False
-        return [self._send(ev) for ev in evs]
+        out.extend(self._send(ev) for ev in evs)
+        return out
 
     def drop(self) -> str:
-        text, self.held, self.text, self.closed, self._inline_pending = self.text, [], "", False, False
+        text, self.held, self.text, self.closed, self._inline_pending, self._tag_buf = self.text, [], "", False, False, ""
         return text
 
     def reply_text(self) -> str:

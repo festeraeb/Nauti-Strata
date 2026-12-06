@@ -1488,6 +1488,32 @@ int main() {
                    "poly.12: --draft-vocab-file + --draft-head-q4 keeps target bit-exact and remaps Q4_0 draft to 411");
         }
 
+        // All three poly.12 Qwen4 features stacked (--kv nvfp4 + --draft-vocab-file + --draft-head-q4 + CUDA graphs)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        {
+            int dev = 0, major = 0;
+            if (cudaGetDevice(&dev) == cudaSuccess &&
+                cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major >= 8) {
+                Options o = base_q4_opts();
+                o.graphs = true;
+                o.kv_format = KvFmt::kNvfp4;
+                o.draft_vocab_file = vocab_cur.string();
+                o.draft_head_q4 = true;
+                auto eng = Engine::open(o);
+                const int32_t toks[2] = {1, 2};
+                eng->eval(toks, 2, true);
+                const int32_t pick = most_likely(eng->logits(), eng->n_vocab());
+                float prob = 0.f;
+                const int32_t g0 = eng->draft(pick, 0, &prob);
+                const int32_t next_tok = pick;
+                eng->eval(&next_tok, 1, true);
+                const int32_t g1 = eng->draft(most_likely(eng->logits(), eng->n_vocab()), 0, &prob);
+                expect(pick == base_pick && g0 == 411 && g1 == 411 && std::isfinite(eng->logits()[pick]),
+                       "poly.12: --kv nvfp4 + --draft-vocab-file + --draft-head-q4 + graphs stack cleanly");
+            }
+        }
+#endif
+
         // Env var activation parity (STRATA_QWEN4_DRAFT_VOCAB_FILE + STRATA_QWEN4_DRAFT_HEAD_Q4=1)
         {
             ScopedEnv sv("STRATA_QWEN4_DRAFT_VOCAB_FILE", vocab_cur.string().c_str());

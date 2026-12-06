@@ -95,7 +95,9 @@ __device__ __forceinline__ float dhq4_block_max_f32(float x, float* part) {
         part[0] = m;
     }
     __syncthreads();
-    return part[0];
+    const float res = part[0];
+    __syncthreads();
+    return res;
 }
 
 __device__ __forceinline__ float dhq4_block_sum_f32(float x, float* part) {
@@ -109,7 +111,9 @@ __device__ __forceinline__ float dhq4_block_sum_f32(float x, float* part) {
         part[0] = s;
     }
     __syncthreads();
-    return part[0];
+    const float res = part[0];
+    __syncthreads();
+    return res;
 }
 
 // Dequantize one 32-element block `b` of row `src_r` from any supported GGUF format into `v[32]`.
@@ -352,7 +356,7 @@ __global__ void __launch_bounds__(256) dhq4_gemv_k2048_c1_kernel(const uint4* __
     uint16_t h0[kRowsPerWarp], h1[kRowsPerWarp];
 #pragma unroll
     for (int u = 0; u < kRowsPerWarp; ++u) {
-        const int64_t r = min(row0 + u, n_rows - 1);
+        const int64_t r = (row0 + u < n_rows) ? (row0 + u) : (n_rows - 1);
         w0[u] = dhq4_ldg(codes_u4 + (size_t) r * kNb + lane);
         w1[u] = dhq4_ldg(codes_u4 + (size_t) r * kNb + 32 + lane);
         h0[u] = dhq4_ldg(scales + (size_t) r * kNb + lane);

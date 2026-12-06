@@ -3355,7 +3355,7 @@ bool Engine::mind_card_vram(bool allow_grow) {
     // buffers are mapped (take_prompt() manages its own quarter-reserve margin and lend_prompt() gives
     // them back after prefill), and rate-limit before touching OnCard, kv_step_bytes, or cudaMemGetInfo.
     if (!allow_grow) {
-        if (prompt_lends_ && (!prompt_lent_ || !work_lent_)) return false;
+        if (prompt_lends_ && !all_cached() && (!prompt_lent_ || (work_map_.base && !work_lent_))) return false;
         constexpr int64_t kMidGenVramPollIntervalMs = 500;
         const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();

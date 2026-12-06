@@ -19,8 +19,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve import frontend  # noqa: E402
-from serve.frontend import ChatTemplate, OutputParser  # noqa: E402
-from serve.server import (ByteTokenizer, MockEngine, Service, ToolMarkupHold, closest_declared,  # noqa: E402
+from serve.frontend import ChatTemplate, Event, OutputParser  # noqa: E402
+from serve.server import (ByteTokenizer, MockEngine, Service, StopMatcher, ToolMarkupHold, closest_declared,  # noqa: E402
                           dead_markup_tail, markup_names, serve)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -241,6 +241,7 @@ class ReportShapes(unittest.TestCase):
             "The tag is `<tool_call>`",
             'The tag is "<tool_call><function=exec>"',
             "The tag is '<tool_call><function=exec>'",
+            "print('don\\'t <tool_call><function=exec></function></tool_call>')",
             "标签是“<tool_call><function=exec>”",
             "I'll use a <tool_call> block to run it.",
             "The opening tag is <tool_call>.",
@@ -267,6 +268,51 @@ class ReportShapes(unittest.TestCase):
         out, hold = run_hold(raw, 1)
         self.assertFalse(hold.held)
         self.assertEqual("".join(e.text for e in out if e.kind == "content"), raw)
+
+    def test_split_opener_chunks_and_stop_matcher_hold_without_leaking(self):
+        # Direct hold split across `<tool_call>` boundary (e.g. StopMatcher([">>>"]) holding trailing `>`)
+        hold = ToolMarkupHold(True)
+        out = hold.push([Event("content", "好的。<tool_")])
+        out += hold.push([Event("content", "call><function=exec><parameter=command>ls</parameter></function></tool_call>")])
+        self.assertEqual("".join(e.text for e in out if e.kind == "content"), "好的。")
+        self.assertTrue(hold.held)
+        self.assertEqual(hold.text, "<tool_call><function=exec><parameter=command>ls</parameter></function></tool_call>")
+
+        # False-alarm partial `<tool_` followed by prose, and EOF trailing `<tool_` flushed on release()
+        hold2 = ToolMarkupHold(True)
+        out2 = hold2.push([Event("content", "Use <tool_")])
+        out2 += hold2.push([Event("content", "box and <")])
+        out2 += hold2.release()
+        self.assertFalse(hold2.held)
+        self.assertEqual("".join(e.text for e in out2 if e.kind == "content"), "Use <tool_box and <")
+        self.assertEqual(hold2.reply_text(), "Use <tool_box and <")
+
+        # Parser + StopMatcher([">>>"]) + ToolMarkupHold pipeline
+        raw = "好的。<tool_call><function=exec><parameter=command>ls</parameter></function></tool_call>\n"
+        p = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, recover=True, declared_only=True, compact_think=True)
+        stops = StopMatcher([">>>"])
+        hold3, out3 = ToolMarkupHold(True), []
+        for ch in raw:
+            evs = []
+            for e in p.feed(ch):
+                if e.kind == "content":
+                    t = stops.push(e.text)
+                    if t:
+                        evs.append(Event("content", t))
+                else:
+                    evs.append(e)
+            out3 += hold3.push(evs)
+        for e in p.finish("stop"):
+            if e.kind == "content":
+                t = stops.push(e.text)
+                if t:
+                    out3 += hold3.push([Event("content", t)])
+            else:
+                out3 += hold3.push([e])
+        self.assertEqual("".join(e.text for e in out3 if e.kind == "content"), "好的。")
+        self.assertTrue(hold3.held)
+        self.assertEqual(hold3.text, raw[len("好的。"):])
+        self.assertIsNotNone(dead_markup_tail(hold3.text))
 
 
 class Scripted(MockEngine):
@@ -537,6 +583,26 @@ class ServerRetry(unittest.TestCase):
         self.assertEqual(len(self.engine.prompts), 1)
         self.assertEqual(b["choices"][0]["message"]["content"], "我来查看一下。" + dead)
         self.assertEqual(b["strata_unread_tool_markup"], {"reason": "unreadable", "chars": len(dead)})
+
+    def test_streaming_retry_holds_opener_split_by_stop_matcher(self):
+        good = call("pwsh", command="ls")
+        for first, stop in (
+            ("plan</think>我来查看一下。<tool_call>\n<function=pw", [">>>"]),
+            ("plan</think>我来查看一下。<tool_call><function=exec><parameter=command>ls", [">>>"]),
+        ):
+            with self.subTest(first=first, stop=stop):
+                self.start([first, good], template=QWEN4_TPL)
+                raw = self.chat(stream=True, stop=stop)
+                self.assertEqual(len(self.engine.prompts), 2)
+                self.assertNotIn("<tool_call", raw)
+                self.assertNotIn("exec", raw)
+                chunks = [json.loads(x[6:]) for x in raw.splitlines() if x.startswith("data: {")]
+                text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks if c["choices"])
+                names = [tc["function"]["name"] for c in chunks if c["choices"]
+                         for tc in (c["choices"][0]["delta"].get("tool_calls") or [])
+                         if (tc.get("function") or {}).get("name")]
+                self.assertEqual(text, "我来查看一下。")
+                self.assertEqual(names, ["pwsh"])
 
 
 if __name__ == "__main__":
