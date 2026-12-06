@@ -371,12 +371,10 @@ private:
     bool basinkv_on() const noexcept { return opt_.basinkv; }
     std::unique_ptr<BasinKvPool> basinkv_;
     std::vector<int32_t> basin_layer_of_;   ///< slots_ index -> BasinKvPool layer index (-1 for SWA slots)
-    uint16_t* basin_prefill_k_ = nullptr;   ///< temporary 1-layer F16 NHD prefill materialization buffer
-    uint16_t* basin_prefill_v_ = nullptr;
-    int32_t basin_prefill_rows_ = 0;
-    size_t basin_prefill_cut_ = 0;          ///< VRAM temporarily borrowed from expert cache during long prefill
-    void ensure_basin_prefill(int32_t total_rows);
-    void free_basin_prefill();
+    uint16_t* basin_stage_k_ = nullptr;     ///< fixed-size F16 NHD chunk stage for BasinKV long prefill
+    uint16_t* basin_stage_v_ = nullptr;
+    float* basin_ml_ = nullptr;             ///< [rows_ * n_head_ * 2] online-softmax (m, l) scratch
+    int32_t basin_stage_rows_ = 0;
 };
 
 }  // namespace strata::poly

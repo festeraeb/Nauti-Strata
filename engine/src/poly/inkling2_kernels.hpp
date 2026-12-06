@@ -339,6 +339,14 @@ struct InkAttn {
     const long long* hot_eff_pos = nullptr;
     const int32_t* hot_slot_blk = nullptr;
     int hot_cap = 0;
+    /// Chunked online-softmax BasinKV prefill (ink_attend_chunk()): keys/vals hold rows [chunk_start, chunk_end)
+    /// at local indices 0..(chunk_end - chunk_start - 1), and chunk_ml ([rows * n_head * 2] floats) carries the
+    /// running (m, l) state across chunks.  Leave null/false for stock dense attention (byte-identical path).
+    float* chunk_ml = nullptr;
+    int64_t chunk_start = 0;
+    int64_t chunk_end = 0;
+    bool chunk_first = false;
+    bool chunk_last = false;
 };
 void ink_attend(const InkAttn& a, void* stream);
 /// ink_attend() of a.rows tokens of different sequences: token t over keys[t] and vals[t] (a.keys and a.vals are not
@@ -366,6 +374,11 @@ bool ink_attend_batch(const InkAttn& a, void* stream);
 /// change no bit (poly_ink_flash_test compares them); anything else, the size ink_flash_tokens() picks.  The other
 /// kernels ink_attend_batch() may take ignore it.  CUDA and HIP only (Metal has its own ink_attend_batch()).
 bool ink_attend_batch_rows(const InkAttn& a, void* stream, int tokens);
+#if !defined(STRATA_GPU_METAL)
+/// Chunked online-softmax attention over materialized FP16 KV rows [a.chunk_start, a.chunk_end) for BasinKV long
+/// prefill (any a.rows >= 1; uses ink_fast_kernel on Ampere+ when eligible and a warp-level fallback otherwise).
+void ink_attend_chunk(const InkAttn& a, void* stream);
+#endif
 /// The rows a block ink_flash_kernel takes for this call on the current card, by how its blocks fill the
 /// multiprocessors' last wave: 64, 48 or 32 (STRATA_INK_FLASH_TOKENS=64/48/32 fixes it).  0 where the call goes
 /// elsewhere: attend_batch(), Turing's kernel, LEAN (sm_80), STRATA_FAST_ATTN's kernel, HIP.

@@ -1997,6 +1997,15 @@ void Inkling2::alloc_caches() {
         basinkv_ = std::make_unique<BasinKvPool>();
         basinkv_->init(cfg);
         const BasinKvFootprint fp = basinkv_->footprint();
+        if (!basin_stage_k_) {
+            const int32_t ctx_aligned = std::max<int32_t>(64, (int32_t) ((opt_.max_context + 63) / 64 * 64));
+            const int32_t rows_aligned = std::max<int32_t>(2048, ((rows_ + 63) / 64) * 64);
+            basin_stage_rows_ = std::min<int32_t>(ctx_aligned, rows_aligned);
+            const size_t f16_row = (size_t) n_kv_ * (size_t) head_dim_ * sizeof(uint16_t);
+            basin_stage_k_ = (uint16_t*) dmalloc((size_t) basin_stage_rows_ * f16_row, "BasinKV prefill stage K");
+            basin_stage_v_ = (uint16_t*) dmalloc((size_t) basin_stage_rows_ * f16_row, "BasinKV prefill stage V");
+            basin_ml_ = (float*) dmalloc(2 * (size_t) rows_ * (size_t) n_head_ * sizeof(float), "BasinKV prefill ml");
+        }
         std::fprintf(stderr,
                      "BasinKV (Inkling2): %d global slots, hot=%d tok (sink=%d sparse=%d local=%d, B=%d), cap=%d, "
                      "index=%s(a=%.2f b=%.2f), host=%s, UVA=%s | GPU=%.1f MiB (hot=%.1f idx=%.1f meta=%.1f), "
@@ -2161,57 +2170,11 @@ Inkling2::Inkling2() = default;
 Inkling2::~Inkling2() {
     if (bell_pending_) bell_unwind();
     if (st_) cudaStreamSynchronize(cs(st_));
-    if (basin_prefill_k_) cudaFree(basin_prefill_k_);
-    if (basin_prefill_v_) cudaFree(basin_prefill_v_);
-    basin_prefill_k_ = basin_prefill_v_ = nullptr;
-    basin_prefill_rows_ = 0;
     basinkv_.reset();
     if (side_) cudaStreamSynchronize(cs(side_));
     for (void* e : {side_go_, side_done_})
         if (e) cudaEventDestroy((cudaEvent_t) e);
     if (side_) cudaStreamDestroy(cs(side_));
-}
-
-void Inkling2::ensure_basin_prefill(int32_t total_rows) {
-    if (total_rows <= basin_prefill_rows_ && basin_prefill_k_ && basin_prefill_v_) return;
-    if (basin_prefill_k_ || basin_prefill_v_) {
-        ck(cudaStreamSynchronize(cs(st_)), "basinkv resize prefill");
-        if (basin_prefill_k_) cudaFree(basin_prefill_k_);
-        if (basin_prefill_v_) cudaFree(basin_prefill_v_);
-        basin_prefill_k_ = basin_prefill_v_ = nullptr;
-        basin_prefill_rows_ = 0;
-    }
-    const size_t half_bytes = (size_t) total_rows * (size_t) n_kv_ * (size_t) head_dim_ * sizeof(uint16_t);
-    const size_t want_bytes = 2 * half_bytes;
-#if !defined(STRATA_GPU_METAL)
-    size_t free_b = 0, total_b = 0;
-    if (exp_ && vmm_ && !pool_on_ && cached_ > 0 && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
-        const size_t margin = size_t(192) << 20;
-        if (free_b < want_bytes + margin) {
-            const size_t had = arena_.mapped;
-            shrink_cache(want_bytes + margin - free_b);
-            if (had > arena_.mapped) basin_prefill_cut_ += had - arena_.mapped;
-        }
-    }
-#endif
-    ck(cudaMalloc(&basin_prefill_k_, half_bytes), "BasinKV prefill scratch K");
-    ck(cudaMalloc(&basin_prefill_v_, half_bytes), "BasinKV prefill scratch V");
-    basin_prefill_rows_ = total_rows;
-}
-
-void Inkling2::free_basin_prefill() {
-    if (!basin_prefill_k_ && !basin_prefill_v_) return;
-    ck(cudaStreamSynchronize(cs(st_)), "basinkv free prefill");
-    if (basin_prefill_k_) cudaFree(basin_prefill_k_);
-    if (basin_prefill_v_) cudaFree(basin_prefill_v_);
-    basin_prefill_k_ = basin_prefill_v_ = nullptr;
-    basin_prefill_rows_ = 0;
-#if !defined(STRATA_GPU_METAL)
-    if (basin_prefill_cut_ > 0 && exp_ && vmm_ && !pool_on_) {
-        grow_cache(basin_prefill_cut_, true);
-        basin_prefill_cut_ = 0;
-    }
-#endif
 }
 
 void Inkling2::fork() {
@@ -3125,7 +3088,6 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             ink_attend(a, st_);
             basinkv_->submit_lookahead_graph_f32(bl_basin, q_, st_);
         } else if (n == 1) {
-            if (basin_prefill_k_) free_basin_prefill();
             basinkv_->append_decode_token_f32(bl_basin, k_, v_, (int32_t) pos_, st_);
             a.keys = hk;
             a.vals = hv;
@@ -3140,34 +3102,49 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             basinkv_->append_prefill_chunk_f32(bl_basin, k_, v_, (int32_t) pos_, n, st_);
             const bool long_prefill = (pos_ + n > res);
             if (long_prefill) {
-                const int32_t total_kv = (int32_t) (pos_ + n);
-                ensure_basin_prefill(total_kv);
-                basinkv_->materialize_range_f16(bl_basin, 0, total_kv, basin_prefill_k_, basin_prefill_v_, st_);
-                a.keys = basin_prefill_k_;
-                a.vals = basin_prefill_v_;
+#if !defined(STRATA_GPU_METAL)
+                // Stream exact full-context attention in fixed-size materialized chunks (online softmax):
+                // zero dynamic cudaMalloc and zero mid-run expert-cache shrink/grow.
+                const int64_t total_kv = pos_ + n;
+                for (int64_t r0 = 0; r0 < total_kv; r0 += basin_stage_rows_) {
+                    const int32_t m = (int32_t) std::min<int64_t>(total_kv - r0, basin_stage_rows_);
+                    basinkv_->materialize_range_f16(bl_basin, (int32_t) r0, m, basin_stage_k_, basin_stage_v_, st_);
+                    InkAttn ca = a;
+                    ca.keys = basin_stage_k_;
+                    ca.vals = basin_stage_v_;
+                    ca.chunk_ml = basin_ml_;
+                    ca.chunk_start = r0;
+                    ca.chunk_end = r0 + m;
+                    ca.chunk_first = (r0 == 0);
+                    ca.chunk_last = (r0 + m >= total_kv);
+                    ink_attend_chunk(ca, st_);
+                }
+#else
+                throw std::logic_error("Inkling 2 BasinKV long prefill is not supported on Metal");
+#endif
             } else {
                 a.keys = hk;
                 a.vals = hv;
-            }
-            if (n >= kStageRows && ink_attend_batch(a, st_)) {
-            } else if (n >= kStageRows) {
-                AttnBias bias;
-                bias.r = rr_;
-                bias.sink = sink_;
-                bias.table = fp(B.rel_bias);
-                bias.n_rel = n_rel_;
-                bias.extent = B.extent;
-                ck(cudaMemsetAsync(zeros_, 0, (size_t) n_head_ * sizeof(float), cs(st_)), "attention");
-                attend_batch(blas_, q_, a.keys, a.vals, pos_, n, score_, score_n_, awork_,
-                             att_, head_dim_, n_head_, n_kv_, a.scale, st_, 0, 0, false, Kvq8{}, Kvq8{},
-                             nullptr, nullptr, 0, zeros_, nullptr, &bias);
-                ink_mul_sigmoid(att_, gate_, (size_t) n * hq, st_);
-            } else {
-                if (n <= kConvFew) {
-                    a.q8 = xqo_;
-                    att_q8 = true;
+                if (n >= kStageRows && ink_attend_batch(a, st_)) {
+                } else if (n >= kStageRows) {
+                    AttnBias bias;
+                    bias.r = rr_;
+                    bias.sink = sink_;
+                    bias.table = fp(B.rel_bias);
+                    bias.n_rel = n_rel_;
+                    bias.extent = B.extent;
+                    ck(cudaMemsetAsync(zeros_, 0, (size_t) n_head_ * sizeof(float), cs(st_)), "attention");
+                    attend_batch(blas_, q_, a.keys, a.vals, pos_, n, score_, score_n_, awork_,
+                                 att_, head_dim_, n_head_, n_kv_, a.scale, st_, 0, 0, false, Kvq8{}, Kvq8{},
+                                 nullptr, nullptr, 0, zeros_, nullptr, &bias);
+                    ink_mul_sigmoid(att_, gate_, (size_t) n * hq, st_);
+                } else {
+                    if (n <= kConvFew) {
+                        a.q8 = xqo_;
+                        att_q8 = true;
+                    }
+                    ink_attend(a, st_);
                 }
-                ink_attend(a, st_);
             }
             if (long_prefill) {
                 const float* q_last = q_ + (size_t) (n - 1) * hq;
@@ -3698,7 +3675,6 @@ int Inkling2::head_key(int il, int n) const {
 
 void Inkling2::on_reset() {
     if (basinkv_) basinkv_->reset_all(st_);
-    free_basin_prefill();
 }
 
 void Inkling2::on_keep_truncate(int64_t new_pos, int, int) {
@@ -3711,7 +3687,6 @@ bool Inkling2::can_record(int n) const {
 }
 
 void Inkling2::on_before_capture() {
-    if (basin_prefill_k_ || basin_prefill_v_) free_basin_prefill();
     if (basinkv_) basinkv_->join_all_pending(st_);
 }
 
@@ -3720,7 +3695,6 @@ void Inkling2::on_end_capture() {
 }
 
 void Inkling2::on_graph_launch() {
-    if (basin_prefill_k_ || basin_prefill_v_) free_basin_prefill();
     if (basinkv_) {
         basinkv_->join_all_pending(st_);
         basinkv_->mark_device_state_dirty();

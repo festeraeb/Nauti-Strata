@@ -614,6 +614,206 @@ int main() {
         expect(valid_all_ban, "#436: all-banned softmax falls back cleanly without NaN/UB");
     }
 
+    // 6. #507: Inkling 2 chunked online-softmax BasinKV prefill (ink_attend_chunk) exactness & end-to-end long prefill.
+    {
+        auto f32_to_f16 = [](float x) -> uint16_t {
+            uint32_t u = 0;
+            std::memcpy(&u, &x, 4);
+            const uint32_t sign = (u >> 16) & 0x8000u;
+            const int exp = (int) ((u >> 23) & 0xFFu) - 127 + 15;
+            uint32_t mant = u & 0x7FFFFFu;
+            if (exp <= 0) return (uint16_t) sign;
+            if (exp >= 31) return (uint16_t) (sign | 0x7C00u);
+            return (uint16_t) (sign | ((uint32_t) exp << 10) | ((mant + 0x1000u) >> 13));
+        };
+        auto f16_to_f32 = [](uint16_t h) -> float {
+            const uint32_t sign = (uint32_t) (h & 0x8000u) << 16;
+            const uint32_t exp = (h >> 10) & 0x1Fu;
+            const uint32_t mant = h & 0x3FFu;
+            uint32_t u = sign;
+            if (exp == 0) {
+                if (mant != 0) {
+                    float f = std::ldexp((float) mant, -24);
+                    return (h & 0x8000u) ? -f : f;
+                }
+            } else if (exp == 31) {
+                u |= 0x7F800000u | (mant << 13);
+            } else {
+                u |= ((exp + 112u) << 23) | (mant << 13);
+            }
+            float f = 0.0f;
+            std::memcpy(&f, &u, 4);
+            return f;
+        };
+
+        // 6a. Multi-chunk ink_attend_chunk() against FP64 reference for both n=25 (Ampere+ tensor-core fast path)
+        //     and n=7 (warp fallback path), with non-multiple total_kv=205, chunk_size=64, rel_bias, sink, and gate.
+        auto check_chunked = [&](int n_rows, int64_t pos, float tol) -> bool {
+            constexpr int kHead = 6, kKv = 2, kDim = 128, kRel = 16, kExt = 96, kChunk = 64;
+            const int64_t total_kv = pos + n_rows;
+            const float scale = 1.0f / std::sqrt((float) kDim);
+            auto det = [](int64_t idx, float amp) -> float {
+                const uint64_t h = (uint64_t) idx * 6364136223846793005ULL + 1442695040888963407ULL;
+                return amp * ((float) ((int) ((h >> 33) & 0xFFFFu) - 32768) / 32768.0f);
+            };
+            std::vector<float> hq((size_t) n_rows * kHead * kDim);
+            std::vector<float> hr((size_t) n_rows * kHead * kRel);
+            std::vector<float> hsink((size_t) n_rows * kHead);
+            std::vector<float> hgate((size_t) n_rows * kHead * kDim);
+            std::vector<float> hrb((size_t) kExt * kRel);
+            std::vector<uint16_t> hk((size_t) total_kv * kKv * kDim);
+            std::vector<uint16_t> hv((size_t) total_kv * kKv * kDim);
+            for (size_t i = 0; i < hq.size(); ++i) hq[i] = det((int64_t) i + 1, 0.8f);
+            for (size_t i = 0; i < hr.size(); ++i) hr[i] = det((int64_t) i + 100001, 0.5f);
+            for (size_t i = 0; i < hsink.size(); ++i) hsink[i] = det((int64_t) i + 200001, 1.5f);
+            for (size_t i = 0; i < hgate.size(); ++i) hgate[i] = det((int64_t) i + 300001, 1.2f);
+            for (size_t i = 0; i < hrb.size(); ++i) hrb[i] = det((int64_t) i + 400001, 0.4f);
+            for (size_t i = 0; i < hk.size(); ++i) hk[i] = f32_to_f16(det((int64_t) i + 500001, 0.8f));
+            for (size_t i = 0; i < hv.size(); ++i) hv[i] = f32_to_f16(det((int64_t) i + 900001, 0.8f));
+
+            // FP64 reference matching Inkling 2 attention (with virtual score-0 sink term and output sigmoid gate).
+            std::vector<float> ref(hq.size(), 0.0f);
+            const int per = kHead / kKv;
+            for (int t = 0; t < n_rows; ++t) {
+                const int64_t own = pos + t;
+                for (int h = 0; h < kHead; ++h) {
+                    const int g = h / per;
+                    const size_t th = (size_t) t * kHead + h;
+                    std::vector<double> sc((size_t) own + 1, 0.0);
+                    double mx = 0.0;   // virtual sink term has score 0
+                    for (int64_t key = 0; key <= own; ++key) {
+                        double dot = 0.0;
+                        for (int d = 0; d < kDim; ++d)
+                            dot += (double) hq[th * kDim + d] * (double) f16_to_f32(hk[((size_t) key * kKv + g) * kDim + d]);
+                        dot *= (double) scale;
+                        const int64_t dist = own - key;
+                        if (dist < kExt) {
+                            for (int q = 0; q < kRel; ++q)
+                                dot += (double) hr[th * kRel + q] * (double) hrb[(size_t) dist * kRel + q];
+                        }
+                        dot -= (double) hsink[th];
+                        sc[(size_t) key] = dot;
+                        if (dot > mx) mx = dot;
+                    }
+                    double denom = std::exp(0.0 - mx);
+                    std::vector<double> acc(kDim, 0.0);
+                    for (int64_t key = 0; key <= own; ++key) {
+                        const double w = std::exp(sc[(size_t) key] - mx);
+                        denom += w;
+                        for (int d = 0; d < kDim; ++d)
+                            acc[(size_t) d] += w * (double) f16_to_f32(hv[((size_t) key * kKv + g) * kDim + d]);
+                    }
+                    for (int d = 0; d < kDim; ++d) {
+                        const double sg = 1.0 / (1.0 + std::exp(-(double) hgate[th * kDim + d]));
+                        ref[th * kDim + d] = (float) ((acc[(size_t) d] / denom) * sg);
+                    }
+                }
+            }
+
+            float *dq = nullptr, *dr = nullptr, *dsink = nullptr, *dgate = nullptr, *drb = nullptr;
+            float *dout = nullptr, *dml = nullptr;
+            uint16_t *dk = nullptr, *dv = nullptr;
+            const size_t chunk_kv = (size_t) kChunk * kKv * kDim * sizeof(uint16_t);
+            cudaMalloc(&dq, hq.size() * sizeof(float));
+            cudaMalloc(&dr, hr.size() * sizeof(float));
+            cudaMalloc(&dsink, hsink.size() * sizeof(float));
+            cudaMalloc(&dgate, hgate.size() * sizeof(float));
+            cudaMalloc(&drb, hrb.size() * sizeof(float));
+            cudaMalloc(&dout, hq.size() * sizeof(float));
+            cudaMalloc(&dml, 2 * (size_t) n_rows * kHead * sizeof(float));
+            cudaMalloc(&dk, chunk_kv);
+            cudaMalloc(&dv, chunk_kv);
+            cudaMemcpy(dq, hq.data(), hq.size() * sizeof(float), cudaMemcpyHostToDevice);
+            cudaMemcpy(dr, hr.data(), hr.size() * sizeof(float), cudaMemcpyHostToDevice);
+            cudaMemcpy(dsink, hsink.data(), hsink.size() * sizeof(float), cudaMemcpyHostToDevice);
+            cudaMemcpy(dgate, hgate.data(), hgate.size() * sizeof(float), cudaMemcpyHostToDevice);
+            cudaMemcpy(drb, hrb.data(), hrb.size() * sizeof(float), cudaMemcpyHostToDevice);
+
+            for (int64_t r0 = 0; r0 < total_kv; r0 += kChunk) {
+                const int m = (int) std::min<int64_t>(total_kv - r0, kChunk);
+                const size_t bytes = (size_t) m * kKv * kDim * sizeof(uint16_t);
+                cudaMemcpy(dk, hk.data() + (size_t) r0 * kKv * kDim, bytes, cudaMemcpyHostToDevice);
+                cudaMemcpy(dv, hv.data() + (size_t) r0 * kKv * kDim, bytes, cudaMemcpyHostToDevice);
+                InkAttn a;
+                a.q = dq;
+                a.r = dr;
+                a.sink = dsink;
+                a.keys = dk;
+                a.vals = dv;
+                a.rel_bias = drb;
+                a.gate = dgate;
+                a.out = dout;
+                a.pos = pos;
+                a.rows = n_rows;
+                a.n_head = kHead;
+                a.n_kv = kKv;
+                a.dim = kDim;
+                a.n_rel = kRel;
+                a.extent = kExt;
+                a.scale = scale;
+                a.chunk_ml = dml;
+                a.chunk_start = r0;
+                a.chunk_end = r0 + m;
+                a.chunk_first = (r0 == 0);
+                a.chunk_last = (r0 + m >= total_kv);
+                ink_attend_chunk(a, nullptr);
+            }
+            std::vector<float> got(hq.size(), 0.0f);
+            cudaMemcpy(got.data(), dout, got.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            const cudaError_t cerr = cudaDeviceSynchronize();
+            cudaFree(dq), cudaFree(dr), cudaFree(dsink), cudaFree(dgate), cudaFree(drb);
+            cudaFree(dout), cudaFree(dml), cudaFree(dk), cudaFree(dv);
+            if (cerr != cudaSuccess) return false;
+            float max_err = 0.0f;
+            for (size_t i = 0; i < got.size(); ++i) {
+                if (!std::isfinite(got[i])) return false;
+                max_err = std::max(max_err, std::fabs(got[i] - ref[i]));
+            }
+            if (max_err > tol)
+                std::fprintf(stderr, "  ink_attend_chunk(n=%d, pos=%lld) max_err=%g > tol=%g\n",
+                             n_rows, (long long) pos, max_err, tol);
+            return max_err <= tol;
+        };
+        expect(check_chunked(25, 180, 1e-2f),
+               "#507: ink_attend_chunk (n=25 fast path, 4 chunks, tail=13) matches FP64 reference");
+        expect(check_chunked(7, 198, 2e-3f),
+               "#507: ink_attend_chunk (n=7 warp fallback, 4 chunks, tail=13) matches FP64 reference");
+
+        // 6b. End-to-end synthetic Inkling 2 with --basinkv (wht_int4) crossing resident_tokens with both
+        //     batch prefill (n=32), small-chunk long prefill (n=7 < kStageRows), and single-token decode.
+        bool e2e_ok = false;
+        try {
+            Options o = make_ink_opts(0, KvFmt::kFp16);
+            o.max_context = 512;
+            o.prompt_batch = 32;
+            o.basinkv = true;
+            o.basinkv_resident = 256;
+            o.basinkv_cap = 4;
+            o.basinkv_kv_quant = "wht_int4";
+            auto eng = Engine::open(o);
+            std::vector<int32_t> prompt(260);
+            for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = (int32_t) (i % 64);
+            // Cross resident=256 in 32-token batches (long_prefill batch path)
+            for (size_t at = 0; at < prompt.size(); at += 32) {
+                const int m = (int) std::min<size_t>(32, prompt.size() - at);
+                eng->eval(prompt.data() + at, m, false);
+            }
+            // Small chunk (1 < n < kStageRows) past resident=256 (previously risked score_n_ overflow & mid-run shrink)
+            const int32_t tail7[7] = {3, 5, 7, 11, 13, 17, 19};
+            eng->eval(tail7, 7, false);
+            // Single-token decode step
+            const int32_t dec = 23;
+            eng->eval(&dec, 1, true);
+            const float* lg = eng->logits();
+            bool finite = lg != nullptr;
+            for (int v = 0; finite && v < eng->n_vocab(); ++v) finite = std::isfinite(lg[v]);
+            e2e_ok = finite && cudaGetLastError() == cudaSuccess;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "  Inkling 2 BasinKV e2e failed: %s\n", e.what());
+        }
+        expect(e2e_ok, "#507: Inkling 2 --basinkv (wht_int4) survives batch + small-chunk long prefill + decode");
+    }
+
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }
