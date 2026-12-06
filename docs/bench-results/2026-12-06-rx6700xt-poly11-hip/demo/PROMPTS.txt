@@ -1,0 +1,48 @@
+Fixed demo prompts for the Qwen4 vs Qwen3.6 job, written before any run. Not from GPQA. Sent identically to every config at the server's default thinking, temperature 0.
+
+=== 1-coding (small coding task)
+Write a Python function merge_intervals(intervals) that takes a list of [start, end] pairs and returns a new list where all overlapping intervals are merged, sorted by start. Then show three assert statements that test it, including an empty list and intervals that only touch at an endpoint.
+
+=== 2-concept (explanation of a concept)
+Explain to a curious 12-year-old how a refrigerator keeps food cold, even though it is plugged into electricity that usually makes things warm. Keep it under 200 words.
+
+=== 3-logic (short logic puzzle)
+There are three boxes. One is labelled 'Apples', one 'Oranges', and one 'Apples and Oranges'. Every label is wrong. You may take out one fruit from one box, without looking inside. Which box should you pick from, and how do you then relabel all three boxes correctly? Explain your reasoning briefly.
+
+=== 4-summary (summary of a pasted paragraph)
+Summarize the following paragraph in exactly two sentences.
+
+"Before electric lights, lighthouse keepers lived hard and often lonely lives. Every evening they climbed dozens of steps to light the lamp, which burned whale oil, later lard, and eventually kerosene. Through the night they trimmed the wicks, polished the soot from the great glass lenses, and wound the clockwork that turned the beam, so that ships could judge their distance from the rocks. In storms they might not sleep at all, and in remote stations supplies arrived only when the weather allowed a boat to land. When automation arrived in the twentieth century, most keepers were withdrawn, and the towers that once needed a family to run them now switch themselves on at dusk."
+
+=== 5-toolcall (tool-call request) [tools: get_weather]
+What's the weather in Lisbon right now? Please give it to me in Celsius.
+
+=== tool definition sent with 5-toolcall
+[
+ {
+  "type": "function",
+  "function": {
+   "name": "get_weather",
+   "description": "Get the current weather for a city.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "city": {
+      "type": "string",
+      "description": "City name"
+     },
+     "unit": {
+      "type": "string",
+      "enum": [
+       "celsius",
+       "fahrenheit"
+      ]
+     }
+    },
+    "required": [
+     "city"
+    ]
+   }
+  }
+ }
+]

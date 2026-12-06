@@ -1,0 +1,81 @@
+{
+ "url_kind": "llama-server",
+ "max_tokens": 256,
+ "mode": "bench",
+ "runs": [
+  {
+   "prompt": "short",
+   "ttft_s": 1.178,
+   "total_s": 4.807,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 33,
+    "completion_tokens": 256,
+    "total_tokens": 289,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "answer_head": "",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 33,
+   "cached_tokens": 0,
+   "prefill_tok_s": 43.8,
+   "output_tokens": 256,
+   "decode_tok_s": 70.5,
+   "drafts_offered": 157,
+   "drafts_accepted": 124,
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 33,
+    "prompt_ms": 752.7,
+    "prompt_per_token_ms": 22.809,
+    "prompt_per_second": 43.8,
+    "predicted_n": 256,
+    "predicted_ms": 3629.1,
+    "predicted_per_token_ms": 14.176,
+    "predicted_per_second": 70.5,
+    "draft_n": 157,
+    "draft_n_accepted": 124
+   },
+   "draft_acceptance": 0.79
+  },
+  {
+   "prompt": "long-24000",
+   "ttft_s": 0.353,
+   "total_s": 4.304,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 31821,
+    "completion_tokens": 256,
+    "total_tokens": 32077,
+    "prompt_tokens_details": {
+     "cached_tokens": 31820
+    }
+   },
+   "answer_head": "PolyStrata lets you run large AI models \u2014 chat, coding and tool-using ones like GLM 5.3 Flash, Qwen3.8-Flash-Next, DeepSeek V4 Flash and a dozen others \u2014 on an ",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 1,
+   "cached_tokens": 31820,
+   "prefill_tok_s": 3.7,
+   "output_tokens": 256,
+   "decode_tok_s": 64.8,
+   "drafts_offered": 145,
+   "drafts_accepted": 121,
+   "timings": {
+    "cache_n": 31820,
+    "prompt_n": 1,
+    "prompt_ms": 270.8,
+    "prompt_per_token_ms": 270.8,
+    "prompt_per_second": 3.7,
+    "predicted_n": 256,
+    "predicted_ms": 3951.5,
+    "predicted_per_token_ms": 15.436,
+    "predicted_per_second": 64.8,
+    "draft_n": 145,
+    "draft_n_accepted": 121
+   },
+   "draft_acceptance": 0.834
+  }
+ ]
+}

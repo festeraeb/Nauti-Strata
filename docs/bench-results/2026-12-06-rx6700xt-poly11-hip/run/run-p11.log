@@ -1,0 +1,53 @@
+== start; pool 94.19% 06:29:18
+GPU idle check: VRAM used 15 MiB 06:29:18
+######## P11-qwen4-q4kxl: poly.11 setup.py --family qwen4 --model UD-Q4_K_XL --context 65536 06:29:18
+setup exit 0 06:29:19
+card check: chat answered 06:29:28
+== P11-qwen4-q4kxl strata_bench 06:29:28
+strata_bench exit 0 06:33:42
+== P11-qwen4-q4kxl mirror-default-run1 06:33:42
+mirror-default-run1 exit 0 06:34:08
+== P11-qwen4-q4kxl mirror-default-run2 06:34:08
+mirror-default-run2 exit 0 06:34:20
+== P11-qwen4-q4kxl mirror-default-run3 06:34:20
+mirror-default-run3 exit 0 06:34:33
+== P11-qwen4-q4kxl mirror-24000-run1 06:34:33
+mirror-24000-run1 exit 0 06:35:02
+== P11-qwen4-q4kxl mirror-24000-run2 06:35:02
+mirror-24000-run2 exit 0 06:35:11
+== P11-qwen4-q4kxl mirror-24000-run3 06:35:11
+mirror-24000-run3 exit 0 06:35:19
+== P11-qwen4-q4kxl needle 06:35:19
+needle exit 0 06:36:23
+== P11-qwen4-q4kxl demo 06:36:23
+demo exit 0 06:37:01
+== P11-qwen4-q4kxl needle-ladder 06:37:01
+needle-ladder exit 0 06:41:32
+== P11-qwen4-q4kxl done (stop=0) 06:41:34
+GPU idle check: VRAM used 15 MiB 06:41:34
+######## P11-qwen36-q4km: poly.11 setup.py --family qwen36 --model UD-Q4_K_M --context 65536 06:41:34
+setup exit 0 06:41:35
+== P11-qwen36-q4km strata_bench 06:41:51
+strata_bench exit 0 06:46:38
+== P11-qwen36-q4km mirror-default-run1 06:46:38
+mirror-default-run1 exit 0 06:47:00
+== P11-qwen36-q4km mirror-default-run2 06:47:00
+mirror-default-run2 exit 0 06:47:09
+== P11-qwen36-q4km mirror-default-run3 06:47:09
+mirror-default-run3 exit 0 06:47:19
+== P11-qwen36-q4km mirror-24000-run1 06:47:19
+mirror-24000-run1 exit 0 06:47:57
+== P11-qwen36-q4km mirror-24000-run2 06:47:57
+mirror-24000-run2 exit 0 06:48:04
+== P11-qwen36-q4km mirror-24000-run3 06:48:04
+mirror-24000-run3 exit 0 06:48:11
+== P11-qwen36-q4km needle 06:48:11
+needle exit 0 06:49:37
+== P11-qwen36-q4km demo 06:49:37
+demo exit 0 06:51:19
+== P11-qwen36-q4km needle-ladder 06:51:19
+needle-ladder exit 0 06:58:34
+== P11-qwen36-q4km done (stop=0) 06:58:36
+GPU idle check: VRAM used 15 MiB 06:58:36
+expert profiles restored to the job's start snapshots 06:58:36
+== job finished (stop=0); production NOT restored (Bench mode) 06:58:36

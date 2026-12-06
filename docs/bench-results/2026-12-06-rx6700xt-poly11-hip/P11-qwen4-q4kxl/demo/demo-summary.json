@@ -1,0 +1,82 @@
+[
+ {
+  "id": "1-coding",
+  "kind": "small coding task",
+  "finish_reason": "stop",
+  "error": "",
+  "first_token_s": 1.27,
+  "total_s": 19.74,
+  "prompt_tokens": 80,
+  "completion_tokens": 1216,
+  "reasoning_tokens": null,
+  "reasoning_chars": 2229,
+  "answer_chars": 1625,
+  "tool_calls": [],
+  "decode_tok_s": 65.83
+ },
+ {
+  "id": "2-concept",
+  "kind": "explanation of a concept",
+  "finish_reason": "stop",
+  "error": "",
+  "first_token_s": 0.89,
+  "total_s": 7.2,
+  "prompt_tokens": 61,
+  "completion_tokens": 389,
+  "reasoning_tokens": null,
+  "reasoning_chars": 490,
+  "answer_chars": 1101,
+  "tool_calls": [],
+  "decode_tok_s": 61.67
+ },
+ {
+  "id": "3-logic",
+  "kind": "short logic puzzle",
+  "finish_reason": "stop",
+  "error": "",
+  "first_token_s": 0.8,
+  "total_s": 6.49,
+  "prompt_tokens": 91,
+  "completion_tokens": 405,
+  "reasoning_tokens": null,
+  "reasoning_chars": 399,
+  "answer_chars": 1180,
+  "tool_calls": [],
+  "decode_tok_s": 71.11
+ },
+ {
+  "id": "4-summary",
+  "kind": "summary of a pasted paragraph",
+  "finish_reason": "stop",
+  "error": "",
+  "first_token_s": 0.96,
+  "total_s": 2.64,
+  "prompt_tokens": 174,
+  "completion_tokens": 107,
+  "reasoning_tokens": null,
+  "reasoning_chars": 38,
+  "answer_chars": 490,
+  "tool_calls": [],
+  "decode_tok_s": 63.62
+ },
+ {
+  "id": "5-toolcall",
+  "kind": "tool-call request",
+  "finish_reason": "tool_calls",
+  "error": "",
+  "first_token_s": 1.09,
+  "total_s": 2.09,
+  "prompt_tokens": 211,
+  "completion_tokens": 53,
+  "reasoning_tokens": null,
+  "reasoning_chars": 47,
+  "answer_chars": 0,
+  "tool_calls": [
+   {
+    "name": "get_weather",
+    "arguments": "{\"city\":\"Lisbon\",\"unit\":\"celsius\"}"
+   }
+  ],
+  "decode_tok_s": 53.0
+ }
+]

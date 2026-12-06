@@ -1,0 +1,31 @@
+PROMPT (explanation of a concept):
+Explain to a curious 12-year-old how a refrigerator keeps food cold, even though it is plugged into electricity that usually makes things warm. Keep it under 200 words.
+
+--- REASONING (None tokens per server, 490 chars) ---
+The user wants an explanation for a 12-year-old about how a refrigerator cools food despite being plugged into electricity. Under 200 words. Let me make it clear, fun, and accurate.
+
+Key concepts: heat moves from cold to hot only with work (pump). Refrigerant circulates, compresses, gets hot, releases heat through coils on back/bottom, then expands and gets cold, absorbs heat inside. It's a heat pump, not a "cold maker." Electricity powers the compressor and fan.
+
+Keep under 200 words.
+
+--- ANSWER (1101 chars) ---
+**Your fridge is a heat mover, not a cold maker!**
+
+Nothing in your fridge actually creates cold. Cold just means "less heat." So a refrigerator's real job is to *grab heat out of your food and dump it somewhere else* — outside the box.
+
+Here's the trick. Inside the fridge loops around a special liquid called refrigerant. It's designed to boil at super-low temperatures.
+
+1. **Inside the fridge**, the refrigerant evaporates into gas. Boiling soaks up heat — that's why sweat cools you when it dries. That heat comes *out of your milk and leftovers*.
+2. **A compressor** (the loud motor at the back) squeezes that gas tight. Squeezing a gas makes it hot — like how a bike pump gets warm.
+3. **The hot gas** flows through coils on the back or bottom of the fridge, where fans blow the heat into your kitchen.
+4. The refrigerant cools, gets squeezed back down, and starts over.
+
+So electricity isn't making heat — it's powering a pump that *carries* heat uphill, from cold food to warmer air. (That's why the back of a fridge feels warm!)
+
+Bonus: your freezer is the same machine, just running colder.
+
+--- TOOL CALLS ---
+[]
+
+--- STATS ---
+prompt_tokens 61  completion_tokens 389  first_token 0.89 s  total 7.2 s  decode 61.67 tok/s  finish stop  error 

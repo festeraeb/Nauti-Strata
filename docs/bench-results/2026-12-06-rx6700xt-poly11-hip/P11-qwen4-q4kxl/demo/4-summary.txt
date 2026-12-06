@@ -1,0 +1,16 @@
+PROMPT (summary of a pasted paragraph):
+Summarize the following paragraph in exactly two sentences.
+
+"Before electric lights, lighthouse keepers lived hard and often lonely lives. Every evening they climbed dozens of steps to light the lamp, which burned whale oil, later lard, and eventually kerosene. Through the night they trimmed the wicks, polished the soot from the great glass lenses, and wound the clockwork that turned the beam, so that ships could judge their distance from the rocks. In storms they might not sleep at all, and in remote stations supplies arrived only when the weather allowed a boat to land. When automation arrived in the twentieth century, most keepers were withdrawn, and the towers that once needed a family to run them now switch themselves on at dusk."
+
+--- REASONING (None tokens per server, 38 chars) ---
+The user wants a two-sentence summary.
+
+--- ANSWER (490 chars) ---
+Before electric lighting, lighthouse keepers endured hard, isolated lives, climbing the tower each evening to light lamps fueled by whale oil, lard, and later kerosene, then tending wicks, polishing lenses, and winding the beam's clockwork all night — sometimes without sleep during storms, and with supplies reaching remote stations only when weather permitted. When automation came in the twentieth century, most keepers were withdrawn, leaving the towers to switch themselves on at dusk.
+
+--- TOOL CALLS ---
+[]
+
+--- STATS ---
+prompt_tokens 174  completion_tokens 107  first_token 0.96 s  total 2.64 s  decode 63.62 tok/s  finish stop  error 

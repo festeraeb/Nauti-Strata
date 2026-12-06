@@ -1,0 +1,6 @@
+1-coding: finish=stop first=1.02s total=32.63s completion=3104 reasoning=None answer_chars=1474 tools=0 
+2-concept: finish=stop first=1.11s total=29.51s completion=3099 reasoning=None answer_chars=887 tools=0 
+3-logic: finish=stop first=0.8s total=19.91s completion=1826 reasoning=None answer_chars=908 tools=0 
+4-summary: finish=stop first=0.93s total=11.73s completion=1119 reasoning=None answer_chars=337 tools=0 
+5-toolcall: finish=tool_calls first=1.33s total=8.42s completion=681 reasoning=None answer_chars=0 tools=1 
+EMPTY_OR_ERROR: none

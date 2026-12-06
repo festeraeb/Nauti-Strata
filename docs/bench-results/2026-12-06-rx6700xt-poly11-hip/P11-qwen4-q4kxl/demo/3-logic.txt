@@ -1,0 +1,28 @@
+PROMPT (short logic puzzle):
+There are three boxes. One is labelled 'Apples', one 'Oranges', and one 'Apples and Oranges'. Every label is wrong. You may take out one fruit from one box, without looking inside. Which box should you pick from, and how do you then relabel all three boxes correctly? Explain your reasoning briefly.
+
+--- REASONING (None tokens per server, 399 chars) ---
+Classic puzzle. Pick from the box labelled "Apples and Oranges". Since all labels are wrong, that box contains only apples or only oranges. Suppose you draw an apple → it's the Apples box. Then the box labelled "Oranges" cannot be oranges (label wrong) and cannot be apples (already found), so it's Apples and Oranges. The remaining box labelled "Apples" must be Oranges.
+
+Explain reasoning briefly.
+
+--- ANSWER (1180 chars) ---
+## Pick from the box labelled "Apples and Oranges"
+
+**Why that box?** Because every label is wrong, the box labelled "Apples and Oranges" cannot be mixed — it must be pure apples or pure oranges. So a single fruit drawn from it tells you *entirely* what it is. (Drawing from a box labelled "Apples" or "Oranges" is useless: it could be the mixed box, so one fruit might not settle anything.)
+
+**The reasoning, step by step.** Suppose you draw an **apple** from the "Apples and Oranges" box:
+
+1. That box is **Apples** (it can't be mixed, and it contains an apple).
+2. The box labelled "Oranges" must be something else — it isn't oranges (label wrong), and it isn't apples (already identified). So it's **Apples and Oranges**.
+3. The box labelled "Apples" is left with **Oranges**.
+
+If instead you had drawn an **orange**, the same logic mirrors: that box is **Oranges**, the box labelled "Apples" must be **Apples and Oranges** (it can't be apples), and the box labelled "Oranges" is **Apples**.
+
+**Key insight:** the "wrong labels" condition means the mixed box is the only one you can *deduce* from a single sample — every other box could hide either a pure or a mixed contents.
+
+--- TOOL CALLS ---
+[]
+
+--- STATS ---
+prompt_tokens 91  completion_tokens 405  first_token 0.8 s  total 6.49 s  decode 71.11 tok/s  finish stop  error 

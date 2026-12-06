@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the PolyStrata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 211 folders and 3 loose files, 3728 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 212 folders and 3 loose files, 3873 files in all.
 
 
 ## 2026-09
@@ -237,6 +237,7 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp](2026-12-05-community-rx-7900-xtx-flash-next-coder-uncensored-mtp/) | Community benchmark on AMD Radeon RX 7900 XTX | 25 |
 | [2026-12-05-rx6700xt-basinkv-amd](2026-12-05-rx6700xt-basinkv-amd/) | Community benchmark on AMD Radeon RX 6700 XT | 304 |
 | [2026-12-05-rx6700xt-poly10-official-baseline](2026-12-05-rx6700xt-poly10-official-baseline/) | Community benchmark on AMD Radeon RX 6700 XT | 520 |
+| [2026-12-06-rx6700xt-poly11-hip](2026-12-06-rx6700xt-poly11-hip/) | Community benchmark on AMD Radeon RX 6700 XT | 145 |
 
 ## Loose files
 

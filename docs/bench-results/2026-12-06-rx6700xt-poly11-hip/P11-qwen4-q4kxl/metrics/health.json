@@ -1,0 +1,1 @@
+{"status": "ok", "max_context": 65536, "model": "qwen4-35b-a3b-ud-q4_k_xl", "images": false, "api_key": false, "image_generation": false, "api_monitor": false, "loaded": true, "service": "strata"}

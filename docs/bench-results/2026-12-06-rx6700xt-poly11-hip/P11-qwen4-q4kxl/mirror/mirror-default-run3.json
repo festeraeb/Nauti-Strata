@@ -1,0 +1,118 @@
+{
+ "url_kind": "llama-server",
+ "max_tokens": 256,
+ "mode": "bench",
+ "runs": [
+  {
+   "prompt": "short",
+   "ttft_s": 0.636,
+   "total_s": 4.341,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 33,
+    "completion_tokens": 256,
+    "total_tokens": 289,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "answer_head": "Sunlight",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 33,
+   "cached_tokens": 0,
+   "prefill_tok_s": 54.2,
+   "output_tokens": 256,
+   "decode_tok_s": 69.1,
+   "drafts_offered": 145,
+   "drafts_accepted": 119,
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 33,
+    "prompt_ms": 609.0,
+    "prompt_per_token_ms": 18.455,
+    "prompt_per_second": 54.2,
+    "predicted_n": 256,
+    "predicted_ms": 3705.3,
+    "predicted_per_token_ms": 14.474,
+    "predicted_per_second": 69.1,
+    "draft_n": 145,
+    "draft_n_accepted": 119
+   },
+   "draft_acceptance": 0.821
+  },
+  {
+   "prompt": "long-2000",
+   "ttft_s": 0.312,
+   "total_s": 4.179,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 2959,
+    "completion_tokens": 256,
+    "total_tokens": 3215,
+    "prompt_tokens_details": {
+     "cached_tokens": 2958
+    }
+   },
+   "answer_head": "PolyStrata is a local LLM serving project that runs large models on your own hardware, offering two interchangeable engines \u2014 `strata` for Qwen3.8-Flash-Next an",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 1,
+   "cached_tokens": 2958,
+   "prefill_tok_s": 4.1,
+   "output_tokens": 256,
+   "decode_tok_s": 66.2,
+   "drafts_offered": 152,
+   "drafts_accepted": 125,
+   "timings": {
+    "cache_n": 2958,
+    "prompt_n": 1,
+    "prompt_ms": 245.7,
+    "prompt_per_token_ms": 245.7,
+    "prompt_per_second": 4.1,
+    "predicted_n": 256,
+    "predicted_ms": 3866.5,
+    "predicted_per_token_ms": 15.104,
+    "predicted_per_second": 66.2,
+    "draft_n": 152,
+    "draft_n_accepted": 125
+   },
+   "draft_acceptance": 0.822
+  },
+  {
+   "prompt": "long-8000",
+   "ttft_s": 0.355,
+   "total_s": 4.071,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 10326,
+    "completion_tokens": 256,
+    "total_tokens": 10582,
+    "prompt_tokens_details": {
+     "cached_tokens": 10325
+    }
+   },
+   "answer_head": "PolyStrata is a free, open-source tool that runs large AI models \u2014 fourteen of them, from ~9 GB quantizations up to GLM 5.3 Flash's 114 GB file \u2014 on an ordinary",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 1,
+   "cached_tokens": 10325,
+   "prefill_tok_s": 3.2,
+   "output_tokens": 256,
+   "decode_tok_s": 68.9,
+   "drafts_offered": 172,
+   "drafts_accepted": 131,
+   "timings": {
+    "cache_n": 10325,
+    "prompt_n": 1,
+    "prompt_ms": 312.7,
+    "prompt_per_token_ms": 312.7,
+    "prompt_per_second": 3.2,
+    "predicted_n": 256,
+    "predicted_ms": 3715.8,
+    "predicted_per_token_ms": 14.515,
+    "predicted_per_second": 68.9,
+    "draft_n": 172,
+    "draft_n_accepted": 131
+   },
+   "draft_acceptance": 0.762
+  }
+ ]
+}
