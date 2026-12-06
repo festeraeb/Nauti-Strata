@@ -1,0 +1,57 @@
+{
+ "model": "inkling-2-mini-ud-q4_k_xl",
+ "backend": "inkling2_loop",
+ "quantization": "UD-Q4_K_XL",
+ "context": 32768,
+ "max_tokens": 256,
+ "runs": [
+  {
+   "prompt": "short",
+   "prompt_tokens": 25,
+   "output_tokens": 186,
+   "ttft_s": 0.884,
+   "prefill_tok_s": 36.7,
+   "decode_tok_s": 45.3,
+   "cache_hit_rate": 0.948,
+   "mtp_offered": 0,
+   "mtp_accepted": 0,
+   "mtp_acceptance": null,
+   "vram_peak_gib": 11.62,
+   "ram_peak_gib": 1.28,
+   "gpu_util_mean": 82.7,
+   "cpu_util_mean": 19.6
+  },
+  {
+   "prompt": "long-2000",
+   "prompt_tokens": 2757,
+   "output_tokens": 256,
+   "ttft_s": 5.553,
+   "prefill_tok_s": 503.9,
+   "decode_tok_s": 43.5,
+   "cache_hit_rate": 0.864,
+   "mtp_offered": 0,
+   "mtp_accepted": 0,
+   "mtp_acceptance": null,
+   "vram_peak_gib": 11.57,
+   "ram_peak_gib": 1.45,
+   "gpu_util_mean": 92.7,
+   "cpu_util_mean": 34.7
+  },
+  {
+   "prompt": "long-8000",
+   "prompt_tokens": 10522,
+   "output_tokens": 256,
+   "ttft_s": 16.201,
+   "prefill_tok_s": 526.4,
+   "decode_tok_s": 42.3,
+   "cache_hit_rate": 0.944,
+   "mtp_offered": 0,
+   "mtp_accepted": 0,
+   "mtp_acceptance": null,
+   "vram_peak_gib": 11.57,
+   "ram_peak_gib": 2.34,
+   "gpu_util_mean": 92.0,
+   "cpu_util_mean": 40.1
+  }
+ ]
+}

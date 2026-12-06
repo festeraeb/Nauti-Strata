@@ -1,0 +1,36 @@
+2026-12-04T23:56:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:56:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] starting the engine: reading the model's weights ...
+2026-12-04T23:56:12+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:56:12+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-04T23:56:12+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-04T23:56:23+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] thinking: 37 of max 256 tokens, 82.1 tok/s, 1 s
+2026-12-04T23:56:24+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] thinking: 128 of max 256 tokens, 86.5 tok/s, 2 s
+2026-12-04T23:56:25+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] thinking: 217 of max 256 tokens, 86.4 tok/s, 3 s
+2026-12-04T23:56:25+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] done: 256 tokens in 3 s (88.6 tok/s) (length, cancel=False), expert cache 95.8% hit
+2026-12-04T23:56:25+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-04T23:56:25+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] 400 invalid request: request exceeds the context window: prompt (33087 tokens) leaves no room to answer in the context (32768); requests are never truncated
+2026-12-04T23:56:27+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 1,001 of 31,059 tokens, 1 s so far
+2026-12-04T23:56:28+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 3,005 of 31,059 tokens, 3 s so far
+2026-12-04T23:56:30+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 5,009 of 31,059 tokens, 4 s so far
+2026-12-04T23:56:34+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 6,011 of 31,059 tokens, 8 s so far
+2026-12-04T23:56:35+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 8,014 of 31,059 tokens, 10 s so far
+2026-12-04T23:56:37+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 10,018 of 31,059 tokens, 11 s so far
+2026-12-04T23:56:41+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 12,022 of 31,059 tokens, 15 s so far
+2026-12-04T23:56:42+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 14,026 of 31,059 tokens, 17 s so far
+2026-12-04T23:56:44+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 16,029 of 31,059 tokens, 18 s so far
+2026-12-04T23:56:48+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 18,033 of 31,059 tokens, 23 s so far
+2026-12-04T23:56:50+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 20,037 of 31,059 tokens, 24 s so far
+2026-12-04T23:56:51+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 22,041 of 31,059 tokens, 26 s so far
+2026-12-04T23:56:55+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 24,044 of 31,059 tokens, 30 s so far
+2026-12-04T23:56:57+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 26,048 of 31,059 tokens, 31 s so far
+2026-12-04T23:56:58+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 28,052 of 31,059 tokens, 33 s so far
+2026-12-04T23:57:03+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] reading the prompt: 30,056 of 31,059 tokens, 37 s so far
+2026-12-04T23:57:04+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] thinking: 61 of max 256 tokens, 61.0 tok/s, 38 s
+2026-12-04T23:57:05+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] thinking: 117 of max 256 tokens, 57.7 tok/s, 39 s
+2026-12-04T23:57:06+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] thinking: 178 of max 256 tokens, 58.1 tok/s, 41 s
+2026-12-04T23:57:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] thinking: 232 of max 256 tokens, 56.6 tok/s, 42 s
+2026-12-04T23:57:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] done: 256 tokens in 42 s (58.9 tok/s) (length, cancel=False), expert cache 90.5% hit
+2026-12-04T23:57:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-04T23:57:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-04T23:57:08+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] 2026-12-04 23:57:08 the engine ended without the server asking it to (killed by signal 15 (SIGTERM, Terminated)); the next request starts it again
+2026-12-04T23:57:08+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] stopped

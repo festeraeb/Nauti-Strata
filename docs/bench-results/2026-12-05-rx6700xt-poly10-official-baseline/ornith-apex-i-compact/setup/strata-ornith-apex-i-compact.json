@@ -1,0 +1,36 @@
+{
+ "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
+ "args": [
+  "--model",
+  "<data-dir>/models/ornith-APEX-I-COMPACT/Ornith-1.5-35B-A3B-APEX-MTP-I-Compact.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<data-dir>/packs/ornith-apex-i-compact/expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--kv-whole"
+ ],
+ "cwd": "<polystrata-checkout>/terminal",
+ "tokenizer": "<data-dir>/packs/ornith-apex-i-compact/tokenizer",
+ "model_name": "ornith-1.5-35b-a3b-apex-i-compact",
+ "display_name": "Ornith 1.5 35B-A3B APEX-I-COMPACT",
+ "log": "<polystrata-checkout>/terminal/strata-ornith-apex-i-compact.log",
+ "lib_dirs": [
+  "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
+ ],
+ "port": 8099,
+ "backend": "hip",
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<data-dir>/models/ornith-APEX-I-COMPACT/Ornith-1.5-35B-A3B-APEX-MTP-I-Compact.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<data-dir>/packs/ornith-apex-i-compact/expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--kv-whole"
+ ]
+}

@@ -1,0 +1,8 @@
+load,run,engine_started_utc,requests_logged_by_engine,health_loaded,max_context,images,expert_slots_vram,expert_cache_mib,cpu_threads,conversation_cache_mib,conversation_cache_slots,drafting_at_idle
+1,A-default-run1,2026-12-04 23:53:58Z,3,True,32768,False,1858,6623,7,8192,4,off
+2,A-default-run2,2026-12-04 23:54:43Z,3,True,32768,False,1856,6622,7,8192,4,off
+3,A-default-run3,2026-12-04 23:55:25Z,3,True,32768,False,1856,6623,7,8192,4,off
+4,A-24000-run1,2026-12-04 23:56:07Z,2,True,32768,False,1856,6623,7,8192,4,off
+5,A-24000-run2,2026-12-04 23:57:11Z,2,True,32768,False,1856,6623,7,8192,4,off
+6,A-24000-run3,2026-12-04 23:58:16Z,2,True,32768,False,1856,6623,7,8192,4,off
+7,B-strata_bench,2026-12-04 23:59:20Z,43,True,32768,False,1856,6623,7,8192,4,off

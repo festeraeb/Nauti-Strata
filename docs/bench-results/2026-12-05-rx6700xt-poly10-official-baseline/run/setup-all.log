@@ -1,0 +1,93 @@
+######## qwen36 UD-Q3_K_M 23:30:24
+exit 0 23:30:26
+  UD-Q3_K_M: 3-bit experts (Unsloth Dynamic), its draft block in the file; download 17 GB. The file is read in place: about 8 of
+  [!]  On 12 GB about 53% of Qwen3.6-35B-A3B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q3_K_M
+  [ok] context: 32768 tokens
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Qwen3.6-35B-A3B UD-Q3_K_M ===
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-qwen36-ud-q3_k_m.sh
+######## gemma4 UD-Q3_K_M 23:30:26
+exit 0 23:30:52
+  UD-Q3_K_M: 3-bit experts (Unsloth Dynamic), and Google's draft model for it; download 13 GB. The file is read in place: about 7 of
+  [!]  On 12 GB about 64% of Gemma 4 26B-A4B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q3_K_M
+  [ok] context: 32768 tokens
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Gemma 4 26B-A4B UD-Q3_K_M ===
+  [ok] mtp-gemma-4-26B-A4B-it-Q8_0.gguf downloaded
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-gemma4-ud-q3_k_m.sh
+######## gemma4 UD-Q4_K_M 23:30:52
+exit 0 23:30:55
+  UD-Q4_K_M: 4- and 5-bit experts (Unsloth Dynamic); the same draft model; download 17 GB. The file is read in place: about 7 of
+  [!]  On 12 GB about 50% of Gemma 4 26B-A4B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q4_K_M
+  [ok] context: 32768 tokens
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Gemma 4 26B-A4B UD-Q4_K_M ===
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-gemma4-ud-q4_k_m.sh
+######## gemma4 QAT-UD-Q4_K_XL 23:30:55
+exit 0 23:31:08
+  QAT-UD-Q4_K_XL: Google's QAT weights, 4-bit (Unsloth Dynamic), with their own draft model; download 15 GB. The file is read in place: about 8 of
+  [!]  On 12 GB about 66% of Gemma 4 26B-A4B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: QAT-UD-Q4_K_XL
+  [ok] context: 32768 tokens
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Gemma 4 26B-A4B QAT-UD-Q4_K_XL ===
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-gemma4-qat-ud-q4_k_xl.sh
+######## groot Q4_K_M 23:31:08
+exit 0 23:31:10
+  Q4_K_M: 4-bit mixed precision; the default, with embedded MTP; text measured on an 8 GB RTX 5060 (peak 7.05 GiB VRAM, 21.8 GiB RAM); download 12 GB. The file is read in place: about 8 of
+  [!]  On 12 GB about 77% of Groot 19B-A3B 261023's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: Q4_K_M
+  [ok] context: 32768 tokens
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Groot 19B-A3B 261023 Q4_K_M ===
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-groot-q4_k_m.sh
+######## ornith APEX-I-COMPACT 23:31:10
+exit 0 23:31:12
+  APEX-I-COMPACT: 3- and 4-bit K-quant experts (APEX), its draft block in the file; download 17 GB. The file is read in place: about 8 of
+  [!]  On 12 GB about 53% of Ornith 1.5 35B-A3B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: APEX-I-COMPACT
+  [ok] context: 32768 tokens
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Ornith 1.5 35B-A3B APEX-I-COMPACT ===
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-ornith-apex-i-compact.sh
+######## tiel UD-Q3_K_XL 23:31:12
+exit 0 23:31:14
+  UD-Q3_K_XL: 3-bit i-quant experts, 4-bit where they write; its draft block in the file; download 17 GB. The file is read in place: about 8 of
+  [!]  On 12 GB about 54% of Tiel Coder 35B-A3B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q3_K_XL
+  [ok] context: 32768 tokens
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Tiel Coder 35B-A3B UD-Q3_K_XL ===
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-tiel-ud-q3_k_xl.sh
+######## qwen4 UD-Q4_K_XL 23:31:14
+exit 0 23:32:17
+  1) UD-IQ2_XS  ~2-bit i-quant (Unsloth Dynamic), smallest; fits 16 GB RAM PCs; download 24.5 GB, RAM ~16 GB   <- fits
+  2) UD-Q2_K_XL 2-3-bit i-quant (Unsloth Dynamic), good balance for 20-24 GB RAM; download 27.7 GB, RAM ~20 GB   <- fits
+  3) UD-Q3_K_XL 3-4-bit mixed (Unsloth Dynamic), strong quality for 24-32 GB RAM; download 30.9 GB, RAM ~24 GB   <- fits
+  4) UD-IQ4_XS  ~4-bit i-quant/K-quant mix (Unsloth Dynamic), compact 4-bit; download 32.0 GB, RAM ~24 GB   <- fits
+  5) UD-Q4_K_XL (recommended) 4-6-bit K-quant (Unsloth Dynamic), recommended for 32+ GB RAM; download 36.2 GB, RAM ~32 GB   <- fits
+  6) UD-Q6_K_XL 6-bit K-quant experts with Q8_0 PLE table, near-lossless; download 52.2 GB, RAM ~40 GB   <- fits
+  7) UD-Q8_K_XL 8-bit reference quality (Q8_0 experts + Q8_0 PLE table); download 62.3 GB, RAM ~48 GB   <- fits
+  [ok] size: UD-Q4_K_XL
+  [ok] context: 32768 tokens
+  [ok] strata-poly already downloaded for this PC
+=== Step 5: downloading Qwen4-35B-A3B UD-Q4_K_XL ===
+  [ok] Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf already downloaded
+== setup-all done 23:32:17

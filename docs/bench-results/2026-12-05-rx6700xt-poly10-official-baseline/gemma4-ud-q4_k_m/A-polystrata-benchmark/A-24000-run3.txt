@@ -1,0 +1,9 @@
+(the 24000-token prompt does not fit the context: trying 95% of it)
+
+gemma-4-26b-a4b-ud-q4_k_m (gemma4, UD-Q4_K_M, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             26            256          0.609           61.5           85.0          0.959            0.7          11.63           1.52           79.7           23.9
+   long-24000          31059            256         37.736          831.0           59.7          0.904          0.658          11.61           2.66           95.5           13.9
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <run-dir>/results/gemma4-ud-q4_k_m/A/A-24000-run3.json

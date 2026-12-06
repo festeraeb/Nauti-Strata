@@ -1,0 +1,153 @@
+== production stop 23:37:33
+== qwen36-ud-q4_k_m load 1 A-default-run1 start 23:37:34
+exit 0 23:38:15
+== qwen36-ud-q4_k_m load 2 A-default-run2 start 23:38:16
+exit 0 23:38:56
+== qwen36-ud-q4_k_m load 3 A-default-run3 start 23:38:57
+exit 0 23:39:36
+== qwen36-ud-q4_k_m load 4 A-24000-run1 start 23:39:36
+exit 0 23:40:39
+== qwen36-ud-q4_k_m load 5 A-24000-run2 start 23:40:40
+exit 0 23:41:42
+== qwen36-ud-q4_k_m load 6 A-24000-run3 start 23:41:43
+exit 0 23:42:45
+== qwen36-ud-q4_k_m load 7 B-strata_bench start 23:42:46
+B exit 0 23:45:50
+== qwen36-ud-q4_k_m done 23:45:51
+== qwen36-ud-q3_k_m load 1 A-default-run1 start 23:45:51
+exit 0 23:46:49
+== qwen36-ud-q3_k_m load 2 A-default-run2 start 23:46:49
+exit 0 23:47:25
+== qwen36-ud-q3_k_m load 3 A-default-run3 start 23:47:26
+exit 0 23:48:02
+== qwen36-ud-q3_k_m load 4 A-24000-run1 start 23:48:03
+exit 0 23:49:02
+== qwen36-ud-q3_k_m load 5 A-24000-run2 start 23:49:03
+exit 0 23:50:02
+== qwen36-ud-q3_k_m load 6 A-24000-run3 start 23:50:03
+exit 0 23:51:02
+== qwen36-ud-q3_k_m load 7 B-strata_bench start 23:51:03
+B exit 0 23:53:55
+== qwen36-ud-q3_k_m done 23:53:55
+== gemma4-ud-q4_k_m load 1 A-default-run1 start 23:53:55
+exit 0 23:54:39
+== gemma4-ud-q4_k_m load 2 A-default-run2 start 23:54:40
+exit 0 23:55:21
+== gemma4-ud-q4_k_m load 3 A-default-run3 start 23:55:22
+exit 0 23:56:03
+== gemma4-ud-q4_k_m load 4 A-24000-run1 start 23:56:04
+exit 0 23:57:07
+== gemma4-ud-q4_k_m load 5 A-24000-run2 start 23:57:08
+exit 0 23:58:12
+== gemma4-ud-q4_k_m load 6 A-24000-run3 start 23:58:12
+exit 0 23:59:16
+== gemma4-ud-q4_k_m load 7 B-strata_bench start 23:59:17
+B exit 0 00:02:47
+== gemma4-ud-q4_k_m done 00:02:48
+== gemma4-ud-q3_k_m load 1 A-default-run1 start 00:02:48
+exit 0 00:03:38
+== gemma4-ud-q3_k_m load 2 A-default-run2 start 00:03:39
+exit 0 00:04:18
+== gemma4-ud-q3_k_m load 3 A-default-run3 start 00:04:19
+exit 0 00:04:58
+== gemma4-ud-q3_k_m load 4 A-24000-run1 start 00:04:59
+exit 0 00:05:59
+== gemma4-ud-q3_k_m load 5 A-24000-run2 start 00:06:00
+exit 0 00:07:00
+== gemma4-ud-q3_k_m load 6 A-24000-run3 start 00:07:01
+exit 0 00:08:02
+== gemma4-ud-q3_k_m load 7 B-strata_bench start 00:08:02
+B exit 0 00:11:13
+== gemma4-ud-q3_k_m done 00:11:14
+== gemma4-qat-ud-q4_k_xl load 1 A-default-run1 start 00:11:14
+exit 0 00:12:09
+== gemma4-qat-ud-q4_k_xl load 2 A-default-run2 start 00:12:10
+exit 0 00:12:50
+== gemma4-qat-ud-q4_k_xl load 3 A-default-run3 start 00:12:50
+exit 0 00:13:31
+== gemma4-qat-ud-q4_k_xl load 4 A-24000-run1 start 00:13:32
+exit 0 00:14:33
+== gemma4-qat-ud-q4_k_xl load 5 A-24000-run2 start 00:14:34
+exit 0 00:15:35
+== gemma4-qat-ud-q4_k_xl load 6 A-24000-run3 start 00:15:36
+exit 0 00:16:38
+== gemma4-qat-ud-q4_k_xl load 7 B-strata_bench start 00:16:38
+B exit 0 00:19:53
+== gemma4-qat-ud-q4_k_xl done 00:19:54
+== groot-q4_k_m load 1 A-default-run1 start 00:19:54
+exit 0 00:20:48
+== groot-q4_k_m load 2 A-default-run2 start 00:20:49
+exit 0 00:21:24
+== groot-q4_k_m load 3 A-default-run3 start 00:21:24
+exit 0 00:21:59
+== groot-q4_k_m load 4 A-24000-run1 start 00:22:00
+exit 0 00:22:59
+== groot-q4_k_m load 5 A-24000-run2 start 00:22:59
+exit 0 00:23:58
+== groot-q4_k_m load 6 A-24000-run3 start 00:23:58
+exit 0 00:24:57
+== groot-q4_k_m load 7 B-strata_bench start 00:24:58
+B exit 0 00:27:43
+== groot-q4_k_m done 00:27:44
+== ornith-apex-i-compact load 1 A-default-run1 start 00:27:44
+exit 0 00:28:44
+== ornith-apex-i-compact load 2 A-default-run2 start 00:28:44
+exit 0 00:29:23
+== ornith-apex-i-compact load 3 A-default-run3 start 00:29:24
+exit 0 00:30:02
+== ornith-apex-i-compact load 4 A-24000-run1 start 00:30:03
+exit 0 00:31:06
+== ornith-apex-i-compact load 5 A-24000-run2 start 00:31:07
+exit 0 00:32:10
+== ornith-apex-i-compact load 6 A-24000-run3 start 00:32:10
+exit 0 00:33:13
+== ornith-apex-i-compact load 7 B-strata_bench start 00:33:14
+B exit 0 00:36:22
+== ornith-apex-i-compact done 00:36:23
+== tiel-ud-q3_k_xl load 1 A-default-run1 start 00:36:23
+exit 0 00:37:19
+== tiel-ud-q3_k_xl load 2 A-default-run2 start 00:37:20
+exit 0 00:37:56
+== tiel-ud-q3_k_xl load 3 A-default-run3 start 00:37:57
+exit 0 00:38:33
+== tiel-ud-q3_k_xl load 4 A-24000-run1 start 00:38:33
+exit 0 00:39:34
+== tiel-ud-q3_k_xl load 5 A-24000-run2 start 00:39:35
+exit 0 00:40:35
+== tiel-ud-q3_k_xl load 6 A-24000-run3 start 00:40:36
+exit 0 00:41:34
+== tiel-ud-q3_k_xl load 7 B-strata_bench start 00:41:35
+B exit 0 00:44:38
+== tiel-ud-q3_k_xl done 00:44:39
+== qwen4-ud-q4_k_xl load 1 A-default-run1 start 00:44:39
+exit 0 00:45:51
+== qwen4-ud-q4_k_xl load 2 A-default-run2 start 00:45:52
+exit 0 00:46:35
+== qwen4-ud-q4_k_xl load 3 A-default-run3 start 00:46:36
+exit 0 00:47:19
+== qwen4-ud-q4_k_xl load 4 A-24000-run1 start 00:47:20
+exit 0 00:48:18
+== qwen4-ud-q4_k_xl load 5 A-24000-run2 start 00:48:19
+exit 0 00:49:17
+== qwen4-ud-q4_k_xl load 6 A-24000-run3 start 00:49:18
+exit 0 00:50:16
+== qwen4-ud-q4_k_xl load 7 B-strata_bench start 00:50:17
+B exit 0 00:53:45
+== qwen4-ud-q4_k_xl done 00:53:46
+== inkling-ud-q4_k_xl load 1 A-default-run1 start 00:53:46
+exit 0 00:55:02
+== inkling-ud-q4_k_xl load 2 A-default-run2 start 00:55:03
+exit 0 00:56:05
+== inkling-ud-q4_k_xl load 3 A-default-run3 start 00:56:06
+exit 0 00:57:09
+== inkling-ud-q4_k_xl load 4 A-24000-run1 start 00:57:10
+exit 0 00:58:50
+== inkling-ud-q4_k_xl load 5 A-24000-run2 start 00:58:50
+exit 0 01:00:30
+== inkling-ud-q4_k_xl load 6 A-24000-run3 start 01:00:31
+exit 0 01:02:11
+== inkling-ud-q4_k_xl load 7 B-strata_bench start 01:02:12
+B exit 0 01:07:39
+== inkling-ud-q4_k_xl done 01:07:40
+== all models done 01:07:40
+== production restored 01:08:00 {"status": "ok", "max_context": 131072, "model": "qwen3.6-35b-a3b-ud-q4_k_m", "images": fa

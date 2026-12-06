@@ -1,0 +1,28 @@
+--- load 1 (A-default-run1)
+2026-12-05T00:53:49+00:00 <host> run-inkling-ud-q4_k_xl.sh[675330]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:54:13+00:00 <host> run-inkling-ud-q4_k_xl.sh[675330]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:54:13+00:00 <host> run-inkling-ud-q4_k_xl.sh[675330]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 2 (A-default-run2)
+2026-12-05T00:55:05+00:00 <host> run-inkling-ud-q4_k_xl.sh[676246]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:55:18+00:00 <host> run-inkling-ud-q4_k_xl.sh[676246]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:55:18+00:00 <host> run-inkling-ud-q4_k_xl.sh[676246]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 3 (A-default-run3)
+2026-12-05T00:56:09+00:00 <host> run-inkling-ud-q4_k_xl.sh[677137]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:56:22+00:00 <host> run-inkling-ud-q4_k_xl.sh[677137]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:56:22+00:00 <host> run-inkling-ud-q4_k_xl.sh[677137]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 4 (A-24000-run1)
+2026-12-05T00:57:13+00:00 <host> run-inkling-ud-q4_k_xl.sh[678027]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:57:25+00:00 <host> run-inkling-ud-q4_k_xl.sh[678027]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:57:25+00:00 <host> run-inkling-ud-q4_k_xl.sh[678027]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 5 (A-24000-run2)
+2026-12-05T00:58:53+00:00 <host> run-inkling-ud-q4_k_xl.sh[679086]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:59:06+00:00 <host> run-inkling-ud-q4_k_xl.sh[679086]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:59:06+00:00 <host> run-inkling-ud-q4_k_xl.sh[679086]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 6 (A-24000-run3)
+2026-12-05T01:00:34+00:00 <host> run-inkling-ud-q4_k_xl.sh[680144]: loading the model (the first start takes a minute or two) ...
+2026-12-05T01:00:47+00:00 <host> run-inkling-ud-q4_k_xl.sh[680144]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T01:00:47+00:00 <host> run-inkling-ud-q4_k_xl.sh[680144]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 7 (B-strata_bench)
+2026-12-05T01:02:15+00:00 <host> run-inkling-ud-q4_k_xl.sh[681201]: loading the model (the first start takes a minute or two) ...
+2026-12-05T01:02:28+00:00 <host> run-inkling-ud-q4_k_xl.sh[681201]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T01:02:28+00:00 <host> run-inkling-ud-q4_k_xl.sh[681201]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)

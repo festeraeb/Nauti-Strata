@@ -1,0 +1,41 @@
+{
+ "model": "groot-19b-a3b-261023-q4_k_m",
+ "backend": "qwen35moe",
+ "quantization": "Q4_K_M",
+ "context": 32768,
+ "max_tokens": 256,
+ "runs": [
+  {
+   "prompt": "short",
+   "prompt_tokens": 21,
+   "output_tokens": 256,
+   "ttft_s": 0.308,
+   "prefill_tok_s": 121.0,
+   "decode_tok_s": 96.9,
+   "cache_hit_rate": 0.999,
+   "mtp_offered": 224,
+   "mtp_accepted": 154,
+   "mtp_acceptance": 0.688,
+   "vram_peak_gib": 11.63,
+   "ram_peak_gib": 1.06,
+   "gpu_util_mean": 77.0,
+   "cpu_util_mean": 17.3
+  },
+  {
+   "prompt": "long-24000",
+   "prompt_tokens": 31880,
+   "output_tokens": 256,
+   "ttft_s": 34.347,
+   "prefill_tok_s": 930.7,
+   "decode_tok_s": 79.6,
+   "cache_hit_rate": 0.977,
+   "mtp_offered": 212,
+   "mtp_accepted": 162,
+   "mtp_acceptance": 0.764,
+   "vram_peak_gib": 11.58,
+   "ram_peak_gib": 1.64,
+   "gpu_util_mean": 96.3,
+   "cpu_util_mean": 12.0
+  }
+ ]
+}

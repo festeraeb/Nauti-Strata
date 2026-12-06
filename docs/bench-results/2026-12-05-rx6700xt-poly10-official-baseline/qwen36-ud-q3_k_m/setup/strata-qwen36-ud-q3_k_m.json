@@ -1,0 +1,40 @@
+{
+ "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
+ "args": [
+  "--model",
+  "<data-dir>/models/qwen36-UD-Q3_K_M/Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<data-dir>/packs/qwen36-ud-q3_k_m/expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--tail-skip",
+  "6",
+  "--kv-whole"
+ ],
+ "cwd": "<polystrata-checkout>/terminal",
+ "tokenizer": "<data-dir>/packs/qwen36-ud-q3_k_m/tokenizer",
+ "model_name": "qwen3.6-35b-a3b-ud-q3_k_m",
+ "display_name": "Qwen3.6-35B-A3B UD-Q3_K_M",
+ "log": "<polystrata-checkout>/terminal/strata-qwen36-ud-q3_k_m.log",
+ "lib_dirs": [
+  "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
+ ],
+ "port": 8099,
+ "backend": "hip",
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<data-dir>/models/qwen36-UD-Q3_K_M/Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<data-dir>/packs/qwen36-ud-q3_k_m/expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto",
+  "--tail-skip",
+  "6",
+  "--kv-whole"
+ ]
+}

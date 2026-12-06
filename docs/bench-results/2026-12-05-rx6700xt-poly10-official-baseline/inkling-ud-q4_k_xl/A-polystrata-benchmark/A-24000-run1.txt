@@ -1,0 +1,9 @@
+(the 24000-token prompt does not fit the context: trying 95% of it)
+
+inkling-2-mini-ud-q4_k_xl (inkling2_loop, UD-Q4_K_XL, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             25            185          0.853           38.9           45.3          0.954              -          11.62           1.28           80.4           19.6
+   long-24000          30779            256         64.004          481.4           38.1          0.901              -          11.57           2.05           92.8           40.7
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <run-dir>/results/inkling-ud-q4_k_xl/A/A-24000-run1.json

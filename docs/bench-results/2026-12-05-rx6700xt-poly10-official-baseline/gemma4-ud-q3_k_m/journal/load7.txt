@@ -1,0 +1,164 @@
+2026-12-05T00:08:06+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:08:06+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] starting the engine: reading the model's weights ...
+2026-12-05T00:08:11+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:08:11+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-05T00:08:11+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-05T00:08:14+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 24 tokens in 1 s (80.0 tok/s) (length, cancel=False), expert cache 88.5% hit
+2026-12-05T00:08:15+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 1 tokens in 1 s (no speed) (length, cancel=False), expert cache 54.0% hit
+2026-12-05T00:08:16+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 427 of 856 tokens, 1 s so far
+2026-12-05T00:08:16+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 1 tokens in 1 s (no speed) (length, cancel=False), expert cache 31.9% hit
+2026-12-05T00:08:17+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 862 of 1,029 tokens, 1 s so far
+2026-12-05T00:08:17+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 8 tokens in 1 s (75.7 tok/s) (length, cancel=False), expert cache 97.3% hit
+2026-12-05T00:08:18+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 16 of max 100 tokens, 64.0 tok/s, 1 s
+2026-12-05T00:08:19+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (95.1 tok/s) (length, cancel=False), expert cache 95.8% hit
+2026-12-05T00:08:20+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 14 of max 100 tokens, 56.0 tok/s, 1 s
+2026-12-05T00:08:21+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 86 of max 100 tokens, 73.4 tok/s, 2 s
+2026-12-05T00:08:21+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (76.8 tok/s) (length, cancel=False), expert cache 96.0% hit
+2026-12-05T00:08:22+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 10 of max 100 tokens, 40.0 tok/s, 1 s
+2026-12-05T00:08:23+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 78 of max 100 tokens, 66.5 tok/s, 2 s
+2026-12-05T00:08:24+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (69.9 tok/s) (length, cancel=False), expert cache 94.5% hit
+2026-12-05T00:08:25+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 12 of max 100 tokens, 48.0 tok/s, 1 s
+2026-12-05T00:08:25+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (106.4 tok/s) (length, cancel=False), expert cache 95.9% hit
+2026-12-05T00:08:26+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 14 of max 100 tokens, 56.0 tok/s, 1 s
+2026-12-05T00:08:27+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (84.6 tok/s) (length, cancel=False), expert cache 97.4% hit
+2026-12-05T00:08:28+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 10 of max 100 tokens, 40.0 tok/s, 1 s
+2026-12-05T00:08:29+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 86 of max 100 tokens, 72.6 tok/s, 2 s
+2026-12-05T00:08:30+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (73.0 tok/s) (length, cancel=False), expert cache 97.1% hit
+2026-12-05T00:08:31+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 16 of max 100 tokens, 64.0 tok/s, 1 s
+2026-12-05T00:08:31+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (103.0 tok/s) (length, cancel=False), expert cache 96.2% hit
+2026-12-05T00:08:32+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 14 of max 100 tokens, 56.0 tok/s, 1 s
+2026-12-05T00:08:33+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 87 of max 100 tokens, 71.9 tok/s, 2 s
+2026-12-05T00:08:34+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (73.0 tok/s) (length, cancel=False), expert cache 97.9% hit
+2026-12-05T00:08:35+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 11 of max 100 tokens, 44.0 tok/s, 1 s
+2026-12-05T00:08:36+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 90 of max 100 tokens, 74.3 tok/s, 2 s
+2026-12-05T00:08:36+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 100 tokens in 2 s (73.3 tok/s) (length, cancel=False), expert cache 97.2% hit
+2026-12-05T00:08:37+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 793 of 4,101 tokens, 1 s so far
+2026-12-05T00:08:38+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 2,380 of 4,101 tokens, 2 s so far
+2026-12-05T00:08:39+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 3,967 of 4,101 tokens, 4 s so far
+2026-12-05T00:08:40+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 24 tokens in 4 s (50.0 tok/s) (length, cancel=False), expert cache 96.8% hit
+2026-12-05T00:08:41+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 661 of 4,101 tokens, 1 s so far
+2026-12-05T00:08:42+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 2,248 of 4,101 tokens, 2 s so far
+2026-12-05T00:08:43+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 3,570 of 4,101 tokens, 4 s so far
+2026-12-05T00:08:44+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 24 tokens in 4 s (67.0 tok/s) (length, cancel=False), expert cache 98.1% hit
+2026-12-05T00:08:46+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 396 of 4,101 tokens, 2 s so far
+2026-12-05T00:08:47+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 1,587 of 4,101 tokens, 3 s so far
+2026-12-05T00:08:48+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 3,174 of 4,101 tokens, 4 s so far
+2026-12-05T00:08:49+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 24 tokens in 5 s (74.7 tok/s) (length, cancel=False), expert cache 99.2% hit
+2026-12-05T00:08:51+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 1,586 of 16,390 tokens, 2 s so far
+2026-12-05T00:08:54+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 3,172 of 16,390 tokens, 4 s so far
+2026-12-05T00:08:55+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 5,286 of 16,390 tokens, 5 s so far
+2026-12-05T00:08:56+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 6,344 of 16,390 tokens, 7 s so far
+2026-12-05T00:08:58+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 8,458 of 16,390 tokens, 8 s so far
+2026-12-05T00:08:59+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 9,516 of 16,390 tokens, 10 s so far
+2026-12-05T00:09:01+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 11,630 of 16,390 tokens, 11 s so far
+2026-12-05T00:09:02+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,688 of 16,390 tokens, 12 s so far
+2026-12-05T00:09:03+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 14,802 of 16,390 tokens, 14 s so far
+2026-12-05T00:09:05+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 15,860 of 16,390 tokens, 15 s so far
+2026-12-05T00:09:05+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 24 tokens in 16 s (79.3 tok/s) (length, cancel=False), expert cache 99.2% hit
+2026-12-05T00:09:09+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 528 of 16,390 tokens, 4 s so far
+2026-12-05T00:09:10+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 2,643 of 16,390 tokens, 5 s so far
+2026-12-05T00:09:11+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 3,172 of 16,390 tokens, 6 s so far
+2026-12-05T00:09:13+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 5,286 of 16,390 tokens, 7 s so far
+2026-12-05T00:09:14+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 6,344 of 16,390 tokens, 9 s so far
+2026-12-05T00:09:15+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 8,458 of 16,390 tokens, 10 s so far
+2026-12-05T00:09:17+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 9,516 of 16,390 tokens, 12 s so far
+2026-12-05T00:09:18+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 11,630 of 16,390 tokens, 13 s so far
+2026-12-05T00:09:20+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,688 of 16,390 tokens, 14 s so far
+2026-12-05T00:09:21+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 14,802 of 16,390 tokens, 16 s so far
+2026-12-05T00:09:22+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 15,860 of 16,390 tokens, 17 s so far
+2026-12-05T00:09:23+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 24 tokens in 18 s (68.4 tok/s) (length, cancel=False), expert cache 99.3% hit
+2026-12-05T00:09:24+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 528 of 16,390 tokens, 1 s so far
+2026-12-05T00:09:26+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 1,057 of 16,390 tokens, 3 s so far
+2026-12-05T00:09:29+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 3,172 of 16,390 tokens, 5 s so far
+2026-12-05T00:09:30+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 5,286 of 16,390 tokens, 7 s so far
+2026-12-05T00:09:31+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 6,344 of 16,390 tokens, 8 s so far
+2026-12-05T00:09:33+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 8,458 of 16,390 tokens, 10 s so far
+2026-12-05T00:09:34+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 9,516 of 16,390 tokens, 11 s so far
+2026-12-05T00:09:35+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 11,630 of 16,390 tokens, 12 s so far
+2026-12-05T00:09:37+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,688 of 16,390 tokens, 14 s so far
+2026-12-05T00:09:38+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 14,802 of 16,390 tokens, 15 s so far
+2026-12-05T00:09:40+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 15,860 of 16,390 tokens, 17 s so far
+2026-12-05T00:09:40+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 24 tokens in 17 s (60.2 tok/s) (length, cancel=False), expert cache 99.5% hit
+2026-12-05T00:09:42+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 197 of 396 tokens, 1 s so far
+2026-12-05T00:09:43+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 22 tokens in 2 s (70.6 tok/s) (stop, cancel=False), expert cache 80.5% hit
+2026-12-05T00:09:44+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 509 of 4,119 tokens, 2 s so far
+2026-12-05T00:09:45+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 1,471 of 4,119 tokens, 3 s so far
+2026-12-05T00:09:47+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 2,915 of 4,119 tokens, 4 s so far
+2026-12-05T00:09:48+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 41 tokens in 5 s (78.3 tok/s) (stop, cancel=False), expert cache 97.0% hit
+2026-12-05T00:09:49+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 4,553 of 5,824 tokens, 1 s so far
+2026-12-05T00:09:50+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 5,712 of 5,824 tokens, 2 s so far
+2026-12-05T00:09:51+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 52 tokens in 3 s (74.5 tok/s) (stop, cancel=False), expert cache 98.3% hit
+2026-12-05T00:09:53+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 6,378 of 9,298 tokens, 2 s so far
+2026-12-05T00:09:54+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 7,276 of 9,298 tokens, 3 s so far
+2026-12-05T00:09:55+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 8,511 of 9,298 tokens, 4 s so far
+2026-12-05T00:09:57+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 51 tokens in 6 s (62.7 tok/s) (stop, cancel=False), expert cache 99.3% hit
+2026-12-05T00:09:58+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 9,854 of 12,201 tokens, 1 s so far
+2026-12-05T00:10:00+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 10,980 of 12,201 tokens, 3 s so far
+2026-12-05T00:10:01+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,106 of 12,201 tokens, 4 s so far
+2026-12-05T00:10:02+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 52 tokens in 5 s (73.0 tok/s) (stop, cancel=False), expert cache 98.9% hit
+2026-12-05T00:10:03+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,696 of 15,308 tokens, 1 s so far
+2026-12-05T00:10:04+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 13,499 of 15,308 tokens, 2 s so far
+2026-12-05T00:10:06+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 14,604 of 15,308 tokens, 4 s so far
+2026-12-05T00:10:07+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 45 tokens in 5 s (71.3 tok/s) (stop, cancel=False), expert cache 99.3% hit
+2026-12-05T00:10:08+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 395 of 396 tokens, 1 s so far
+2026-12-05T00:10:09+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 22 tokens in 2 s (90.2 tok/s) (stop, cancel=False), expert cache 78.0% hit
+2026-12-05T00:10:10+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 1,231 of 4,119 tokens, 2 s so far
+2026-12-05T00:10:11+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 2,554 of 4,119 tokens, 3 s so far
+2026-12-05T00:10:12+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 3,997 of 4,119 tokens, 4 s so far
+2026-12-05T00:10:13+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 41 tokens in 4 s (89.7 tok/s) (stop, cancel=False), expert cache 99.1% hit
+2026-12-05T00:10:14+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 4,608 of 5,824 tokens, 1 s so far
+2026-12-05T00:10:15+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 5,767 of 5,824 tokens, 2 s so far
+2026-12-05T00:10:16+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 53 tokens in 3 s (71.7 tok/s) (stop, cancel=False), expert cache 99.5% hit
+2026-12-05T00:10:17+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 6,378 of 9,299 tokens, 1 s so far
+2026-12-05T00:10:19+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 7,276 of 9,299 tokens, 2 s so far
+2026-12-05T00:10:20+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 8,511 of 9,299 tokens, 4 s so far
+2026-12-05T00:10:21+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 57 tokens in 5 s (74.1 tok/s) (stop, cancel=False), expert cache 99.8% hit
+2026-12-05T00:10:23+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 9,856 of 12,208 tokens, 2 s so far
+2026-12-05T00:10:24+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 10,984 of 12,208 tokens, 3 s so far
+2026-12-05T00:10:25+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,112 of 12,208 tokens, 4 s so far
+2026-12-05T00:10:26+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 54 tokens in 5 s (71.7 tok/s) (stop, cancel=False), expert cache 99.6% hit
+2026-12-05T00:10:28+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,803 of 15,317 tokens, 2 s so far
+2026-12-05T00:10:29+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 14,009 of 15,317 tokens, 3 s so far
+2026-12-05T00:10:31+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 15,215 of 15,317 tokens, 5 s so far
+2026-12-05T00:10:32+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 64 tokens in 6 s (71.7 tok/s) (length, cancel=False), expert cache 98.9% hit
+2026-12-05T00:10:33+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 395 of 396 tokens, 1 s so far
+2026-12-05T00:10:33+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 22 tokens in 2 s (90.6 tok/s) (stop, cancel=False), expert cache 78.1% hit
+2026-12-05T00:10:35+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 1,231 of 4,119 tokens, 2 s so far
+2026-12-05T00:10:36+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 2,674 of 4,119 tokens, 3 s so far
+2026-12-05T00:10:37+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 4,118 of 4,119 tokens, 4 s so far
+2026-12-05T00:10:38+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 41 tokens in 4 s (91.3 tok/s) (stop, cancel=False), expert cache 99.4% hit
+2026-12-05T00:10:39+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 4,608 of 5,824 tokens, 1 s so far
+2026-12-05T00:10:40+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 5,767 of 5,824 tokens, 2 s so far
+2026-12-05T00:10:41+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 48 tokens in 3 s (69.7 tok/s) (stop, cancel=False), expert cache 99.7% hit
+2026-12-05T00:10:42+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 6,377 of 9,294 tokens, 1 s so far
+2026-12-05T00:10:43+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 7,274 of 9,294 tokens, 2 s so far
+2026-12-05T00:10:44+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 8,508 of 9,294 tokens, 4 s so far
+2026-12-05T00:10:46+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 49 tokens in 5 s (79.1 tok/s) (stop, cancel=False), expert cache 99.9% hit
+2026-12-05T00:10:47+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 9,849 of 12,195 tokens, 2 s so far
+2026-12-05T00:10:49+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 10,974 of 12,195 tokens, 3 s so far
+2026-12-05T00:10:50+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,100 of 12,195 tokens, 4 s so far
+2026-12-05T00:10:51+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 52 tokens in 5 s (77.3 tok/s) (stop, cancel=False), expert cache 99.8% hit
+2026-12-05T00:10:52+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 12,790 of 15,302 tokens, 2 s so far
+2026-12-05T00:10:54+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 13,995 of 15,302 tokens, 3 s so far
+2026-12-05T00:10:55+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 15,200 of 15,302 tokens, 5 s so far
+2026-12-05T00:10:56+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 51 tokens in 5 s (77.8 tok/s) (stop, cancel=False), expert cache 99.7% hit
+2026-12-05T00:10:57+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 68 of 68 tokens, 1 s so far
+2026-12-05T00:10:58+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 68 of max 128 tokens, 67.0 tok/s, 2 s
+2026-12-05T00:10:59+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 128 tokens in 3 s (71.1 tok/s) (length, cancel=False), expert cache 95.2% hit
+2026-12-05T00:11:00+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 63 of 63 tokens, 1 s so far
+2026-12-05T00:11:01+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 77 of max 128 tokens, 76.9 tok/s, 2 s
+2026-12-05T00:11:02+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 128 tokens in 3 s (77.5 tok/s) (length, cancel=False), expert cache 97.1% hit
+2026-12-05T00:11:03+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 68 of 68 tokens, 1 s so far
+2026-12-05T00:11:04+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 67 of max 128 tokens, 66.0 tok/s, 2 s
+2026-12-05T00:11:05+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 128 tokens in 3 s (69.8 tok/s) (length, cancel=False), expert cache 97.9% hit
+2026-12-05T00:11:06+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 63 of 63 tokens, 1 s so far
+2026-12-05T00:11:07+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 78 of max 128 tokens, 76.4 tok/s, 2 s
+2026-12-05T00:11:07+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 128 tokens in 3 s (75.1 tok/s) (length, cancel=False), expert cache 97.6% hit
+2026-12-05T00:11:09+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 68 of 68 tokens, 1 s so far
+2026-12-05T00:11:10+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 75 of max 128 tokens, 72.8 tok/s, 2 s
+2026-12-05T00:11:10+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 128 tokens in 3 s (75.9 tok/s) (length, cancel=False), expert cache 97.4% hit
+2026-12-05T00:11:11+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] reading the prompt: 63 of 63 tokens, 1 s so far
+2026-12-05T00:11:12+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] answering: 76 of max 128 tokens, 75.0 tok/s, 2 s
+2026-12-05T00:11:13+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] done: 128 tokens in 3 s (75.3 tok/s) (length, cancel=False), expert cache 97.9% hit
+2026-12-05T00:11:13+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-05T00:11:14+00:00 <host> run-gemma4-ud-q3_k_m.sh[664783]: [strata] stopped

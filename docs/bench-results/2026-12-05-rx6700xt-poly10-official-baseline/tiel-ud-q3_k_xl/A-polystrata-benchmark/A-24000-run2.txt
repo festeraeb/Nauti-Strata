@@ -1,0 +1,8 @@
+
+tiel-coder-35b-a3b-ud-q3_k_xl (qwen35moe, UD-Q3_K_XL, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short            200            198          0.547          485.2           91.3          0.949          0.671          11.65           1.07           57.6           21.9
+   long-24000          32059            248         36.417          882.5           70.6          0.912          0.714           11.6           1.62           96.0           13.3
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <run-dir>/results/tiel-ud-q3_k_xl/A/A-24000-run2.json

@@ -1,0 +1,2 @@
+failures: 0
+refusals: none (every setup exited 0; every load reached health loaded true; no request was refused)

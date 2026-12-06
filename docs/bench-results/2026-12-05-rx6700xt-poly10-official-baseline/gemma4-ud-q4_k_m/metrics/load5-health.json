@@ -1,0 +1,1 @@
+{"status": "ok", "max_context": 32768, "model": "gemma-4-26b-a4b-ud-q4_k_m", "images": false, "api_key": false, "image_generation": false, "api_monitor": false, "loaded": true, "service": "strata"}
