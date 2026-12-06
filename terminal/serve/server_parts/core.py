@@ -281,6 +281,9 @@ TOOL_RETRY_MIN_ROOM = 64     # (a): the retry runs only with this many output to
 
 
 _MARKUP_OPENER = re.compile(r"<tool_call>|<function=")
+_BACKTICK_RUN = re.compile(r"`+")
+_QUOTE_OPEN = {"\u201c": 0, "\u2018": 1, "\u300c": 2, "\u300e": 3, "\u300a": 4}
+_QUOTE_CLOSE = {"\u201d": 0, "\u2019": 1, "\u300d": 2, "\u300f": 3, "\u300b": 4}
 
 
 def _line_start(s: str, i: int) -> bool:
@@ -288,17 +291,162 @@ def _line_start(s: str, i: int) -> bool:
     return not head or head.endswith("\n")
 
 
+def _inline_follows(after: str) -> bool:
+    """What follows an inline `<tool_call>` (leading whitespace stripped) when it opens tool-call markup (or stops
+    bare at EOF) rather than prose mentioning the tag."""
+    return not after or after.startswith(("<", "{", "function="))
+
+
+def _backtick_span(line: str, span: int) -> tuple[int, int]:
+    """Scan backtick runs on one line; return `(resulting_span, end_of_last_opener_or_-1)`."""
+    if "`" not in line:
+        return span, -1
+    opened_at = -1
+    for m in _BACKTICK_RUN.finditer(line):
+        n = m.end() - m.start()
+        if span == 0:
+            span = n
+            opened_at = m.end()
+        elif n == span:
+            span = 0
+            opened_at = -1
+    return span, opened_at
+
+
+def _step_line(line: str, fence: str, span: int) -> tuple[str, int]:
+    """Advance `(fence, inline_backtick_span)` across one completed line (same fence and #4923 backtick rules as
+    OutputParser._track)."""
+    s = line.lstrip()
+    if fence:
+        run = len(s) - len(s.lstrip(fence[0]))
+        if run >= len(fence) and not s[run:].strip():
+            return "", 0
+        return fence, 0
+    if s[:3] in ("```", "~~~"):
+        run = len(s) - len(s.lstrip(s[0]))
+        rest = s[run:]
+        if (s[0] == "`" and "`" not in rest) or (s[0] == "~" and "~~~" not in rest):
+            return s[0] * run, 0
+    if not s:
+        return "", span if span >= 3 else 0
+    if span:
+        span, _ = _backtick_span(line, span)
+        return "", span
+    span, opened_at = _backtick_span(line, 0)
+    if span and (span >= 3 or (opened_at >= 0 and line[opened_at:].strip()[:1] in ("", "<"))):
+        return "", span
+    return "", 0
+
+
+def _ascii_word(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch == "_")
+
+
+def _line_state(line: str, fence: str, span: int) -> tuple[bool, bool]:
+    """For `line` (the current line's prefix before an opener), return `(in_code, in_quote)`."""
+    if fence:
+        return True, False
+    dq = sq = False
+    depth = [0, 0, 0, 0, 0]
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "`":
+            j = i + 1
+            while j < n and line[j] == "`":
+                j += 1
+            run = j - i
+            if span == 0:
+                span = run
+            elif run == span:
+                span = 0
+            i = j
+            continue
+        if span == 0:
+            if ch == '"' and not sq:
+                if dq:
+                    bs = 0
+                    k = i - 1
+                    while k >= 0 and line[k] == "\\":
+                        bs += 1
+                        k -= 1
+                    if bs % 2 == 0:
+                        dq = False
+                elif i == 0 or not _ascii_word(line[i - 1]):
+                    dq = True
+            elif ch == "'" and not dq:
+                prev_word = i > 0 and _ascii_word(line[i - 1])
+                next_word = i + 1 < n and _ascii_word(line[i + 1])
+                if sq:
+                    if not (prev_word and next_word):
+                        sq = False
+                elif not prev_word:
+                    sq = True
+            elif not dq and not sq:
+                if ch in _QUOTE_OPEN:
+                    depth[_QUOTE_OPEN[ch]] += 1
+                elif ch in _QUOTE_CLOSE:
+                    k = _QUOTE_CLOSE[ch]
+                    if depth[k]:
+                        prev_word = i > 0 and _ascii_word(line[i - 1])
+                        next_word = i + 1 < n and _ascii_word(line[i + 1])
+                        if ch != "\u2019" or not (prev_word and next_word):
+                            depth[k] -= 1
+        i += 1
+    return bool(span), dq or sq or any(depth)
+
+
+def _context_before(s: str) -> tuple[str, int, str]:
+    """Walk all completed lines of `s`; return `(fence, span, current_line)`."""
+    if "`" not in s and "~~~" not in s:
+        nl = s.rfind("\n")
+        return "", 0, s[nl + 1:] if nl >= 0 else s
+    if "\n" not in s:
+        return "", 0, s
+    fence, span = "", 0
+    lines = s.split("\n")
+    for line in lines[:-1]:
+        fence, span = _step_line(line, fence, span)
+    return fence, span, lines[-1]
+
+
+def _valid_call_opener(part: str, i: int) -> bool:
+    fence, span, cur = _context_before(part[:i])
+    in_code, in_quote = _line_state(cur, fence, span)
+    if in_code:
+        return False
+    if not cur.strip():
+        return True
+    if in_quote and not cur.rstrip().endswith(CALL_END):
+        return False
+    return _inline_follows(part[i + len(CALL_START):].lstrip())
+
+
+def _valid_bare_opener(part: str, i: int) -> bool:
+    if not _line_start(part, i):
+        return False
+    fence, span, cur = _context_before(part[:i])
+    in_code, _ = _line_state(cur, fence, span)
+    return not in_code
+
+
 def dead_markup_tail(text: str) -> tuple[int, str] | None:
     """The tool-call markup a reply's text ends in: (where the run of blocks at the end starts, "cut_off" | "unreadable"),
-    or None when the text does not end in one.  A block opens with `<tool_call>` (or a bare `<function=`) at a line
-    start, outside a ``` fence; "cut_off": the last block has no closer (`</tool_call>`, or `</function>` for a bare one),
-    "unreadable": it closed (the parser read it as no call).  Text after a block's closer means the reply went on: None."""
+    or None when the text does not end in one.  A block opens with `<tool_call>` (at a line start, or inline outside
+    code and quotes when followed by markup or the end of the reply) or a bare `<function=` at a line start, outside
+    code fences and inline code; "cut_off": the last block has no closer (`</tool_call>`, or `</function>` for a bare
+    one), "unreadable": it closed (the parser read it as no call).  Text after a block's closer means the reply went on:
+    None."""
     s = text.rstrip()
     start, reason, end = None, None, len(s)
     while True:
         part = s[:end]
-        iw = max((m.start() for m in re.finditer(re.escape(CALL_START), part) if _line_start(part, m.start())), default=-1)
-        ib = max((m.start() for m in re.finditer(re.escape(FUNC_START), part) if _line_start(part, m.start())), default=-1)
+        iw = part.rfind(CALL_START)
+        while iw >= 0 and not _valid_call_opener(part, iw):
+            iw = part.rfind(CALL_START, 0, iw)
+        ib = part.rfind(FUNC_START)
+        while ib >= 0 and not _valid_bare_opener(part, ib):
+            ib = part.rfind(FUNC_START, 0, ib)
         bare = ib > iw and (iw < 0 or CALL_END in part[iw:ib])
         i = ib if bare else iw
         if i < 0:
@@ -314,7 +462,7 @@ def dead_markup_tail(text: str) -> tuple[int, str] | None:
         elif not closed:
             break                                       # an unclosed block before the last one: the run starts after it
         start, end = i, len(part[:i].rstrip())
-    if start is None or s[:start].count("```") % 2:
+    if start is None:
         return None
     return start, reason
 
@@ -338,39 +486,73 @@ def tool_retry_note(reason: str, names: list[str], declared: list[str], near: st
 
 
 class ToolMarkupHold:
-    """(a) The answer's text from a tool-call opener at a line start is held back until the reply goes on past the block
-    (then it is sent as it is) or ends in it (then the server may write the reply's end again, once, in place of it).
-    Unarmed it holds nothing; it always keeps the text it sent, for strata_unread_tool_markup."""
+    """(a) The answer's text from a tool-call opener (at a line start, or an inline `<tool_call>` outside code and
+    quotes) is held back until the reply goes on past the block (then it is sent as it is) or ends in it (then the
+    server may write the reply's end again, once, in place of it).  Unarmed it holds nothing; it always keeps the text
+    it sent, for strata_unread_tool_markup."""
 
     def __init__(self, armed: bool):
         self.armed = armed
         self.held: list[Event] = []
         self.text = ""
         self.closed = False                             # a closer (`</tool_call>` / `</function>`) is in the held text
+        self._inline_pending = False                    # an inline `<tool_call>` waiting for its first non-space follower
         self.sent: list[str] = []
-        self.prev = ""                                  # the last characters sent (a line start at the reply's start)
-        self.fences = 0                                 # ``` marks sent so far
+        self._fence = ""                                # open ``` / ~~~ fence in sent text
+        self._span = 0                                  # open inline backtick span carried from a previous sent line
+        self._line_parts: list[str] = []                # fragments of the current sent line (since last '\n')
         self.calls = False                              # a tool call came out: the reply does not end in dead markup
         self.started: set = set()                       # the ids of calls announced (tool_start) ...
         self.finished: set = set()                      # ... and of those whose final tool_call came
+
+    def _current_line(self) -> str:
+        if len(self._line_parts) > 1:
+            self._line_parts = ["".join(self._line_parts)]
+        return self._line_parts[0] if self._line_parts else ""
 
     def _send(self, ev: Event) -> Event:
         t = ev.text
         if t:
             self.sent.append(t)
-            self.prev = (self.prev + t)[-16:] if len(t) < 16 else t[-16:]
-            if "`" in t:
-                self.fences += t.count("```")
+            if "\n" not in t:
+                self._line_parts.append(t)
+            else:
+                parts = t.split("\n")
+                first = (self._current_line() + parts[0]) if self._line_parts else parts[0]
+                self._fence, self._span = _step_line(first, self._fence, self._span)
+                for line in parts[1:-1]:
+                    self._fence, self._span = _step_line(line, self._fence, self._span)
+                self._line_parts = [parts[-1]] if parts[-1] else []
         return ev
 
-    def _opener(self, text: str) -> int:
+    def _opener(self, text: str) -> tuple[int, bool]:
         if "<" not in text:
-            return -1
-        for m in _MARKUP_OPENER.finditer(text):
-            seen = self.prev + text[:m.start()]
-            if _line_start(seen, len(seen)) and (self.fences + text[:m.start()].count("```")) % 2 == 0:
-                return m.start()
-        return -1
+            return -1, False
+        first = _MARKUP_OPENER.search(text)
+        if first is None:
+            return -1, False
+        fence, span, cur = self._fence, self._span, self._current_line()
+        pos = 0
+        for m in _MARKUP_OPENER.finditer(text, first.start()):
+            chunk = text[pos:m.start()]
+            if "\n" not in chunk:
+                cur += chunk
+            else:
+                parts = chunk.split("\n")
+                fence, span = _step_line(cur + parts[0], fence, span)
+                for line in parts[1:-1]:
+                    fence, span = _step_line(line, fence, span)
+                cur = parts[-1]
+            pos = m.start()
+            in_code, in_quote = _line_state(cur, fence, span)
+            if in_code:
+                continue
+            if not cur.strip():
+                return m.start(), False
+            if (m.group(0) == CALL_START and (not in_quote or cur.rstrip().endswith(CALL_END))
+                    and _inline_follows(text[m.end():].lstrip())):
+                return m.start(), True
+        return -1, False
 
     def push(self, evs: list) -> list:
         if not evs:
@@ -392,14 +574,22 @@ class ToolMarkupHold:
                 out.append(ev)
                 continue
             text = ev.text or ""
+            if self.held and self._inline_pending and text:
+                tail = text.lstrip()
+                if tail:
+                    if _inline_follows(tail):
+                        self._inline_pending = False
+                    else:
+                        out += self.release()
             if not self.held:
-                p = self._opener(text) if self.armed and text else -1
+                p, inline = self._opener(text) if self.armed and text else (-1, False)
                 if p < 0:
                     out.append(self._send(ev))
                     continue
                 if p:
                     out.append(self._send(Event("content", text[:p])))
                 ev, text = Event("content", text[p:]), text[p:]
+                self._inline_pending = inline and not text[len(CALL_START):].lstrip()
             self.held.append(ev)
             self.text += text
             if not self.closed:                         # (until a closer arrives the block is open: held, no scan)
@@ -410,11 +600,11 @@ class ToolMarkupHold:
         return out
 
     def release(self) -> list:
-        evs, self.held, self.text, self.closed = self.held, [], "", False
+        evs, self.held, self.text, self.closed, self._inline_pending = self.held, [], "", False, False
         return [self._send(ev) for ev in evs]
 
     def drop(self) -> str:
-        text, self.held, self.text, self.closed = self.text, [], "", False
+        text, self.held, self.text, self.closed, self._inline_pending = self.text, [], "", False, False
         return text
 
     def reply_text(self) -> str:

@@ -18,11 +18,13 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from serve import frontend  # noqa: E402
 from serve.frontend import ChatTemplate, OutputParser  # noqa: E402
 from serve.server import (ByteTokenizer, MockEngine, Service, ToolMarkupHold, closest_declared,  # noqa: E402
                           dead_markup_tail, markup_names, serve)
 
 ROOT = Path(__file__).resolve().parents[1]
+QWEN4_TPL = Path(__file__).resolve().parent / "fixtures" / "qwen4_template.jinja"
 DECLARED = ["pwsh", "read", "write", "edit", "glob", "grep", "background_jobs", "ask_user_question", "todo_write",
             "web_fetch", "web_search"]
 P = {"type": "object", "properties": {"command": {"type": "string"}, "description": {"type": "string"},
@@ -66,13 +68,16 @@ def rejected_text(i, name):
     return lead + call(name, command="Get-ChildItem .\\logs", description="list the logs")
 
 
-def run_hold(raw, step=0):
+def run_hold(raw, step=0, chunks=None, compact_think=False):
     """-> (events sent, the hold) after the parser and the hold read `raw` and the model stopped, as Service._run does."""
-    p = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, recover=True, declared_only=True)
+    p = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, recover=True, declared_only=True,
+                     compact_think=compact_think)
     hold, out = ToolMarkupHold(True), []
-    w = step or len(raw) or 1
-    for i in range(0, len(raw), w):
-        out += hold.push(p.feed(raw[i:i + w]))
+    if chunks is None:
+        w = step or len(raw) or 1
+        chunks = [raw[i:i + w] for i in range(0, len(raw), w)] if raw else [""]
+    for ch in chunks:
+        out += hold.push(p.feed(ch))
     out += hold.push(p.finish("stop"))
     return out, hold
 
@@ -89,10 +94,56 @@ class DeadMarkupTail(unittest.TestCase):
                 self.assertEqual(got[1], want)
                 self.assertTrue(text[got[0]:].startswith(("<tool_call>", "<function=")))
 
+    def test_inline_ends(self):
+        inline_exec = "<tool_call><function=exec><parameter=command>ls</parameter></function></tool_call>"
+        cases = [
+            ("我来查看一下。" + inline_exec, "我来查看一下。", "unreadable"),
+            ("我来查看一下。" + call("exec", command="ls"), "我来查看一下。", "unreadable"),
+            ("Checking: " + call("exec", command="ls"), "Checking: ", "unreadable"),
+            ("我来查看一下。<tool_call>", "我来查看一下。", "cut_off"),
+            ("Checking.<tool_call>\n", "Checking.", "cut_off"),
+            ("我来查看一下。<tool_call>\n<function=pw", "我来查看一下。", "cut_off"),
+            ("我来查看一下。<tool_call><function=exec><parameter=command>ls</parameter></function>", "我来查看一下。", "unreadable"),
+            ("It's done." + inline_exec, "It's done.", "unreadable"),
+            ('I will check "config.json"' + inline_exec, 'I will check "config.json"', "unreadable"),
+            ("我来查一下“配置”" + inline_exec, "我来查一下“配置”", "unreadable"),
+            ("Run `a` now." + inline_exec, "Run `a` now.", "unreadable"),
+            ('Run `echo "` then.' + inline_exec, 'Run `echo "` then.', "unreadable"),
+            ("```\nexample\n```\nDone." + inline_exec, "```\nexample\n```\nDone.", "unreadable"),
+            ("Two tries." + inline_exec + inline_exec, "Two tries.", "unreadable"),
+            ('Two tries.<tool_call><function=a><parameter=cmd>echo "hi</parameter></function></tool_call>' + inline_exec,
+             "Two tries.", "unreadable"),
+            ("Write <tool_call> to call. Checking." + inline_exec, "Write <tool_call> to call. Checking.", "unreadable"),
+        ]
+        for text, prefix, want in cases:
+            with self.subTest(text=text):
+                got = dead_markup_tail(text)
+                self.assertIsNotNone(got)
+                self.assertEqual(got, (len(prefix), want))
+                self.assertEqual(text[:got[0]], prefix)
+                self.assertTrue(text[got[0]:].startswith("<tool_call>"))
+
     def test_not_an_end(self):
         for text in ["plain answer", call("x", a=1) + "\n\nDone: the file is fixed.",
                      "Write `<tool_call>` to call a tool.", "```\n<tool_call>\n<function=x>\n```",
-                     "```xml\n" + call("x", a=1), "see <function=x> in the doc"]:
+                     "```xml\n" + call("x", a=1), "see <function=x> in the doc",
+                     "The tag is `<tool_call>`", "Use ``<tool_call>``",
+                     "Use `<tool_call><function=exec></function></tool_call>`",
+                     "Use `<tool_call><function=exec>",
+                     'Write "<tool_call>" to call a tool.',
+                     'The tag is "<tool_call><function=exec>"',
+                     "The tag is '<tool_call><function=exec>'",
+                     '标签是"<tool_call><function=exec>"',
+                     "标签是“<tool_call><function=exec>”",
+                     "标签是「<tool_call><function=exec>」",
+                     "I'll use a <tool_call> block to run it.",
+                     "The opening tag is <tool_call>.",
+                     "Every call starts with <tool_call> and ends with </tool_call>",
+                     "Checking.<tool_call><function=exec></function></tool_call> Done: nothing ran.",
+                     "```\nDone.<tool_call><function=exec></function></tool_call>\n```",
+                     "```xml\nDone.<tool_call><function=exec></function></tool_call>",
+                     "~~~\nDone.<tool_call><function=exec></function></tool_call>",
+                     "syntax: <function=x>"]:
             with self.subTest(text=text):
                 self.assertIsNone(dead_markup_tail(text))
 
@@ -143,6 +194,74 @@ class ReportShapes(unittest.TestCase):
         self.assertTrue(hold.calls)
         self.assertEqual([e.call.name for e in out if e.kind == "tool_call"], ["read"])
 
+    def test_inline_declared_call_is_parsed_across_chunk_splits(self):
+        for raw in (
+            "我来查看一下。<tool_call><function=pwsh><parameter=command>ls</parameter></function></tool_call>",
+            "我来查看一下。" + call("pwsh", command="ls"),
+        ):
+            idx = raw.index("<tool_call>")
+            splits = [None, None, [raw[:idx + 6], raw[idx + 6:]]]
+            for step, chunks in zip((0, 1, 0), splits):
+                with self.subTest(raw=raw, step=step, split=chunks is not None):
+                    out, hold = run_hold(raw, step=step, chunks=chunks, compact_think=True)
+                    self.assertTrue(hold.calls)
+                    self.assertFalse(hold.held)
+                    self.assertEqual("".join(e.text for e in out if e.kind == "content"), "我来查看一下。")
+                    calls = [(e.call.name, e.call.arguments) for e in out if e.kind == "tool_call"]
+                    self.assertEqual(calls, [("pwsh", {"command": "ls"})])
+
+    def test_inline_bad_markup_is_held_across_chunk_splits(self):
+        cases = [
+            ("我来查看一下。<tool_call><function=exec><parameter=command>ls</parameter></function></tool_call>", "我来查看一下。", "unreadable", ["exec"]),
+            ("我来查看一下。" + call("exec", command="ls"), "我来查看一下。", "unreadable", ["exec"]),
+            ("我来查看一下。<tool_call>", "我来查看一下。", "cut_off", []),
+            ("我来查看一下。<tool_call><function=pw", "我来查看一下。", "cut_off", []),
+            ("我来查看一下。<tool_call>\n<=>\n</function>\n</tool_call>", "我来查看一下。", "unreadable", []),
+            ("Checking: <tool_call></tool_call>", "Checking: ", "unreadable", []),
+            ("Write <tool_call> to call. Checking.<tool_call><function=exec></function></tool_call>",
+             "Write <tool_call> to call. Checking.", "unreadable", ["exec"]),
+        ]
+        for raw, prefix, want_reason, want_names in cases:
+            idx = raw.rindex("<tool_call>")
+            tag_split = [raw[:idx + 6], raw[idx + 6:]]
+            for label, step, chunks in (("whole", 0, None), ("char1", 1, None), ("tag_split", 0, tag_split)):
+                with self.subTest(raw=raw, mode=label):
+                    out, hold = run_hold(raw, step=step, chunks=chunks, compact_think=True)
+                    self.assertFalse(hold.calls)
+                    self.assertTrue(hold.held)
+                    self.assertEqual("".join(e.text for e in out if e.kind == "content"), prefix)
+                    self.assertEqual(hold.text, raw[len(prefix):])
+                    dead = dead_markup_tail(hold.text)
+                    self.assertEqual(dead, (0, want_reason))
+                    self.assertEqual([x for x in markup_names(hold.text) if x not in DECLARED], want_names)
+
+    def test_inline_prose_code_and_quotes_are_never_held(self):
+        cases = [
+            "Write `<tool_call>` to call a tool.",
+            "The tag is `<tool_call>`",
+            'The tag is "<tool_call><function=exec>"',
+            "The tag is '<tool_call><function=exec>'",
+            "标签是“<tool_call><function=exec>”",
+            "I'll use a <tool_call> block to run it.",
+            "The opening tag is <tool_call>.",
+            "Every call starts with <tool_call> and ends with </tool_call>",
+            "Checking.<tool_call><function=exec></function></tool_call> Done: nothing ran.",
+        ]
+        for raw in cases:
+            idx = raw.index("<tool_call>")
+            tag_split = [raw[:idx + 6], raw[idx + 6:]]
+            for label, step, chunks in (("whole", 0, None), ("char1", 1, None), ("tag_split", 0, tag_split)):
+                with self.subTest(raw=raw, mode=label):
+                    out, hold = run_hold(raw, step=step, chunks=chunks, compact_think=True)
+                    self.assertFalse(hold.held)
+                    self.assertEqual("".join(e.text for e in out if e.kind == "content"), raw)
+
+    def test_split_code_fence_keeps_markup_unheld(self):
+        chunks = ["``", "`\n<tool_call>\n<function=exec>\n</function>\n</tool_call>"]
+        out, hold = run_hold("".join(chunks), chunks=chunks)
+        self.assertFalse(hold.held)
+        self.assertEqual("".join(e.text for e in out if e.kind == "content"), "".join(chunks))
+
     def test_prose_after_the_block_releases_it(self):
         raw = call("exec", command="ls") + "\n\nThat tool does not exist here, so here is the answer: 4."
         out, hold = run_hold(raw, 1)
@@ -167,11 +286,13 @@ OPENAI_TOOLS = [{"type": "function", "function": {"name": n, "parameters": P}} f
 
 
 class ServerRetry(unittest.TestCase):
-    def start(self, texts, env=None):
+    def start(self, texts, env=None, template=None):
         self.tok = ByteTokenizer()
         self.engine = Scripted(self.tok, texts)
+        tpl = template or (ROOT / "serve/chat_template.jinja")
         with mock.patch.dict(os.environ, env or {}):
-            self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+            self.svc = Service(self.engine, self.tok, ChatTemplate(tpl))
+        self.addCleanup(frontend.use_family, None)
         self.httpd = serve(self.svc, port=0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         self.addCleanup(self.httpd.server_close)
@@ -304,6 +425,118 @@ class ServerRetry(unittest.TestCase):
         r = self.post("/v1/responses", {"model": "m", "max_output_tokens": 4000, "input": "x",
                                         "tools": [{"type": "function", "name": n, "parameters": P} for n in DECLARED]})
         self.assertEqual(r.get("strata_unread_tool_markup"), want)
+
+    def test_inline_bad_markup_retries_and_preserves_preceding_text(self):
+        good = call("pwsh", command="ls")
+        inline_exec = "<tool_call><function=exec><parameter=command>ls</parameter></function></tool_call>"
+        cases = [
+            ("</think>\n\n我来查看一下。" + inline_exec, "我来查看一下。"),
+            ("</think>\n\n我来查看一下。" + call("exec", command="ls"), "我来查看一下。"),
+            ("</think>\n\n我来查看一下。<tool_call>", "我来查看一下。"),
+            ("</think>\n\nChecking: <tool_call>\n<=>\n</function>\n</tool_call>", "Checking: "),
+        ]
+        for first, prefix in cases:
+            for stream in (False, True):
+                with self.subTest(first=first, stream=stream):
+                    self.start([first, good])
+                    b = self.chat(stream=stream)
+                    self.assertEqual(len(self.engine.prompts), 2)
+                    self.assertEqual(self.metric("strata:tool_markup_retries_total"), 1)
+                    if stream:
+                        self.assertNotIn("<tool_call>", b)
+                        self.assertNotIn("exec", b)
+                        chunks = [json.loads(x[6:]) for x in b.splitlines() if x.startswith("data: {")]
+                        text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks if c["choices"])
+                        names = [tc["function"]["name"] for c in chunks if c["choices"]
+                                 for tc in (c["choices"][0]["delta"].get("tool_calls") or [])
+                                 if (tc.get("function") or {}).get("name")]
+                        self.assertEqual(text, prefix)
+                        self.assertEqual(names, ["pwsh"])
+                    else:
+                        msg = b["choices"][0]["message"]
+                        self.assertEqual(b["choices"][0]["finish_reason"], "tool_calls")
+                        self.assertEqual(msg.get("content"), prefix)
+                        self.assertEqual([c["function"]["name"] for c in msg["tool_calls"]], ["pwsh"])
+                        self.assertNotIn("strata_rejected_tool_calls", b)
+                        self.assertNotIn("strata_unread_tool_markup", b)
+
+    def test_inline_prose_mentions_never_trigger_retry(self):
+        for prose in (
+            "Write `<tool_call>` to call a tool.",
+            "The tag is `<tool_call>`",
+            'The tag is "<tool_call><function=exec>"',
+            "I'll use a <tool_call> block to run it.",
+            "The opening tag is <tool_call>.",
+        ):
+            for stream in (False, True):
+                with self.subTest(prose=prose, stream=stream):
+                    self.start(["</think>\n\n" + prose, call("pwsh", command="ls")])
+                    b = self.chat(stream=stream)
+                    self.assertEqual(len(self.engine.prompts), 1)
+                    self.assertEqual(self.metric("strata:tool_markup_retries_total"), 0)
+                    if stream:
+                        chunks = [json.loads(x[6:]) for x in b.splitlines() if x.startswith("data: {")]
+                        text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks if c["choices"])
+                        self.assertEqual(text, prose)
+                        self.assertFalse(any("strata_unread_tool_markup" in c for c in chunks))
+                    else:
+                        self.assertEqual(b["choices"][0]["message"]["content"], prose)
+                        self.assertNotIn("strata_unread_tool_markup", b)
+
+    def test_qwen4_family_retries_inline_and_line_start_bad_markup(self):
+        good = call("pwsh", command="ls")
+        inline_exec = "<tool_call><function=exec><parameter=command>ls</parameter></function></tool_call>"
+        cases = [
+            ("plan</think>我来查看一下。" + inline_exec, "我来查看一下。"),
+            ("plan</think>我来查看一下。" + call("exec", command="ls"), "我来查看一下。"),
+            ("plan</think>我来查看一下。<tool_call>", "我来查看一下。"),
+            ("plan</think>\n" + call("exec", command="ls"), ""),
+        ]
+        for first, prefix in cases:
+            for stream in (False, True):
+                with self.subTest(first=first, stream=stream):
+                    self.start([first, good], template=QWEN4_TPL)
+                    self.assertEqual(self.svc.family, "qwen4")
+                    self.assertTrue(self.svc.compact_think)
+                    b = self.chat(stream=stream)
+                    self.assertEqual(len(self.engine.prompts), 2)
+                    self.assertEqual(self.metric("strata:tool_markup_retries_total"), 1)
+                    retry = self.tok.decode(self.engine.prompts[1])
+                    self.assertTrue(retry.endswith("<|im_start|>assistant\n<think></think>"))
+                    if stream:
+                        self.assertNotIn("<tool_call>", b)
+                        self.assertNotIn("exec", b)
+                        chunks = [json.loads(x[6:]) for x in b.splitlines() if x.startswith("data: {")]
+                        text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks if c["choices"])
+                        names = [tc["function"]["name"] for c in chunks if c["choices"]
+                                 for tc in (c["choices"][0]["delta"].get("tool_calls") or [])
+                                 if (tc.get("function") or {}).get("name")]
+                        self.assertEqual(text, prefix)
+                        self.assertEqual(names, ["pwsh"])
+                    else:
+                        msg = b["choices"][0]["message"]
+                        self.assertEqual(b["choices"][0]["finish_reason"], "tool_calls")
+                        self.assertEqual((msg.get("content") or ""), prefix)
+                        self.assertEqual([c["function"]["name"] for c in msg["tool_calls"]], ["pwsh"])
+                        self.assertNotIn("strata_rejected_tool_calls", b)
+                        self.assertNotIn("strata_unread_tool_markup", b)
+
+        # Forced tool_choice on qwen4 keeps compact <think></think><tool_call>\n on retry
+        self.start([call("exec", command="ls")[len("<tool_call>\n"):],
+                    call("pwsh", command="ls")[len("<tool_call>\n"):]], template=QWEN4_TPL)
+        b = self.chat(tool_choice="required", chat_template_kwargs={"enable_thinking": False})
+        self.assertEqual(b["choices"][0]["finish_reason"], "tool_calls")
+        self.assertEqual([c["function"]["name"] for c in b["choices"][0]["message"]["tool_calls"]], ["pwsh"])
+        self.assertTrue(self.tok.decode(self.engine.prompts[1]).endswith("<think></think><tool_call>\n"))
+
+        # Rollback switch on qwen4 sends inline unreadable markup as text and marks strata_unread_tool_markup
+        dead = "<tool_call>\n<=>\n</function>\n</tool_call>"
+        self.start(["plan</think>我来查看一下。" + dead, good],
+                   env={"STRATA_TOOL_MARKUP_RETRY": "0"}, template=QWEN4_TPL)
+        b = self.chat()
+        self.assertEqual(len(self.engine.prompts), 1)
+        self.assertEqual(b["choices"][0]["message"]["content"], "我来查看一下。" + dead)
+        self.assertEqual(b["strata_unread_tool_markup"], {"reason": "unreadable", "chars": len(dead)})
 
 
 if __name__ == "__main__":
