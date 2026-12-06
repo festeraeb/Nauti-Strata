@@ -70,12 +70,17 @@ int main(int argc,char** argv){
             }
         }
     }
-    // native_mmvq_many: five matrices of a type (Inkling 2's q, k, v, relative positions' and gate's outputs, and a
-    // launch of fewer outputs), three inputs among them, in one launch, against the five native_mmvq() calls: the same
-    // bits.  Q8_0 also at Inkling 2's width.
-    for(int type:types)for(int ni:{256,2304})for(bool big:{true,false}){
+    // native_mmvq_many: five matrices of a type (Inkling 2's q, k, v, relative positions' and gate's outputs, a launch
+    // of fewer outputs, and an unaligned-tail launch crossing NR=2/NR=4 thresholds), three inputs among them, in one
+    // launch, against the five native_mmvq() calls: the same bits.  Q8_0 also at Inkling 2's width.
+    for(int type:types)for(int ni:{256,2304})for(int mode:{0,1,2}){
         if(ni%int(ggml_blck_size(ggml_type(type))) || (ni==2304 && type!=8))continue;
-        const int outs[5]={big?3072:96,big?1024:32,big?1024:32,big?384:12,big?3072:96},from[5]={0,1,2,0,0};
+        if(mode==2 && ni==2304)continue;
+        const int outs[5]={mode==0?3072:(mode==1?96:2052), mode==0?1024:(mode==1?32:516),
+                           mode==0?1024:(mode==1?32:13),   mode==0?384:(mode==1?12:7),
+                           mode==0?3072:(mode==1?96:1)};
+        const int from[5]={0,1,2,0,0};
+        const int total_out=outs[0]+outs[1]+outs[2]+outs[3]+outs[4];
         k::NativeMmvqMany m{};std::vector<std::unique_ptr<Buffer>> keep;
         auto xs=values(3*ni,.8f);Buffer dx(xs),qx(3*k::native_q8_1_bytes(ni));
         k::native_quantize_q8_1(dx.as(),qx.ptr,ni,3,stream);
@@ -97,7 +102,7 @@ int main(int argc,char** argv){
         for(int j=0;j<5;++j){auto got=ys[j]->read(outs[j]),want=refs[j]->read(outs[j]);n+=got.size();
                              for(int i=0;i<outs[j];++i)differ+=std::memcmp(&got[i],&want[i],4)!=0;}
         std::printf("%s many, %d wide, %d outputs: %d of %zu outputs differ in their bits from native_mmvq's\n",
-                    ggml_type_name(ggml_type(type)),ni,big?8576:268,differ,n);
+                    ggml_type_name(ggml_type(type)),ni,total_out,differ,n);
         bad+=differ;
     }
     p::metal_detail::allow_mm_rows(true);

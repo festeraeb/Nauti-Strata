@@ -6,6 +6,8 @@
 #include "ggml.h"
 #include "strata/gpu/metal.hpp"
 #include <cstring>
+#include <memory>
+#include <tuple>
 namespace k=strata::kernels;
 namespace p=strata::poly;
 // The rows' values as Mmq::mul() saw them: q8_1 decoded, or fp16 on the matrix-unit path
@@ -419,7 +421,7 @@ int main(){
             std::memcpy(&d, sqb.data() + (i / 32) * 36, 2);
             sxq[i] = float(d) * reinterpret_cast<int8_t*>(sqb.data())[(i / 32) * 36 + 4 + i % 32];
         }
-        for (int stype : {8, 13, 14}) {  // q8_0, q5_K, q6_K
+        for (int stype : {8, 12, 13, 14}) {  // q8_0, q4_K, q5_K, q6_K
             auto st = ggml_type(stype);
             ggml_quantize_init(st);
             const size_t sb = k::native_mmvq_weight_bytes(stype, sni, sno);
@@ -447,6 +449,243 @@ int main(){
             }
         }
     }
+
+    // High-bandwidth Metal GEMV parity: unaligned tail outputs (no = 516, 2052, 2053, 63, 1),
+    // rows = 1, 2, 4, 8, kind = 0 / 1 / 9, y_stride guard sentinels across Q5_K, Q6_K, Q4_K,
+    // IQ2_XS, IQ2_S, and IQ3_XXS, plus Q8_0 k4/nr=4 grid-size NaN-sentinel regressions.
+    {
+        g::metal::set_optimize(true);
+        p::metal_detail::allow_mm_rows(false);
+
+        // (a) Dense kind=0 (rows=1,2,4,8) & kind=9 native_mmvq_many / native_mmvq_many_rows with unaligned tails
+        for (int t : {12, 13, 14}) {
+            auto gt = ggml_type(t);
+            ggml_quantize_init(gt);
+            const int tni = 512;
+            std::vector<float> timp(tni, 1.0f);
+            auto xs = values(size_t(8) * tni, 0.7f);
+            Buffer dxs(xs), qxs(k::native_q8_1_bytes(tni, 8));
+            k::native_quantize_q8_1(dxs.as(), qxs.ptr, tni, 8, stream);
+            ck(g::stream_synchronize(stream));
+            auto qb_raw = qxs.read<uint8_t>(k::native_q8_1_bytes(tni, 8));
+            std::vector<float> xqf(xs.size());
+            for (size_t i = 0; i < xs.size(); ++i) {
+                _Float16 d; std::memcpy(&d, qb_raw.data() + (i / 32) * 36, 2);
+                xqf[i] = float(d) * reinterpret_cast<int8_t*>(qb_raw.data())[(i / 32) * 36 + 4 + i % 32];
+            }
+            for (int tno : {1, 63, 516, 2052, 2053}) {
+                auto wf = values(size_t(tno) * tni, 0.4f);
+                const size_t wb = k::native_mmvq_weight_bytes(t, tni, tno);
+                std::vector<uint8_t> packed(wb);
+                ggml_quantize_chunk(gt, wf.data(), packed.data(), 0, tno, tni, timp.data());
+                std::vector<float> dwf(wf.size());
+                ggml_get_type_traits(gt)->to_float(packed.data(), dwf.data(), dwf.size());
+                Buffer dw(wb); dw.put(packed.data(), wb);
+                for (int r : {1, 2, 4, 8}) {
+                    Buffer dy(size_t(r) * tno * 4);
+                    k::native_mmvq(t, dw.ptr, qxs.ptr, dy.as(), tni, tno, r, stream);
+                    ck(g::stream_synchronize(stream));
+                    std::vector<float> ref(size_t(r) * tno);
+                    for (int rr = 0; rr < r; ++rr)
+                        for (int o = 0; o < tno; ++o) {
+                            double acc = 0.0;
+                            for (int i = 0; i < tni; ++i) acc += double(dwf[size_t(o) * tni + i]) * xqf[size_t(rr) * tni + i];
+                            ref[size_t(rr) * tno + o] = float(acc);
+                        }
+                    char lbl[96];
+                    std::snprintf(lbl, sizeof(lbl), "fast tail %s %dx%d r=%d", ggml_type_name(gt), tno, tni, r);
+                    bad += compare(dy.read(size_t(r) * tno), ref, lbl, 1e-3f);
+                }
+            }
+            // kind=9 native_mmvq_many (r=1, bit-exact) & native_mmvq_many_rows (r=2,4,8) with unaligned n_out & distinct x
+            const int mouts[4] = {2052, 516, 13, 7};
+            const int xidx[4] = {0, 1, 0, 2};
+            std::vector<std::unique_ptr<Buffer>> mw;
+            for (int j = 0; j < 4; ++j) {
+                auto wf = values(size_t(mouts[j]) * tni, 0.35f + 0.05f * j);
+                const size_t wb = k::native_mmvq_weight_bytes(t, tni, mouts[j]);
+                std::vector<uint8_t> packed(wb);
+                ggml_quantize_chunk(gt, wf.data(), packed.data(), 0, mouts[j], tni, timp.data());
+                mw.push_back(std::make_unique<Buffer>(wb));
+                mw.back()->put(packed.data(), wb);
+            }
+            Buffer qx3(k::native_q8_1_bytes(tni, 3 * 8));
+            auto xs3 = values(size_t(3 * 8) * tni, 0.65f);
+            Buffer dxs3(xs3);
+            k::native_quantize_q8_1(dxs3.as(), qx3.ptr, tni, 3 * 8, stream);
+            for (int r : {1, 2, 4, 8}) {
+                k::NativeMmvqMany m{};
+                m.count = 4;
+                std::vector<std::unique_ptr<Buffer>> gy, ry;
+                for (int j = 0; j < 4; ++j) {
+                    gy.push_back(std::make_unique<Buffer>(size_t(r) * mouts[j] * 4));
+                    ry.push_back(std::make_unique<Buffer>(size_t(r) * mouts[j] * 4));
+                    m.w[j] = mw[j]->ptr;
+                    m.x_q8_1[j] = static_cast<uint8_t*>(qx3.ptr) + size_t(xidx[j]) * k::native_q8_1_bytes(tni, 8);
+                    m.y[j] = gy.back()->as();
+                    m.n_out[j] = mouts[j];
+                    k::native_mmvq(t, m.w[j], m.x_q8_1[j], ry.back()->as(), tni, mouts[j], r, stream);
+                }
+                if (r == 1) k::native_mmvq_many(t, m, tni, stream);
+                else {
+                    if (!k::native_mmvq_many_rows_fits(t, m, tni, r)) { ++bad; continue; }
+                    k::native_mmvq_many_rows(t, m, tni, r, stream);
+                }
+                ck(g::stream_synchronize(stream));
+                for (int j = 0; j < 4; ++j) {
+                    auto got = gy[j]->read(size_t(r) * mouts[j]);
+                    auto want = ry[j]->read(size_t(r) * mouts[j]);
+                    char lbl[96];
+                    std::snprintf(lbl, sizeof(lbl), "fast many %s r=%d m%d(%d)", ggml_type_name(gt), r, j, mouts[j]);
+                    bad += compare(got, want, lbl, r == 1 ? 0.0f : 1e-4f);
+                }
+            }
+        }
+
+        // (b) MoE kind=1 (_k1 & _k1g) on unaligned tails (no=516, no=2052) with duplicate experts and y_stride guard columns
+        for (auto [mni, mno, mcnt] : {std::tuple{512, 516, 8}, std::tuple{512, 2052, 4}}) {
+            const int n_exp = 3;
+            const int y_pad = 7;
+            const size_t ystride = size_t(mno + y_pad);
+            auto mwf = values(size_t(n_exp) * mno * mni, 0.45f);
+            auto mx = values(size_t(mcnt) * mni, 0.7f);
+            std::vector<float> mimp(mni, 1.0f);
+            Buffer dmx(mx), mqx(k::native_q8_1_bytes(mni, mcnt));
+            k::native_quantize_q8_1(dmx.as(), mqx.ptr, mni, mcnt, stream);
+            ck(g::stream_synchronize(stream));
+            auto mqb = mqx.read<uint8_t>(k::native_q8_1_bytes(mni, mcnt));
+            std::vector<float> mxq(mx.size());
+            for (size_t i = 0; i < mx.size(); ++i) {
+                _Float16 d; std::memcpy(&d, mqb.data() + (i / 32) * 36, 2);
+                mxq[i] = float(d) * reinterpret_cast<int8_t*>(mqb.data())[(i / 32) * 36 + 4 + i % 32];
+            }
+            std::vector<int32_t> mids = mcnt == 8 ? std::vector<int32_t>{0, 2, 1, 2, 0, 2, 1, 1}
+                                                  : std::vector<int32_t>{0, 1, 2, 0};
+            Buffer dmids(mcnt * 4), dmgrp(k::kMmvqIdsGroupBytes);
+            dmids.put(mids.data(), mcnt * 4);
+            k::native_mmvq_ids_group(dmids.as<int32_t>(), mcnt, dmgrp.ptr, stream);
+            constexpr float kGuard = 777.5f;
+            std::vector<float> poison(size_t(mcnt) * ystride, kGuard);
+
+            for (int t : {12, 17, 18, 22}) {  // q4_K, iq2_xs, iq3_xxs, iq2_s
+                auto gt = ggml_type(t);
+                ggml_quantize_init(gt);
+                const size_t eb = k::native_mmvq_weight_bytes(t, mni, mno);
+                std::vector<uint8_t> packed(eb * n_exp);
+                ggml_quantize_chunk(gt, mwf.data(), packed.data(), 0, n_exp * mno, mni, mimp.data());
+                std::vector<float> dwf(mwf.size());
+                ggml_get_type_traits(gt)->to_float(packed.data(), dwf.data(), dwf.size());
+                Buffer dmw(packed.size()); dmw.put(packed.data(), packed.size());
+                std::vector<const void*> tab(n_exp);
+                for (int e = 0; e < n_exp; ++e) tab[e] = static_cast<uint8_t*>(dmw.ptr) + size_t(e) * eb;
+                Buffer dtab(n_exp * sizeof(void*)); dtab.put(tab.data(), n_exp * sizeof(void*));
+                std::vector<float> ref(size_t(mcnt) * ystride, kGuard);
+                for (int r = 0; r < mcnt; ++r) {
+                    for (int o = 0; o < mno; ++o) {
+                        double acc = 0.0;
+                        for (int i = 0; i < mni; ++i)
+                            acc += double(dwf[(size_t(mids[r]) * mno + o) * mni + i]) * mxq[size_t(r) * mni + i];
+                        ref[size_t(r) * ystride + o] = float(acc);
+                    }
+                }
+                Buffer dy(size_t(mcnt) * ystride * 4);
+                for (bool grp : {false, true}) {
+                    dy.put(poison.data(), poison.size() * 4);
+                    k::MmvqIds a{dtab.as<const void*>(), dmids.as<int32_t>(), 0, mqx.ptr,
+                                 k::native_q8_1_bytes(mni), 1, dy.as(), ystride};
+                    if (grp) { a.group_buf = dmgrp.ptr; a.group_ready = true; }
+                    k::native_mmvq_ids(t, a, mcnt, mni, mno, stream);
+                    ck(g::stream_synchronize(stream));
+                    auto got = dy.read(size_t(mcnt) * ystride);
+                    int oob = 0;
+                    for (int r = 0; r < mcnt; ++r)
+                        for (int p = 0; p < y_pad; ++p)
+                            if (got[size_t(r) * ystride + mno + p] != kGuard) ++oob;
+                    if (oob) { std::printf("FAIL: %s %s no=%d wrote %d OOB guard floats\n", ggml_type_name(gt), grp ? "k1g" : "k1", mno, oob); bad += oob; }
+                    char lbl[96];
+                    std::snprintf(lbl, sizeof(lbl), "moe tail %s %s no=%d c=%d", ggml_type_name(gt), grp ? "k1g" : "k1", mno, mcnt);
+                    bad += compare(got, ref, lbl, 1e-3f);
+                }
+            }
+        }
+
+        // (c) Q8_0 rows=1 regression for nr=4 vs poly_mul_q8_0_k4 grid-size gating (ni=2048,
+        // no in {1024, 2048, 3072, 4096} for kind=0 and {512,512}, {1024,1024}, {2048,2048} for kind=9):
+        // pre-fills destinations with NaN so any unwritten output element fails immediately.
+        {
+            const int qni = 2048, qno_max = 4096;
+            auto qt = GGML_TYPE_Q8_0;
+            ggml_quantize_init(qt);
+            std::vector<float> qimp(qni, 1.0f);
+            auto qx = values(size_t(2) * qni, 0.65f);
+            Buffer dqx(qx), qq(k::native_q8_1_bytes(qni, 2));
+            k::native_quantize_q8_1(dqx.as(), qq.ptr, qni, 2, stream);
+            ck(g::stream_synchronize(stream));
+            auto qqb = qq.read<uint8_t>(k::native_q8_1_bytes(qni, 2));
+            std::vector<float> qxq(qx.size());
+            for (size_t i = 0; i < qx.size(); ++i) {
+                _Float16 d; std::memcpy(&d, qqb.data() + (i / 32) * 36, 2);
+                qxq[i] = float(d) * reinterpret_cast<int8_t*>(qqb.data())[(i / 32) * 36 + 4 + i % 32];
+            }
+            auto qwf = values(size_t(qno_max) * qni, 0.35f);
+            const size_t qwb_max = k::native_mmvq_weight_bytes(GGML_TYPE_Q8_0, qni, qno_max);
+            const size_t qrow_bytes = qwb_max / size_t(qno_max);
+            std::vector<uint8_t> qpacked(qwb_max);
+            ggml_quantize_chunk(qt, qwf.data(), qpacked.data(), 0, qno_max, qni, qimp.data());
+            std::vector<float> qdwf(qwf.size());
+            ggml_get_type_traits(qt)->to_float(qpacked.data(), qdwf.data(), qdwf.size());
+            Buffer dqw(qwb_max);
+            dqw.put(qpacked.data(), qwb_max);
+
+            auto cpu_ref = [&](int row_off, int n_out, int x_row) {
+                std::vector<float> ref(static_cast<size_t>(n_out));
+                for (int o = 0; o < n_out; ++o) {
+                    double acc = 0.0;
+                    for (int i = 0; i < qni; ++i)
+                        acc += double(qdwf[size_t(row_off + o) * qni + i]) * qxq[size_t(x_row) * qni + i];
+                    ref[size_t(o)] = float(acc);
+                }
+                return ref;
+            };
+
+            for (int qno : {1024, 2048, 3072, 4096}) {
+                std::vector<float> nan_fill(size_t(qno), NAN);
+                Buffer dy(size_t(qno) * 4);
+                dy.put(nan_fill.data(), nan_fill.size() * 4);
+                k::native_mmvq(GGML_TYPE_Q8_0, dqw.ptr, qq.ptr, dy.as(), qni, qno, 1, stream);
+                ck(g::stream_synchronize(stream));
+                char lbl[96];
+                std::snprintf(lbl, sizeof(lbl), "q8_0 nr4/k4 kind=0 %dx%d r=1", qno, qni);
+                bad += compare(dy.read(size_t(qno)), cpu_ref(0, qno, 0), lbl, 1e-3f);
+            }
+
+            const size_t x_row_bytes = k::native_q8_1_bytes(qni, 1);
+            for (auto [n0, n1] : {std::pair{512, 512}, std::pair{1024, 1024}, std::pair{2048, 2048}}) {
+                std::vector<float> nan0(size_t(n0), NAN), nan1(size_t(n1), NAN);
+                Buffer dy0(size_t(n0) * 4), dy1(size_t(n1) * 4);
+                dy0.put(nan0.data(), nan0.size() * 4);
+                dy1.put(nan1.data(), nan1.size() * 4);
+                k::NativeMmvqMany m{};
+                m.count = 2;
+                m.w[0] = dqw.ptr;
+                m.w[1] = static_cast<uint8_t*>(dqw.ptr) + size_t(n0) * qrow_bytes;
+                m.x_q8_1[0] = qq.ptr;
+                m.x_q8_1[1] = static_cast<uint8_t*>(qq.ptr) + x_row_bytes;
+                m.y[0] = dy0.as();
+                m.y[1] = dy1.as();
+                m.n_out[0] = n0;
+                m.n_out[1] = n1;
+                k::native_mmvq_many(GGML_TYPE_Q8_0, m, qni, stream);
+                ck(g::stream_synchronize(stream));
+                char lbl[96];
+                std::snprintf(lbl, sizeof(lbl), "q8_0 nr4/k4 kind=9 {%d,%d}x%d m0", n0, n1, qni);
+                bad += compare(dy0.read(size_t(n0)), cpu_ref(0, n0, 0), lbl, 1e-3f);
+                std::snprintf(lbl, sizeof(lbl), "q8_0 nr4/k4 kind=9 {%d,%d}x%d m1", n0, n1, qni);
+                bad += compare(dy1.read(size_t(n1)), cpu_ref(n0, n1, 1), lbl, 1e-3f);
+            }
+        }
+    }
+
     p::metal_detail::allow_mm_rows(true);
     ck(g::stream_synchronize(stream));ck(g::stream_destroy(stream));ggml_quantize_free();return bad?1:0;
 }
