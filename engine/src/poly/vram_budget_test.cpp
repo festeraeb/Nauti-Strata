@@ -218,6 +218,49 @@ void test_separate_grow_reserve_honored_over_shrink_cap() {
     CHECK(d3.grow_budget_bytes == 276 * MiB);  // 7500 - 4600 - 2624 = 276 MiB
 }
 
+void test_small_card_deadband_avoids_false_panic_shrink() {
+    // 8 GB GPU (Linux or Windows) with default 256 MiB load reserve -> keep = 128 MiB, shrink floor = 64 MiB.
+    // Post-load CUDA graph captures + cuBLAS workspace (~180 MiB) leave ~76 MiB free: must Hold, not ShrinkAndFree.
+    VramBudgetConfig cfg{};
+    cfg.wddm_active = true;
+    cfg.reserve_bytes = 64 * MiB;
+    cfg.grow_reserve_bytes = 128 * MiB;
+    cfg.wddm_floor_bytes = 64 * MiB;
+    cfg.arena_hysteresis_bytes = 64 * MiB;
+
+    VramBudgetSnapshot post_graphs{};
+    post_graphs.dxgi_valid = true;
+    post_graphs.dxgi_budget_bytes = 7200 * MiB;
+    post_graphs.dxgi_usage_bytes = 7100 * MiB;   // 100 MiB DXGI room >= 64 MiB floor
+    post_graphs.cuda_free_bytes = 76 * MiB;      // 76 MiB >= 64 MiB floor, < 128 + 64 MiB grow
+    post_graphs.kv_step_bytes = 16 * MiB;
+    const VramPressureDecision d_hold = evaluate_vram_budget(cfg, post_graphs);
+    CHECK(d_hold.action == VramPressureAction::Hold);
+    CHECK(d_hold.can_cover_need);
+
+    // Genuine external VRAM hog drops cuda_free to 30 MiB -> ShrinkAndFree must still fire immediately.
+    VramBudgetSnapshot hog = post_graphs;
+    hog.cuda_free_bytes = 30 * MiB;
+    const VramPressureDecision d_shrink = evaluate_vram_budget(cfg, hog);
+    CHECK(d_shrink.action == VramPressureAction::ShrinkAndFree);
+    CHECK(d_shrink.shrink_target_bytes == 34 * MiB);
+
+    // Genuine WDDM DXGI pressure (usage within 20 MiB of budget) -> ShrinkAndFree must still fire before spill.
+    VramBudgetSnapshot wddm_hog = post_graphs;
+    wddm_hog.dxgi_usage_bytes = 7180 * MiB;
+    const VramPressureDecision d_wddm = evaluate_vram_budget(cfg, wddm_hog);
+    CHECK(d_wddm.action == VramPressureAction::ShrinkAndFree);
+    CHECK(d_wddm.shrink_target_bytes == 44 * MiB);
+
+    // After external hog exits (300 MiB free and DXGI room) -> GrowCache recovers experts.
+    VramBudgetSnapshot recovered = post_graphs;
+    recovered.dxgi_usage_bytes = 6800 * MiB;
+    recovered.cuda_free_bytes = 300 * MiB;
+    const VramPressureDecision d_grow = evaluate_vram_budget(cfg, recovered);
+    CHECK(d_grow.action == VramPressureAction::GrowCache);
+    CHECK(d_grow.grow_budget_bytes == 140 * MiB);   // 300 - (128 + 2*16) = 140 MiB
+}
+
 }  // namespace
 
 int main() {
@@ -227,6 +270,7 @@ int main() {
     test_rate_limiter();
     test_kv_step_and_overflow_safety();
     test_separate_grow_reserve_honored_over_shrink_cap();
+    test_small_card_deadband_avoids_false_panic_shrink();
     if (failed) {
         std::fprintf(stderr, "poly_vram_budget_test: %d failed\n", failed);
         return 1;

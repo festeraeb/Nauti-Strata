@@ -836,13 +836,8 @@ std::vector<int> layer_starts(const std::string& split, const Shards& file, int 
 // in turns with the build that kept 512 (1,496 and 1,311); the smaller files read as fast either way.  Under
 // Windows what the card is short of moves to the system's RAM, which the file then has less of.
 int default_reserve_mib(size_t total_b, bool ram_tight) {
-#ifdef _WIN32
-    (void) ram_tight;
-    return (int) std::max<size_t>(1024, std::clamp<size_t>(total_b >> 24, 512, 1024));
-#else
     if (ram_tight) return (int) std::clamp<size_t>(total_b >> 24, 512, 1024);
     return (int) std::clamp<size_t>(total_b >> 25, 256, 768);
-#endif
 }
 
 #ifdef __linux__
@@ -1353,8 +1348,16 @@ size_t Engine::projected_step_kv_bytes(const int* seqs, int n, const int32_t* gu
 
 VramBudgetConfig Engine::vram_budget_config() const {
     VramBudgetConfig cfg{};
-    const int full_reserve_mib = std::max(reserve_mib_, 0);
-    int shrink_reserve_mib = full_reserve_mib;
+    // Preserve poly.8's hysteresis deadband so normal post-load CUDA graph/cuBLAS allocations (~180-200 MiB)
+    // and transient prompt buffers (take_prompt() leaves reserve_mib_/4) never trigger false panic shrink:
+    //   - grow_reserve_bytes (`keep`): target headroom before growing the cache back.
+    //     Explicit --vram-reserve-mib or tight host RAM honors the full reserve; otherwise half (min 128 MiB).
+    //   - reserve_bytes (shrink floor): `keep / 2` (min 64 MiB), so only genuine external VRAM pressure shrinks
+    //     the expert cache.
+    const bool full_keep = (opt_.vram_reserve_mib >= 0 || ram_tight_);
+    const int base_keep_mib = full_keep ? std::max(reserve_mib_, 0) : std::max(reserve_mib_ / 2, 128);
+    const int keep_mib = std::max(base_keep_mib + rec_room_mib_, 0);
+    int shrink_mib = std::max(keep_mib / 2, 64);
     if (pool_on_ && pool_claimed_ && asked_reserve_mib_ >= 0) {
         // Explicit --vram-reserve-mib with --vram-pool sets the load-time margin outside the pool
         // (CUDA context, cuBLAS workspace, graph captures, desktop). At runtime only enforce the
@@ -1365,17 +1368,20 @@ VramBudgetConfig Engine::vram_budget_config() const {
 #else
         constexpr int kPoolRuntimeCapMib = 512;
 #endif
-        shrink_reserve_mib = std::min(shrink_reserve_mib, kPoolRuntimeCapMib);
+        shrink_mib = std::min(shrink_mib, kPoolRuntimeCapMib);
     }
-    cfg.reserve_bytes = (uint64_t) std::max(shrink_reserve_mib + rec_room_mib_, 0) << 20;
-    cfg.grow_reserve_bytes = (uint64_t) std::max(full_reserve_mib + rec_room_mib_, 0) << 20;
-    cfg.wddm_floor_bytes = kDefaultWddmVramFloorBytes;
+    cfg.reserve_bytes = (uint64_t) std::max(shrink_mib, 0) << 20;
+    cfg.grow_reserve_bytes = (uint64_t) std::max(keep_mib, 0) << 20;
     cfg.arena_hysteresis_bytes = kArenaPiece;
     cfg.poll_interval_ms = kDefaultVramPollIntervalMs;
 #ifdef _WIN32
     cfg.wddm_active = true;
+    // DXGI CurrentBudget already accounts for WDDM OS/DWM overhead; scale the WDDM shrink floor to
+    // the runtime shrink floor (capped at 1 GiB) so 8 GB cards do not double-count a 1 GiB reserve.
+    cfg.wddm_floor_bytes = std::min<uint64_t>(cfg.reserve_bytes, kDefaultWddmVramFloorBytes);
 #else
     cfg.wddm_active = false;
+    cfg.wddm_floor_bytes = kDefaultWddmVramFloorBytes;
 #endif
     return cfg;
 }
@@ -3308,13 +3314,28 @@ bool Engine::mind_vram() {
     return changed;
 }
 
-bool Engine::mind_card_vram() {
+bool Engine::mind_card_vram(bool allow_grow) {
 #if defined(STRATA_GPU_METAL)
+    (void) allow_grow;
     if (opt_.metal_balanced) return metal_mind_memory();
 #endif
     if (!exp_ || reserve_mib_ <= 0) return false;
     // As shrink_cache(): a frozen answer's cache is the one its first token saw.
     if (freeze_experts_) return false;
+    // Fast path for mid-generation checks (Engine::run / Engine::step): skip while transient prompt
+    // buffers are mapped (take_prompt() manages its own quarter-reserve margin and lend_prompt() gives
+    // them back after prefill), and rate-limit before touching OnCard, kv_step_bytes, or cudaMemGetInfo.
+    if (!allow_grow) {
+        if (prompt_lends_ && (!prompt_lent_ || !work_lent_)) return false;
+        constexpr int64_t kMidGenVramPollIntervalMs = 500;
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (vram_last_mid_poll_ms_ >= 0 && now_ms >= vram_last_mid_poll_ms_ &&
+            (now_ms - vram_last_mid_poll_ms_) < kMidGenVramPollIntervalMs) {
+            return false;
+        }
+        vram_last_mid_poll_ms_ = now_ms;
+    }
     OnCard here(device_, split_);
     if (!vmm_) {   // a cache in one allocation is filled again
         size_t free_b = 0, total_b = 0;
@@ -3326,7 +3347,8 @@ bool Engine::mind_card_vram() {
             uint64_t budget = 0, usage = 0;
             std::string why;
             if (strata::platform::gpu_local_memory_budget(luid_, budget, usage, why)) {
-                const uint64_t margin = std::max<uint64_t>((uint64_t) reserve_mib_ << 20, kDefaultWddmVramFloorBytes);
+                const uint64_t margin =
+                    std::min<uint64_t>((uint64_t) std::max(reserve_mib_ / 2, 64) << 20, kDefaultWddmVramFloorBytes);
                 if (vram_saturating_add(usage, margin) > budget) pressure = true;
             }
         }
@@ -3335,12 +3357,13 @@ bool Engine::mind_card_vram() {
         resize_card_cache(opt_.vram_reserve_mib);
         return true;
     }
-    const bool first_call = (minds_++ == 0);
+    const bool first_call = allow_grow && (minds_++ == 0);
     const VramBudgetConfig cfg = vram_budget_config();
     const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     const size_t cur_kv_step = kv_step_bytes();
     if (!vram_limiter_.should_poll(now_ms, cur_kv_step, first_call)) return false;
+    vram_last_mid_poll_ms_ = now_ms;
 
     const VramBudgetSnapshot snap = query_vram_snapshot(0, /*force=*/true);
     const VramPressureDecision dec = evaluate_vram_budget(cfg, snap);
@@ -3374,7 +3397,7 @@ bool Engine::mind_card_vram() {
         }
         return true;
     }
-    if (first_call) return false;   // nothing is recorded before the first request
+    if (first_call || !allow_grow) return false;   // nothing is recorded before the first request; never grow mid-decode
     if (dec.action == VramPressureAction::GrowCache) {
         if (pool_on_) {
             if (vpool_bytes() < (size_t) dec.grow_budget_bytes && pool_bytes_total() < pool_cap_bytes_) {
@@ -6486,15 +6509,15 @@ void Engine::pool_run(const PoolJob& job) {
         pool_state_[v].store(pool_failed_[v].load(std::memory_order_relaxed) ? 2 : 0, std::memory_order_release);
 }
 
-// A read thread without a job spins briefly (~250 us) before it sleeps so it wakes quickly between layers
-// without starving host/control threads.
+// A read thread without a job spins briefly (~1 ms) before it sleeps: an answer queues reads every layer,
+// a fraction of a millisecond apart, while still going idle promptly after a request ends.
 void Engine::pool_loop() {
     lower_background_thread_priority();
     for (;;) {
         const Clock::time_point t0 = Clock::now();
         int spins = 0;
         while (pool_n_.load(std::memory_order_acquire) == 0) {
-            if ((++spins & 63) == 0 && Clock::now() - t0 >= std::chrono::microseconds(250)) break;
+            if ((++spins & 63) == 0 && Clock::now() - t0 >= std::chrono::milliseconds(1)) break;
             strata_cpu_pause();
         }
         PoolJob job;
@@ -9728,7 +9751,7 @@ void Engine::trim_step_graphs(size_t keep, bool all) {
 void Engine::run(const int32_t* tokens, int n) {
     if (n < 1 || n > rows_) throw std::logic_error("eval takes 1 to max_rows() tokens");
     lock_idle_.store(false, std::memory_order_relaxed);
-    if (!block_pass_) mind_card_vram();
+    if (!block_pass_) mind_card_vram(/*allow_grow=*/false);
     if (n >= kStageRows) take_prompt();
     if (pos_ + n > opt_.max_context)
         throw std::runtime_error("the context is full (" + std::to_string(opt_.max_context) + " tokens)");
@@ -10139,7 +10162,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     if (!step_seqs_.empty()) throw std::logic_error("step: the rows of the step before are not kept yet (keep_step())");
     OnCard here(device_, split_);
     end_read();
-    mind_card_vram();
+    mind_card_vram(/*allow_grow=*/false);
     // Validate sequence IDs, context bounds, and aggregate multi-seq KV headroom before mutating any state.
     for (int i = 0; i < n; ++i) {
         if (seqs[i] < 0 || seqs[i] >= sequences() || std::count(seqs, seqs + i, seqs[i]))
