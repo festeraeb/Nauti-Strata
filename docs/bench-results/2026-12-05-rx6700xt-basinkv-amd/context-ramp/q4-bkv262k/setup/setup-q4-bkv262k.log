@@ -1,0 +1,52 @@
+PolyStrata - Qwen4-35B-A3B on a normal PC (a GPU + system RAM + CPU)
+
+=== Step 1: checking your PC ===
+  Your AMD GPUs:
+    GPU 0: AMD Radeon RX 6700 XT series (gfx1031), 12 GB VRAM - can be used
+  [ok] GPU: AMD Radeon RX 6700 XT series (gfx1031), 12.0 GB VRAM, gfx1031 (AMD: docs/AMD_HIP.md)
+  RX 6000 series (RDNA2, gfx1031): PolyStrata has a ready-made engine package for these cards, built, not tested on a real RX 6000 card. It runs plain kernels (this chip has no matrix cores, so the RX 7000 / RX 9000 prompt paths stay off) and plain hipBLAS (no hipBLASLt tuning table for it). If something goes wrong, open an issue with the end of strata-<model>.log: docs/AMD_HIP.md, "RDNA2".
+  [ok] RAM: 56 GB
+  [ok] CPU: AMD Ryzen 5 3600 6-Core Processor (AVX2)
+
+=== Step 2: your choices ===
+
+  Qwen4-35B-A3B - Qwen; Dynamic GGUFs by Unsloth: 35B mixture-of-experts (3B active, 256 experts top-8, 40 layers + PLE n-gram table) on the strata-poly engine; fits 16-48 GB PCs with compact thinking and tool calling
+  [ok] model: Qwen4-35B-A3B
+  Its license: Apache 2.0: https://huggingface.co/Qwen/Qwen4-35B-A3B
+
+  1) UD-IQ2_XS  ~2-bit i-quant (Unsloth Dynamic), smallest; fits 16 GB RAM PCs; download 24.5 GB, RAM ~16 GB   <- fits
+  2) UD-Q2_K_XL 2-3-bit i-quant (Unsloth Dynamic), good balance for 20-24 GB RAM; download 27.7 GB, RAM ~20 GB   <- fits
+  3) UD-Q3_K_XL 3-4-bit mixed (Unsloth Dynamic), strong quality for 24-32 GB RAM; download 30.9 GB, RAM ~24 GB   <- fits
+  4) UD-IQ4_XS  ~4-bit i-quant/K-quant mix (Unsloth Dynamic), compact 4-bit; download 32.0 GB, RAM ~24 GB   <- fits
+  5) UD-Q4_K_XL (recommended) 4-6-bit K-quant (Unsloth Dynamic), recommended for 32+ GB RAM; download 36.2 GB, RAM ~32 GB   <- fits
+  6) UD-Q6_K_XL 6-bit K-quant experts with Q8_0 PLE table, near-lossless; download 52.2 GB, RAM ~40 GB   <- fits
+  7) UD-Q8_K_XL 8-bit reference quality (Q8_0 experts + Q8_0 PLE table); download 62.3 GB, RAM ~48 GB   <- fits
+  [ok] size: UD-Q4_K_XL
+  Images: the image encoder is a CUDA program: on the AMD card images are off (text answers).
+  [ok] context: 262144 tokens
+  [ok] drafter: embedded MTP layer (native strata-poly)
+
+=== Step 3: Python packages ===
+  [ok] numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil already installed
+
+=== Step 4: the strata-poly engine ===
+  [ok] strata-poly already downloaded for this PC
+  [ok] engine: <polystrata-checkout>/terminal/engine-poly/strata-poly
+
+=== Step 5: downloading Qwen4-35B-A3B UD-Q4_K_XL ===
+  [ok] Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf already downloaded
+  [ok] Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf already downloaded
+  [ok] model files present
+
+=== Step 6: preparing the model for PolyStrata ===
+  [ok] model prepared: <data-dir>/packs/qwen4-ud-q4_k_xl
+
+=== Step 7: writing the start script ===
+  [ok] BasinKV sparse KV offload enabled (--basinkv)
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-qwen4-ud-q4_k_xl.sh
+
+All set.
+  API (OpenAI):     http://127.0.0.1:8099/v1   (any API key; model name: anything)
+  API (Anthropic):  http://127.0.0.1:8099/v1/messages
+  Next time:        just run ./setup.sh (or run-qwen4-ud-q4_k_xl.sh) - it starts right away

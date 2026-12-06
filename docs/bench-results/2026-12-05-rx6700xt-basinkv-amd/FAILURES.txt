@@ -1,0 +1,2 @@
+failures: 0
+No crash, OOM, HIP error or garbage output; every tool exit 0 (run/run-window.log).

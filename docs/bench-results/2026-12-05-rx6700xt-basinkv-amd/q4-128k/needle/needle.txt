@@ -1,0 +1,4 @@
+ 128k depth  10%: FOUND  (107,785 prompt tokens, 119 s)
+ 128k depth  50%: FOUND  (107,785 prompt tokens, 121 s)
+ 128k depth  90%: FOUND  (107,786 prompt tokens, 75 s)
+3 of 3 found

@@ -1,0 +1,83 @@
+[
+ {
+  "length": "32k",
+  "depth": 10,
+  "prompt_tokens": 28033,
+  "seconds": 30.9,
+  "found": true,
+  "word": "meadow-copper-504",
+  "answer": "meadow-copper-504"
+ },
+ {
+  "length": "32k",
+  "depth": 50,
+  "prompt_tokens": 28033,
+  "seconds": 32.3,
+  "found": true,
+  "word": "falcon-quartz-940",
+  "answer": "falcon-quartz-940"
+ },
+ {
+  "length": "32k",
+  "depth": 90,
+  "prompt_tokens": 28034,
+  "seconds": 22.8,
+  "found": true,
+  "word": "willow-cobalt-696",
+  "answer": "willow-cobalt-696"
+ },
+ {
+  "length": "64k",
+  "depth": 10,
+  "prompt_tokens": 53896,
+  "seconds": 87.6,
+  "found": true,
+  "word": "falcon-saffron-138",
+  "answer": "falcon-saffron-138"
+ },
+ {
+  "length": "64k",
+  "depth": 50,
+  "prompt_tokens": 53894,
+  "seconds": 68.6,
+  "found": true,
+  "word": "quartz-tundra-528",
+  "answer": "quartz-tundra-528"
+ },
+ {
+  "length": "64k",
+  "depth": 90,
+  "prompt_tokens": 53894,
+  "seconds": 60.7,
+  "found": true,
+  "word": "quartz-glacier-192",
+  "answer": "quartz-glacier-192"
+ },
+ {
+  "length": "128k",
+  "depth": 10,
+  "prompt_tokens": 107774,
+  "seconds": 279.3,
+  "found": true,
+  "word": "tundra-falcon-946",
+  "answer": "tundra-falcon-946"
+ },
+ {
+  "length": "128k",
+  "depth": 50,
+  "prompt_tokens": 107774,
+  "seconds": 232.9,
+  "found": true,
+  "word": "willow-glacier-745",
+  "answer": "willow-glacier-745"
+ },
+ {
+  "length": "128k",
+  "depth": 90,
+  "prompt_tokens": 107775,
+  "seconds": 203.2,
+  "found": true,
+  "word": "falcon-juniper-150",
+  "answer": "falcon-juniper-150"
+ }
+]

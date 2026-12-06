@@ -1,0 +1,26 @@
+2026-12-05T03:52:05+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: loading the model (the first start takes a minute or two) ...
+2026-12-05T03:52:05+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] starting the engine: reading the model's weights ...
+2026-12-05T03:52:13+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T03:52:13+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 131072 tokens)
+2026-12-05T03:52:13+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-05T03:52:16+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] thinking: 67 of max 256 tokens, 114.9 tok/s, 1 s
+2026-12-05T03:52:17+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] thinking: 186 of max 256 tokens, 116.4 tok/s, 2 s
+2026-12-05T03:52:18+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] done: 256 tokens in 3 s (109.3 tok/s) (length, cancel=False), expert cache 94.4% hit
+2026-12-05T03:52:18+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-05T03:52:19+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 777 of 31,880 tokens, 2 s so far
+2026-12-05T03:52:23+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 3,110 of 31,880 tokens, 5 s so far
+2026-12-05T03:52:26+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 6,220 of 31,880 tokens, 9 s so far
+2026-12-05T03:52:30+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 9,330 of 31,880 tokens, 12 s so far
+2026-12-05T03:52:34+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 12,440 of 31,880 tokens, 16 s so far
+2026-12-05T03:52:38+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 15,550 of 31,880 tokens, 20 s so far
+2026-12-05T03:52:41+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 18,660 of 31,880 tokens, 23 s so far
+2026-12-05T03:52:45+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 21,771 of 31,880 tokens, 27 s so far
+2026-12-05T03:52:49+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 24,881 of 31,880 tokens, 31 s so far
+2026-12-05T03:52:52+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 27,991 of 31,880 tokens, 35 s so far
+2026-12-05T03:52:56+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] reading the prompt: 31,101 of 31,880 tokens, 38 s so far
+2026-12-05T03:52:57+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] thinking: 97 of max 256 tokens, 96.4 tok/s, 39 s
+2026-12-05T03:52:58+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] thinking: 211 of max 256 tokens, 104.4 tok/s, 40 s
+2026-12-05T03:52:59+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] done: 256 tokens in 41 s (102.5 tok/s) (length, cancel=False), expert cache 88.8% hit
+2026-12-05T03:52:59+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-05T03:52:59+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-05T03:53:00+00:00 <host> run-qwen36-ud-q4_k_m.sh[693433]: [strata] stopped

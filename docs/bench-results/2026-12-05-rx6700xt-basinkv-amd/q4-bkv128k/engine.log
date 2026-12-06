@@ -1,0 +1,180 @@
+[strata] 2026-12-05 02:58:14 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.4 s; 3873 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3873 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 515 ms (64.1 tok/s), 256 generated in 4000 ms (64.0 tok/s), drafts accepted 119 of 167
+strata serve: prompt 7649 tokens = 0 reused + 7649 read in 7962 ms (960.6 tok/s), 256 generated in 3458 ms (74.0 tok/s), drafts accepted 120 of 144
+[strata] 2026-12-05 02:58:45 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.4 s; 3873 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3873 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 516 ms (64.0 tok/s), 256 generated in 4078 ms (62.8 tok/s), drafts accepted 119 of 175
+strata serve: prompt 7649 tokens = 0 reused + 7649 read in 7914 ms (966.5 tok/s), 256 generated in 3592 ms (71.3 tok/s), drafts accepted 115 of 146
+[strata] 2026-12-05 02:59:15 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.2 s; 3873 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3873 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 501 ms (65.9 tok/s), 256 generated in 3920 ms (65.3 tok/s), drafts accepted 116 of 170
+strata serve: prompt 7649 tokens = 0 reused + 7649 read in 7954 ms (961.6 tok/s), 256 generated in 3571 ms (71.7 tok/s), drafts accepted 117 of 149
+[strata] 2026-12-05 02:59:46 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.2 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 515 ms (64.1 tok/s), 256 generated in 4068 ms (62.9 tok/s), drafts accepted 119 of 174
+strata serve: prompt 31892 tokens = 0 reused + 31892 read in 42559 ms (749.4 tok/s), 246 generated in 3411 ms (72.1 tok/s), drafts accepted 112 of 146
+[strata] 2026-12-05 03:00:51 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.1 s; 3873 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3873 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 515 ms (64.1 tok/s), 172 generated in 2888 ms (59.5 tok/s), drafts accepted 81 of 114
+strata serve: prompt 31892 tokens = 0 reused + 31892 read in 42651 ms (747.7 tok/s), 242 generated in 3298 ms (73.4 tok/s), drafts accepted 114 of 143
+[strata] 2026-12-05 03:01:55 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.2 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 513 ms (64.4 tok/s), 256 generated in 4073 ms (62.9 tok/s), drafts accepted 128 of 177
+strata serve: prompt 31892 tokens = 0 reused + 31892 read in 42795 ms (745.2 tok/s), 256 generated in 3819 ms (67.0 tok/s), drafts accepted 128 of 183
+[strata] 2026-12-05 03:03:00 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.1 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 510 ms (64.7 tok/s), 256 generated in 3810 ms (67.2 tok/s), drafts accepted 122 of 165
+strata serve: prompt 62654 tokens = 0 reused + 62654 read in 118103 ms (530.5 tok/s), 256 generated in 3688 ms (69.4 tok/s), drafts accepted 120 of 161
+[strata] 2026-12-05 03:05:21 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.3 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 508 ms (65.0 tok/s), 256 generated in 4430 ms (57.8 tok/s), drafts accepted 128 of 192
+strata serve: prompt 62654 tokens = 0 reused + 62654 read in 118482 ms (528.8 tok/s), 250 generated in 3764 ms (66.4 tok/s), drafts accepted 129 of 182
+[strata] 2026-12-05 03:07:43 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.2 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 506 ms (65.2 tok/s), 256 generated in 3962 ms (64.6 tok/s), drafts accepted 113 of 166
+strata serve: prompt 62654 tokens = 0 reused + 62654 read in 118859 ms (527.1 tok/s), 256 generated in 3562 ms (71.9 tok/s), drafts accepted 120 of 155
+[strata] 2026-12-05 03:10:05 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.3 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 522 ms (63.2 tok/s), 256 generated in 3977 ms (64.4 tok/s), drafts accepted 120 of 165
+strata serve: prompt 125129 tokens = 0 reused + 125129 read in 385391 ms (324.7 tok/s), 256 generated in 3682 ms (69.5 tok/s), drafts accepted 121 of 166
+[strata] 2026-12-05 03:16:54 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.3 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 505 ms (65.3 tok/s), 256 generated in 3956 ms (64.7 tok/s), drafts accepted 133 of 185
+strata serve: prompt 125129 tokens = 0 reused + 125129 read in 385248 ms (324.8 tok/s), 256 generated in 3779 ms (67.7 tok/s), drafts accepted 134 of 196
+[strata] 2026-12-05 03:23:42 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.3 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=382 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 504 ms (65.4 tok/s), 211 generated in 3461 ms (61.0 tok/s), drafts accepted 91 of 128
+strata serve: prompt 125129 tokens = 0 reused + 125129 read in 384649 ms (325.3 tok/s), 256 generated in 3558 ms (72.0 tok/s), drafts accepted 118 of 148
+[strata] 2026-12-05 03:30:30 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 8.3 s; 3874 of 10496 routed experts in VRAM (7.5 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=356 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3874 -> 3859 experts (7.44 GiB) for the VRAM free now, 388 MiB left
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=380 MiB -> arena=7584 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 28044 tokens = 0 reused + 28044 read in 34047 ms (823.7 tok/s), 9 generated in 169 ms (53.3 tok/s), drafts accepted 5 of 7
+strata-poly: conversation cache: parked 28043 tokens in 386.4 ms; parked=1 bytes=1028900912 evictions=0
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=366 MiB -> arena=7552 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 28044 tokens = 0 reused + 28044 read in 34449 ms (814.1 tok/s), 9 generated in 113 ms (79.6 tok/s), drafts accepted 5 of 6
+strata-poly: conversation cache: parked 28043 tokens in 483.6 ms; parked=2 bytes=2057801824 evictions=0
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=354 MiB -> arena=7520 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 28045 tokens = 12288 reused + 15757 read in 23857 ms (660.5 tok/s), 10 generated in 140 ms (71.6 tok/s), drafts accepted 5 of 8
+strata-poly: conversation cache: parked 28044 tokens in 264.4 ms; parked=3 bytes=2677518464 evictions=0
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=375 MiB -> arena=7488 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 53907 tokens = 0 reused + 53907 read in 92074 ms (585.5 tok/s), 10 generated in 140 ms (71.2 tok/s), drafts accepted 5 of 8
+strata-poly: conversation cache: parked 53906 tokens in 856.3 ms; parked=4 bytes=4289061040 evictions=0
+strata-poly: conversation cache: restored 20480 tokens in 961.5 ms; parked=3 bytes=3669344400 evictions=0
+strata-poly: conversation cache: parked 28044 tokens in 0.0 ms; parked=4 bytes=4289061040 evictions=0
+strata serve: prompt 53905 tokens = 20480 reused + 33425 read in 71329 ms (468.6 tok/s), 9 generated in 111 ms (80.7 tok/s), drafts accepted 4 of 4
+strata-poly: conversation cache: parked 53904 tokens in 547.7 ms; parked=4 bytes=4344092840 evictions=1
+strata serve: prompt 53905 tokens = 26624 reused + 27281 read in 61440 ms (444.0 tok/s), 9 generated in 101 ms (88.8 tok/s), drafts accepted 4 of 4
+strata-poly: conversation cache: parked 53904 tokens in 423.1 ms; parked=5 bytes=5223422152 evictions=1
+strata-poly: conversation cache: restored 8192 tokens in 423.1 ms; parked=4 bytes=4958656680 evictions=1
+strata-poly: conversation cache: parked 28043 tokens in 0.0 ms; parked=4 bytes=5024848048 evictions=2
+strata serve: prompt 107785 tokens = 8192 reused + 99593 read in 288064 ms (345.7 tok/s), 9 generated in 104 ms (86.2 tok/s), drafts accepted 4 of 4
+strata-poly: conversation cache: parked 107784 tokens in 1387.8 ms; parked=5 bytes=7665604832 evictions=2
+strata-poly: conversation cache: restored 40960 tokens in 1556.4 ms; parked=4 bytes=6786275520 evictions=2
+strata-poly: conversation cache: parked 53904 tokens in 0.0 ms; parked=4 bytes=7268456624 evictions=3
+strata serve: prompt 107785 tokens = 40960 reused + 66825 read in 237738 ms (281.1 tok/s), 9 generated in 114 ms (78.7 tok/s), drafts accepted 3 of 4
+strata-poly: conversation cache: parked 107784 tokens in 961.4 ms; parked=4 bytes=7427090592 evictions=4
+strata serve: prompt 107786 tokens = 53248 reused + 54538 read in 208724 ms (261.3 tok/s), 10 generated in 145 ms (69.1 tok/s), drafts accepted 3 of 5

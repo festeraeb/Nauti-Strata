@@ -1,0 +1,41 @@
+{
+ "model": "qwen4-35b-a3b-ud-q4_k_xl",
+ "backend": "qwen4exp",
+ "quantization": "UD-Q4_K_XL",
+ "context": 131072,
+ "max_tokens": 256,
+ "runs": [
+  {
+   "prompt": "short",
+   "prompt_tokens": 33,
+   "output_tokens": 256,
+   "ttft_s": 4.224,
+   "prefill_tok_s": 8.1,
+   "decode_tok_s": 31.4,
+   "cache_hit_rate": 0.723,
+   "mtp_offered": 116,
+   "mtp_accepted": 87,
+   "mtp_acceptance": 0.75,
+   "vram_peak_gib": 11.61,
+   "ram_peak_gib": 1.1,
+   "gpu_util_mean": 20.6,
+   "cpu_util_mean": 22.0
+  },
+  {
+   "prompt": "long-94000",
+   "prompt_tokens": 125129,
+   "output_tokens": 256,
+   "ttft_s": 145.026,
+   "prefill_tok_s": 863.6,
+   "decode_tok_s": 49.5,
+   "cache_hit_rate": 0.706,
+   "mtp_offered": 184,
+   "mtp_accepted": 129,
+   "mtp_acceptance": 0.701,
+   "vram_peak_gib": 11.6,
+   "ram_peak_gib": 3.54,
+   "gpu_util_mean": 95.3,
+   "cpu_util_mean": 13.3
+  }
+ ]
+}

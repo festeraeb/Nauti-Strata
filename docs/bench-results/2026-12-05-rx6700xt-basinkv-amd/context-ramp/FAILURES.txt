@@ -1,0 +1,5 @@
+OFFICIAL (all configs written by poly.10 setup.py, unedited)
+failures: 0 engine or tool failures (the 1 FAILED line below is a harness error, not an engine result)
+- FAILED q4-bkv196k load 1: load did not reach health loaded (A-133000-run1)
+- LIMIT/FAIL at q4-bkv196k (recorded)
+The 09:30:20Z q4-bkv196k 'FAILED ... did not reach health loaded' line in run/run-groot.log is a harness error (no engine started), see harness-error-0930/; q4-bkv196k and q4-bkv262k were then run by run/run-q4bkv.sh. No crash, OOM, HIP error or garbage output; every tool exit 0; all recall tests FOUND.

@@ -1,0 +1,6 @@
+--- load 1 (A-94000-run1)
+2026-12-05T04:36:12+00:00 <host> run-qwen4-ud-q4_k_xl.sh[697340]: loading the model (the first start takes a minute or two) ...
+2026-12-05T04:36:26+00:00 <host> run-qwen4-ud-q4_k_xl.sh[697340]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 131072 tokens)
+--- load 2 (needle)
+2026-12-05T04:39:13+00:00 <host> run-qwen4-ud-q4_k_xl.sh[697760]: loading the model (the first start takes a minute or two) ...
+2026-12-05T04:39:18+00:00 <host> run-qwen4-ud-q4_k_xl.sh[697760]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 131072 tokens)

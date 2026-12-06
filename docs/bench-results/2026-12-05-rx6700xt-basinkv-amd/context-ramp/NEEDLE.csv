@@ -1,0 +1,4 @@
+config,length,depth_pct,result,prompt_tokens,seconds
+q4-bkv196k,192k,50,FOUND,160485,592
+q4-bkv262k,256k,50,FOUND,210354,987
+q4-262k,256k,50,FOUND,210354,278
