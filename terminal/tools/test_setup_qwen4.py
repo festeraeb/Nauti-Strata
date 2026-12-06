@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -292,7 +293,7 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
         defaults.update(overrides)
         return argparse.Namespace(**defaults)
 
-    def _run_install(self, t: Path, a: argparse.Namespace, *, gpu=None, hip: bool = False):
+    def _run_install(self, t: Path, a: argparse.Namespace | None, *, gpu=None, hip: bool = False, verify=None):
         gpu = gpu or GPU_NV
         eng = t / setup.ENGINE_POLY_DIR
         eng.mkdir(parents=True, exist_ok=True)
@@ -330,11 +331,68 @@ class InstallQwen4OnStrataPoly(unittest.TestCase):
                 mock.patch.object(setup, "engine_lib_dirs", lambda e: []), \
                 mock.patch.object(setup, "download", fake_download), \
                 mock.patch.object(setup, "check_shards", lambda shards: None), \
-                mock.patch.object(setup, "verify_sha256", lambda *a, **k: None), \
+                mock.patch.object(setup, "verify_sha256", verify or (lambda *a, **k: None)), \
                 mock.patch.object(setup, "run", fake_run), \
                 mock.patch.object(setup, "write_run_script", lambda tag, cfg, port, *_: t / f"run-{tag}.bat"):
-            rc, out = quiet(setup.install_qwen4, a, "qwen4", gpu, hip, 13, [], 64.0, t / "data", [], 8080, None)
+            if a is None:
+                rc, out = quiet(setup.main)
+            else:
+                rc, out = quiet(setup.install_qwen4, a, "qwen4", gpu, hip, 13, [], 64.0, t / "data", [], 8080, None)
         return rc, out, eng, ran_cmds, downloaded
+
+    def test_custom_gguf_finds_shared_projector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            folder = t / "UD-IQ2_XS"
+            folder.mkdir()
+            model = folder / "Qwen4-35B-A3B-UD-IQ2_XS.gguf"
+            _write_synthetic_gguf(model, embd=2048, blocks=41, nextn=1, experts=256, pre="qwen4")
+            projector = t / "mmproj-BF16.gguf"
+            projector.write_bytes(b"stub")
+            fam = setup.QWEN4_FAMILIES["qwen4"]
+            gpu = dict(GPU_NV, arch="89")
+            argv = ["setup.py", "--custom-gguf", str(folder), "--vision", "gpu", "--mtp", "off", "--yes", "--no-start"]
+            # Exercise CLI detection and dispatch with no explicit family, size or GGUF directory.
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "platform", "linux"), \
+                    mock.patch.dict(fam["sha256"], {projector.name: (4, "unused")}), \
+                    mock.patch.multiple(setup, GPU_PICK=None, OLD_GPUS=False, move_over_old_layout=lambda: None,
+                                        installed_configs=lambda: [], data_folder_for=lambda a: (t / "data", []),
+                                        gpus=lambda: [gpu], amd_gpus=lambda: [], gpu_info=lambda i: gpu,
+                                        cpu_info=lambda: ("Test CPU", True, False), ram_gb=lambda: 64.0,
+                                        page_file_gb=lambda: None, pcie_link=lambda i: None):
+                rc, out, _, _, downloads = self._run_install(t, None)
+            self.assertEqual(rc, 0, out)
+            cfg = json.loads((t / "strata-qwen4-qwen4-35b-a3b-ud-iq2_xs.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["vision"]["model"], str(model))
+            self.assertEqual(cfg["vision"]["mmproj"], str(projector))
+            self.assertEqual(downloads, [])
+
+    def test_gguf_dir_finds_vision_projector_in_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            fam = setup.QWEN4_FAMILIES["qwen4"]
+            folder = t / "UD-IQ2_XS"
+            folder.mkdir()
+            for i in range(1, fam["shards"] + 1):
+                (folder / fam["file"].format(q=folder.name, i=i)).touch()
+            projector = t / fam["mmproj"]
+            projector.write_bytes(b"stub")
+            a = self._base_args(t, model=folder.name, gguf_dir=str(folder), mtp="off")
+            real_verify = setup.verify_sha256
+
+            def verify(path, *args, **kwargs):
+                if path == projector:
+                    real_verify(path, *args, **kwargs)
+
+            digest = hashlib.sha256(b"stub").hexdigest()
+            with mock.patch.dict(fam["sha256"], {projector.name: (4, digest)}), mock.patch.object(setup, "ROOT", t):
+                rc, _, _, _, downloads = self._run_install(t, a, verify=verify)
+                self.assertFalse(projector.with_name(projector.name + ".done").exists())
+                self.assertEqual(setup._kept_mark(projector).read_text(), "sha256 " + digest)
+            self.assertEqual(rc, 0)
+            cfg = json.loads((t / "strata-qwen4-ud-iq2_xs.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["vision"]["mmproj"], str(projector))
+            self.assertFalse(any(dst.name == projector.name for _, dst in downloads))
 
     def test_install_qwen4_uses_strata_poly_tokenizer_and_no_iq_pack(self):
         with tempfile.TemporaryDirectory() as tmp:
