@@ -7,6 +7,7 @@
 #define STRATA_Q81_FASTMATH_DIV 1
 #include "bell.cuh"
 #include "inkling2_kernels.hpp"
+#include "strata/kernels/dp4a.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/kernels/q8_1_finite.hpp"
 
@@ -1866,7 +1867,7 @@ __device__ __forceinline__ void score_int8(const InkAttn& a, const float* qs, co
                 float sh[kScoreShares];
 #pragma unroll
                 for (int k = 0; k < kScoreShares; ++k)
-                    sh[k] = rb[k] * rr[hp][k] + (float) __dp4a(qc[hp][k], kc[k], 0) * (qd[hp][k] * kd[k]);
+                    sh[k] = rb[k] * rr[hp][k] + (float) STRATA_DP4A(qc[hp][k], kc[k], 0) * (qd[hp][k] * kd[k]);
                 float v = (sh[0] + sh[2]) + (sh[1] + sh[3]);
 #pragma unroll
                 for (int o = kScoreLanes / 2; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o, WARP);
@@ -5582,10 +5583,10 @@ __device__ __forceinline__ float scr_acc(const uint4 (&w)[NW], const uint32_t (&
             for (int c = 0; c < 2; ++c) {
                 const uint32_t v = ww[2 * hh + c];
                 const int4 x0 = *(const int4*) &xi[g * 8 + c * 4];
-                P = __dp4a((int) (v & 0x03030303u), x0.x, P);
-                P = __dp4a((int) ((v >> 2) & 0x03030303u), x0.y, P);
-                P = __dp4a((int) ((v >> 4) & 0x03030303u), x0.z, P);
-                P = __dp4a((int) ((v >> 6) & 0x03030303u), x0.w, P);
+                P = STRATA_DP4A((int) (v & 0x03030303u), x0.x, P);
+                P = STRATA_DP4A((int) ((v >> 2) & 0x03030303u), x0.y, P);
+                P = STRATA_DP4A((int) ((v >> 4) & 0x03030303u), x0.z, P);
+                P = STRATA_DP4A((int) ((v >> 6) & 0x03030303u), x0.w, P);
             }
             const float sg = __half2float(__ushort_as_half((unsigned short) (hh ? (s[j] >> 16) : (s[j] & 0xffff))));
             acc += sg * (xdd[g] * (float) P - 1.5f * xs[g]);
@@ -5601,7 +5602,7 @@ __device__ __forceinline__ void scr_x(const QB* x, int nb, int* xi, float* xs, f
         const int* q = (const int*) x[b].qs;
         int sum = 0;
 #pragma unroll
-        for (int i = 0; i < 8; ++i) sum = __dp4a(0x01010101, q[i], sum);
+        for (int i = 0; i < 8; ++i) sum = STRATA_DP4A(0x01010101, q[i], sum);
         const float d8 = __low2float(x[b].ds);
         xdd[b] = d8;
         xs[b] = d8 * (float) sum;
@@ -5809,7 +5810,7 @@ __device__ __forceinline__ float scr_dot(const uint8_t* w, const QB* x, int nb, 
         const int* xq = (const int*) x[b].qs;
         const int w0 = (int) q16[2 * k] | ((int) q16[2 * k + 1] << 16);
         const int w1 = (int) q16[2 * k + 2] | ((int) q16[2 * k + 3] << 16);
-        const int sumi = __dp4a(w1, xq[k + 1], __dp4a(w0, xq[k], 0));
+        const int sumi = STRATA_DP4A(w1, xq[k + 1], STRATA_DP4A(w0, xq[k], 0));
         s += __half2float(*(const __half*) blk) * __low2float(x[b].ds) * (float) sumi;
     }
     return warp_sum(s);
@@ -5840,7 +5841,7 @@ __device__ __forceinline__ float scr_dot_q5k(const uint8_t* w, const QB* x, int 
                 const int v = ((qs[l0 + b] >> shift) & 0x0F) + ((qh[l0 + b] & ul) ? 16 : 0);
                 qv |= v << (8 * b);
             }
-            sumi = __dp4a(qv, xq[j], sumi);
+            sumi = STRATA_DP4A(qv, xq[j], sumi);
         }
         const float2 ds = __half22float2(x[g].ds);
         s += dl * ds.x * (float) sumi - ml * ds.y;
@@ -5868,7 +5869,7 @@ __device__ __forceinline__ float scr_dot_q4k(const uint8_t* w, const QB* x, int 
             int qv = 0;
 #pragma unroll
             for (int b = 0; b < 4; ++b) qv |= ((qs[l0 + b] >> shift) & 0x0F) << (8 * b);
-            sumi = __dp4a(qv, xq[j], sumi);
+            sumi = STRATA_DP4A(qv, xq[j], sumi);
         }
         const float2 ds = __half22float2(x[g].ds);
         s += dl * ds.x * (float) sumi - ml * ds.y;
