@@ -23,6 +23,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -86,7 +87,7 @@ struct JsonVal {
     int64_t i64 = 0;
     std::string str;
     std::vector<JsonVal> arr;
-    std::unordered_map<std::string, JsonVal> obj;
+    std::map<std::string, JsonVal> obj;
 
     const JsonVal* get(const std::string& k) const {
         if (type != kObj) return nullptr;
