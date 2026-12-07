@@ -85,6 +85,35 @@ class Choices(unittest.TestCase):
         ns.image_quant, ns.image_backend = None, "cpu"
         self.assertEqual(quiet(setup.image_backend_choice, ns, {"vram_gb": 24.0}, False)[:2], ("cpu", "Q4_K_M"))
 
+    def test_windows_hip_fails_fast(self):
+        """#537: --backend hip / --image-backend hip on Windows fails before downloading ROCm wheels or sd.cpp."""
+        import importlib.util
+        ns = argparse.Namespace(image_backend="hip", image_quant=None)
+        with mock.patch.object(setup, "WIN", True):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                setup.image_backend_choice(ns, {"vram_gb": 8.0, "vendor": "amd", "arch": "gfx1102"}, True)
+            self.assertIn("Linux only", out.getvalue())
+            self.assertIn("vulkan", out.getvalue())
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(setup, "IMAGE_ENGINE", Path(d)), \
+                    mock.patch.object(setup, "get_sd_cpp") as gs, mock.patch.object(setup, "rocm_root") as rr:
+                with self.assertRaises(SystemExit):
+                    quiet(setup.build_image_engine, "hip", {"arch": "gfx1102"})
+                gs.assert_not_called()
+                rr.assert_not_called()
+            spec = importlib.util.spec_from_file_location(
+                "strata_image_install_test", ROOT / "tools" / "image" / "install.py")
+            install_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(install_mod)
+            with mock.patch.object(setup, "build_image_engine") as bi, mock.patch.object(setup, "rocm_root") as rr:
+                with self.assertRaises(SystemExit):
+                    quiet(install_mod.main, ["--backend", "hip", "--arch", "gfx1102", "--build-only", "--yes"])
+                bi.assert_not_called()
+                rr.assert_not_called()
+        with mock.patch.object(setup, "WIN", False):
+            self.assertEqual(quiet(setup.image_backend_choice, ns, {"vram_gb": 8.0, "vendor": "amd", "arch": "gfx1102"},
+                                   True)[:2], ("hip", "Q4_K_M"))
+
 
 class Build(unittest.TestCase):
     def test_cmake_defs(self):
