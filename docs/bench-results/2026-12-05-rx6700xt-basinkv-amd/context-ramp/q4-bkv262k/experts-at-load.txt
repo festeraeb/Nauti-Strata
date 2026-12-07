@@ -1,0 +1,8 @@
+load 1 (A-177500-run1), engine started 2026-12-05 10:04:10Z:
+  strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 224.5 MiB (hot 44.0 + idx 178.8 + meta 1.7), pinned RAM 2860.0 MiB
+  strata-poly: loaded in 8.6 s; 3832 of 10496 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 2 (needle-256k), engine started 2026-12-05 10:25:09Z:
+  strata-poly: Qwen4 BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 224.5 MiB (hot 44.0 + idx 178.8 + meta 1.7), pinned RAM 2860.0 MiB
+  strata-poly: loaded in 9.0 s; 3832 of 10496 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)

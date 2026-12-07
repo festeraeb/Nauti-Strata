@@ -1,0 +1,96 @@
+{
+  "task_id": "inkling2_cuda_kernels",
+  "title": "Inkling 2 Mini CUDA Core Kernels Optimization",
+  "description": "Optimize Inkling 2 Mini decode, verification, loop-controller, conv-mix, and DFlash2/draft attention CUDA kernels in inkling2.cu under strict 0-spill, bit/unit correctness, and 100% greedy token parity gates.",
+  "target_hardware": {
+    "backend": "cuda",
+    "arch": "sm_89",
+    "gpu_class": "RTX 4090 D 24GB",
+    "optional_cross_check_arch": "sm_120"
+  },
+  "allowed_files": [
+    "engine/src/poly/inkling2.cu"
+  ],
+  "allowed_params": [],
+  "static_checks": {
+    "cuda_spills": true,
+    "cuda_spill_targets": [
+      "libstrata_kernels.a",
+      "strata-poly"
+    ],
+    "isa_guard": true,
+    "isa_guard_target": "libstrata_kernels_cpu.a"
+  },
+  "stage1": {
+    "build_targets": [
+      "poly_inkling2_test"
+    ],
+    "cuda_spill_targets": [
+      "CMakeFiles/poly_inkling2_test.dir/src/poly/inkling2.cu.o"
+    ],
+    "correctness_cmds": [
+      "{build_dir}/poly_inkling2_test"
+    ],
+    "bench_cmd": "{build_dir}/poly_inkling2_test --bench",
+    "metric_regex": "RSI_STAGE1_US=([0-9.]+)",
+    "metric_agg": "first",
+    "max_regression_pct": 1.5
+  },
+  "stage2": {
+    "serve_warmup": true,
+    "warmup_max_new": 32,
+    "common_args": [
+      "--threads",
+      "16",
+      "--conversation-cache-mib",
+      "0",
+      "--eos-ids",
+      "0"
+    ],
+    "scenarios": [
+      {
+        "name": "inkling_nodraft_short",
+        "prompt_file": "inkling_short.ids",
+        "use_draft": false,
+        "args": [
+          "--window",
+          "1",
+          "--max-new",
+          "128"
+        ]
+      },
+      {
+        "name": "inkling_dflash2_short",
+        "prompt_file": "inkling_short.ids",
+        "use_draft": true,
+        "args": [
+          "--max-new",
+          "256"
+        ]
+      },
+      {
+        "name": "inkling_dflash2_24k",
+        "prompt_file": "inkling_24k.ids",
+        "use_draft": true,
+        "args": [
+          "--max-context",
+          "32768",
+          "--max-new",
+          "128"
+        ]
+      }
+    ]
+  },
+  "objective": {
+    "metric": "decode_tok_s",
+    "direction": "maximize",
+    "min_speedup_pct": 0.5,
+    "max_scenario_regression_pct": 1.5,
+    "require_majority_pairs": true,
+    "primary_scenarios": [
+      "inkling_nodraft_short",
+      "inkling_dflash2_short",
+      "inkling_dflash2_24k"
+    ]
+  }
+}

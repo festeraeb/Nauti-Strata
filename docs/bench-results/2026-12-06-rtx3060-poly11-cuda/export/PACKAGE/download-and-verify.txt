@@ -1,0 +1,9 @@
+asset strata-poly-windows-x64-2b4f42c548a8bd87.zip bytes 90339077 sha256 a15a184b385a1c84d26f7cbbe066ce39b2781100b4e61cc7a23bb6bc797c1b93
+asset verified against the release notes
+source zip sha256 4dc66ce0f133f194e1d798104d7c2be8e46cd1bc3b242bfce01fa2d03b35873b bytes 57214303
+4c2b3d9b8fd6eda9e397e524fdd76589e6e309ba2a6a49f7ea7d5e19c0d54d33  terminal\setup.py
+29737111df6e2f758e60d908031fc31cedf768638dba37101620eaf07ef118d9  terminal\polystrata.py
+ab04904640477048dc4a8f92a2c946b9c733a569c322835c5e76dcbf6373115f  terminal\tools\strata_bench.py
+a4facf1f78b6c0040b7781e3cf164e7827b64f1655aaafeeda4c75054202dfa0  terminal\tools\needle_bench.py
+Python 3.12.10
+files: 8843

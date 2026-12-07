@@ -1,0 +1,11 @@
+config,model_name,backend,experts_in_vram_load1,A_short_decode,A_3K_prefill,A_10K_prefill,A_31K_prompt_tokens,A_31K_prefill,A_31K_ttft_s,A_31K_decode,A_mtp_acceptance_median,B_chat_decode,B_4K_prompt,B_16K_prompt,B_agent_first_token_s,B_agent_decode,B_2clients_total,B_failed_requests
+qwen36-ud-q4_k_m,qwen3.6-35b-a3b-ud-q4_k_m,qwen35moe,4257,98.6,839.8,1062.9,31880,852.0,37.5,74.9,0.831,102.00,1200.10,1153.90,4.28,92.60,55.43,0
+qwen36-ud-q3_k_m,qwen3.6-35b-a3b-ud-q3_k_m,qwen35moe,5828,114.0,1034.1,1194.5,31880,899.3,35.5,81.4,0.816,108.40,1482.90,1176.00,4.06,100.30,58.19,0
+gemma4-ud-q4_k_m,gemma-4-26b-a4b-ud-q4_k_m,gemma4,1858,86.2,901.2,994.1,31059,829.5,37.5,58.9,0.726,75.90,1008.20,1008.40,4.08,71.00,44.12,0
+gemma4-ud-q3_k_m,gemma-4-26b-a4b-ud-q3_k_m,gemma4,2659,87.5,1108.4,1104.9,31059,884.4,35.2,70.3,0.699,76.80,1153.30,1017.10,4.02,74.10,45.22,0
+gemma4-qat-ud-q4_k_xl,gemma-4-26b-a4b-qat-ud-q4_k_xl,gemma4,2472,88.8,977.3,1074.8,31059,864.4,36.0,67.2,0.703,85.50,1058.90,1048.50,4.14,77.70,44.25,0
+groot-q4_k_m,groot-19b-a3b-261023-q4_k_m,qwen35moe,4356,98.5,1306.0,1291.6,31880,930.5,34.4,79.6,0.763,88.50,1699.10,1234.70,3.62,89.50,51.56,0
+ornith-apex-i-compact,ornith-1.5-35b-a3b-apex-i-compact,qwen35moe,5906,92.4,969.5,1067.6,31880,844.8,37.8,65.2,0.792,90.00,1282.80,1117.20,4.25,84.10,49.15,0
+tiel-ud-q3_k_xl,tiel-coder-35b-a3b-ud-q3_k_xl,qwen35moe,5852,91.2,1064.0,1178.6,32059,882.5,36.4,71.3,0.714,93.90,1187.10,1194.50,3.91,83.80,47.53,0
+qwen4-ud-q4_k_xl,qwen4-35b-a3b-ud-q4_k_xl,qwen4exp,3525,68.3,718.3,912.5,31892,1013.2,31.8,65.6,0.742,67.20,938.40,1036.40,4.83,72.30,44.36,0
+inkling-ud-q4_k_xl,inkling-2-mini-ud-q4_k_xl,inkling2_loop,1707,45.3,503.9,526.4,30779,479.8,64.2,38.1,,45.20,579.10,558.70,7.73,43.30,33.61,0

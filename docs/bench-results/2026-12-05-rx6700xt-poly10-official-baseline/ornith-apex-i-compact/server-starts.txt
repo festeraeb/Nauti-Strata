@@ -1,0 +1,28 @@
+--- load 1 (A-default-run1)
+2026-12-05T00:27:47+00:00 <host> run-ornith-apex-i-compact.sh[669347]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:28:13+00:00 <host> run-ornith-apex-i-compact.sh[669347]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:28:13+00:00 <host> run-ornith-apex-i-compact.sh[669347]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 2 (A-default-run2)
+2026-12-05T00:28:47+00:00 <host> run-ornith-apex-i-compact.sh[669508]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:28:54+00:00 <host> run-ornith-apex-i-compact.sh[669508]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:28:54+00:00 <host> run-ornith-apex-i-compact.sh[669508]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 3 (A-default-run3)
+2026-12-05T00:29:26+00:00 <host> run-ornith-apex-i-compact.sh[669628]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:29:33+00:00 <host> run-ornith-apex-i-compact.sh[669628]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:29:33+00:00 <host> run-ornith-apex-i-compact.sh[669628]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 4 (A-24000-run1)
+2026-12-05T00:30:06+00:00 <host> run-ornith-apex-i-compact.sh[669745]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:30:13+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:30:13+00:00 <host> run-ornith-apex-i-compact.sh[669745]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 5 (A-24000-run2)
+2026-12-05T00:31:10+00:00 <host> run-ornith-apex-i-compact.sh[669919]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:31:16+00:00 <host> run-ornith-apex-i-compact.sh[669919]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:31:16+00:00 <host> run-ornith-apex-i-compact.sh[669919]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 6 (A-24000-run3)
+2026-12-05T00:32:13+00:00 <host> run-ornith-apex-i-compact.sh[670084]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:32:20+00:00 <host> run-ornith-apex-i-compact.sh[670084]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:32:20+00:00 <host> run-ornith-apex-i-compact.sh[670084]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 7 (B-strata_bench)
+2026-12-05T00:33:17+00:00 <host> run-ornith-apex-i-compact.sh[670249]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:33:23+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:33:23+00:00 <host> run-ornith-apex-i-compact.sh[670249]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)

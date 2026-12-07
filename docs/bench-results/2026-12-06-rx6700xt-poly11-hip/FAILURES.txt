@@ -1,0 +1,3 @@
+FAILURES (engine/tool results and stop rules) and script/harness events, kept separate.
+
+- none: both configs loaded, every tool exited 0, no OOM/HIP/crash lines, no guard triggered.

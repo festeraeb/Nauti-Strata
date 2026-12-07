@@ -1,0 +1,85 @@
+2026-12-05T04:06:03+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: loading the model (the first start takes a minute or two) ...
+2026-12-05T04:06:03+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] starting the engine: reading the model's weights ...
+2026-12-05T04:06:11+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T04:06:11+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 131072 tokens)
+2026-12-05T04:06:11+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-05T04:06:14+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] thinking: 68 of max 256 tokens, 113.8 tok/s, 1 s
+2026-12-05T04:06:15+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] thinking: 180 of max 256 tokens, 111.4 tok/s, 2 s
+2026-12-05T04:06:16+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] done: 256 tokens in 3 s (108.2 tok/s) (length, cancel=False), expert cache 94.5% hit
+2026-12-05T04:06:16+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-05T04:06:19+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 3,051 of 125,117 tokens, 3 s so far
+2026-12-05T04:06:21+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 6,103 of 125,117 tokens, 5 s so far
+2026-12-05T04:06:23+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 9,154 of 125,117 tokens, 7 s so far
+2026-12-05T04:06:33+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 9,154 of 125,117 tokens, 17 s so far
+2026-12-05T04:06:43+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 9,154 of 125,117 tokens, 27 s so far
+2026-12-05T04:06:53+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 9,154 of 125,117 tokens, 37 s so far
+2026-12-05T04:06:54+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 12,206 of 125,117 tokens, 38 s so far
+2026-12-05T04:06:56+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 15,258 of 125,117 tokens, 40 s so far
+2026-12-05T04:06:58+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 18,309 of 125,117 tokens, 42 s so far
+2026-12-05T04:06:59+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 21,361 of 125,117 tokens, 43 s so far
+2026-12-05T04:07:09+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 21,361 of 125,117 tokens, 53 s so far
+2026-12-05T04:07:19+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 21,361 of 125,117 tokens, 63 s so far
+2026-12-05T04:07:29+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 21,361 of 125,117 tokens, 73 s so far
+2026-12-05T04:07:31+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 24,412 of 125,117 tokens, 75 s so far
+2026-12-05T04:07:33+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 27,464 of 125,117 tokens, 77 s so far
+2026-12-05T04:07:34+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 30,516 of 125,117 tokens, 79 s so far
+2026-12-05T04:07:36+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 33,567 of 125,117 tokens, 80 s so far
+2026-12-05T04:07:46+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 33,567 of 125,117 tokens, 90 s so far
+2026-12-05T04:07:56+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 33,567 of 125,117 tokens, 100 s so far
+2026-12-05T04:08:06+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 33,567 of 125,117 tokens, 110 s so far
+2026-12-05T04:08:08+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 36,619 of 125,117 tokens, 112 s so far
+2026-12-05T04:08:09+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 39,670 of 125,117 tokens, 114 s so far
+2026-12-05T04:08:11+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 42,722 of 125,117 tokens, 115 s so far
+2026-12-05T04:08:13+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 45,774 of 125,117 tokens, 117 s so far
+2026-12-05T04:08:23+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 45,774 of 125,117 tokens, 127 s so far
+2026-12-05T04:08:33+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 45,774 of 125,117 tokens, 137 s so far
+2026-12-05T04:08:43+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 45,774 of 125,117 tokens, 147 s so far
+2026-12-05T04:08:44+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 48,825 of 125,117 tokens, 149 s so far
+2026-12-05T04:08:46+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 51,877 of 125,117 tokens, 150 s so far
+2026-12-05T04:08:48+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 54,928 of 125,117 tokens, 152 s so far
+2026-12-05T04:08:49+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 57,980 of 125,117 tokens, 154 s so far
+2026-12-05T04:08:59+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 57,980 of 125,117 tokens, 164 s so far
+2026-12-05T04:09:10+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 57,980 of 125,117 tokens, 174 s so far
+2026-12-05T04:09:20+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 57,980 of 125,117 tokens, 184 s so far
+2026-12-05T04:09:21+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 61,032 of 125,117 tokens, 185 s so far
+2026-12-05T04:09:23+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 64,083 of 125,117 tokens, 187 s so far
+2026-12-05T04:09:25+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 67,135 of 125,117 tokens, 189 s so far
+2026-12-05T04:09:26+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 70,187 of 125,117 tokens, 190 s so far
+2026-12-05T04:09:36+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 70,187 of 125,117 tokens, 200 s so far
+2026-12-05T04:09:46+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 70,187 of 125,117 tokens, 210 s so far
+2026-12-05T04:09:56+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 70,187 of 125,117 tokens, 220 s so far
+2026-12-05T04:09:58+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 73,238 of 125,117 tokens, 222 s so far
+2026-12-05T04:10:00+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 76,290 of 125,117 tokens, 224 s so far
+2026-12-05T04:10:01+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 79,341 of 125,117 tokens, 225 s so far
+2026-12-05T04:10:03+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 82,393 of 125,117 tokens, 227 s so far
+2026-12-05T04:10:13+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 82,393 of 125,117 tokens, 237 s so far
+2026-12-05T04:10:23+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 82,393 of 125,117 tokens, 247 s so far
+2026-12-05T04:10:33+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 82,393 of 125,117 tokens, 257 s so far
+2026-12-05T04:10:35+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 85,445 of 125,117 tokens, 259 s so far
+2026-12-05T04:10:36+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 88,496 of 125,117 tokens, 261 s so far
+2026-12-05T04:10:38+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 91,548 of 125,117 tokens, 262 s so far
+2026-12-05T04:10:40+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 94,599 of 125,117 tokens, 264 s so far
+2026-12-05T04:10:50+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 94,599 of 125,117 tokens, 274 s so far
+2026-12-05T04:11:00+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 94,599 of 125,117 tokens, 284 s so far
+2026-12-05T04:11:10+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 94,599 of 125,117 tokens, 294 s so far
+2026-12-05T04:11:11+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 97,651 of 125,117 tokens, 296 s so far
+2026-12-05T04:11:13+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 100,703 of 125,117 tokens, 297 s so far
+2026-12-05T04:11:15+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 103,754 of 125,117 tokens, 299 s so far
+2026-12-05T04:11:16+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 106,806 of 125,117 tokens, 301 s so far
+2026-12-05T04:11:26+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 106,806 of 125,117 tokens, 311 s so far
+2026-12-05T04:11:36+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 106,806 of 125,117 tokens, 321 s so far
+2026-12-05T04:11:46+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 106,806 of 125,117 tokens, 331 s so far
+2026-12-05T04:11:48+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 109,857 of 125,117 tokens, 332 s so far
+2026-12-05T04:11:50+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 112,909 of 125,117 tokens, 334 s so far
+2026-12-05T04:11:51+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 115,961 of 125,117 tokens, 336 s so far
+2026-12-05T04:11:53+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 119,012 of 125,117 tokens, 337 s so far
+2026-12-05T04:12:03+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 119,012 of 125,117 tokens, 347 s so far
+2026-12-05T04:12:13+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 119,012 of 125,117 tokens, 357 s so far
+2026-12-05T04:12:23+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 119,012 of 125,117 tokens, 367 s so far
+2026-12-05T04:12:25+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] reading the prompt: 122,064 of 125,117 tokens, 369 s so far
+2026-12-05T04:12:26+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] thinking: 101 of max 256 tokens, 98.0 tok/s, 370 s
+2026-12-05T04:12:27+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] thinking: 211 of max 256 tokens, 102.8 tok/s, 371 s
+2026-12-05T04:12:28+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] done: 256 tokens in 372 s (102.3 tok/s) (length, cancel=False), expert cache 87.8% hit
+2026-12-05T04:12:28+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-05T04:12:28+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-05T04:12:29+00:00 <host> run-qwen36-ud-q4_k_m.sh[695397]: [strata] stopped

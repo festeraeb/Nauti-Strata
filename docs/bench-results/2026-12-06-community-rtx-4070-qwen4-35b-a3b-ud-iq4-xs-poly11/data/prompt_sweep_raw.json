@@ -1,0 +1,174 @@
+[
+ {
+  "request": {
+   "target": 43,
+   "prompt_chars": 25
+  },
+  "response": {
+   "id": "chatcmpl-5bcbb2f69ead493ea15a3ee6",
+   "object": "chat.completion",
+   "created": 1796538869,
+   "model": "qwen4-35b-a3b-ud-iq4_xs",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "It looks like your message might be a random string, an ID, or possibly"
+     },
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 40,
+    "completion_tokens": 16,
+    "total_tokens": 56,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 40,
+    "prompt_ms": 781.9,
+    "prompt_per_token_ms": 19.547,
+    "prompt_per_second": 51.2,
+    "predicted_n": 16,
+    "predicted_ms": 360.1,
+    "predicted_per_token_ms": 22.506,
+    "predicted_per_second": 44.4,
+    "draft_n": 10,
+    "draft_n_accepted": 8
+   }
+  }
+ },
+ {
+  "request": {
+   "target": 138,
+   "prompt_chars": 529
+  },
+  "response": {
+   "id": "chatcmpl-b6943da3520345b4a1cd0f65",
+   "object": "chat.completion",
+   "created": 1796538870,
+   "model": "qwen4-35b-a3b-ud-iq4_xs",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "It looks like you've shared a **pangram** (\"The quick brown"
+     },
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 140,
+    "completion_tokens": 16,
+    "total_tokens": 156,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 140,
+    "prompt_ms": 589.6,
+    "prompt_per_token_ms": 4.211,
+    "prompt_per_second": 237.4,
+    "predicted_n": 16,
+    "predicted_ms": 328.7,
+    "predicted_per_token_ms": 20.544,
+    "predicted_per_second": 48.7,
+    "draft_n": 9,
+    "draft_n_accepted": 8
+   }
+  }
+ },
+ {
+  "request": {
+   "target": 841,
+   "prompt_chars": 4183
+  },
+  "response": {
+   "id": "chatcmpl-acd6fc8b13d14b779c1dd073",
+   "object": "chat.completion",
+   "created": 1796538871,
+   "model": "qwen4-35b-a3b-ud-iq4_xs",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "It looks like you've shared a repeated pangram (\"The quick brown fox jumps"
+     },
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 864,
+    "completion_tokens": 16,
+    "total_tokens": 880,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 864,
+    "prompt_ms": 993.2,
+    "prompt_per_token_ms": 1.15,
+    "prompt_per_second": 869.9,
+    "predicted_n": 16,
+    "predicted_ms": 223.4,
+    "predicted_per_token_ms": 13.963,
+    "predicted_per_second": 71.6,
+    "draft_n": 8,
+    "draft_n_accepted": 8
+   }
+  }
+ },
+ {
+  "request": {
+   "target": 3235,
+   "prompt_chars": 15649
+  },
+  "response": {
+   "id": "chatcmpl-3721c3a080d7449991ccd373",
+   "object": "chat.completion",
+   "created": 1796538873,
+   "model": "qwen4-35b-a3b-ud-iq4_xs",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "It looks like you've shared a very long repeated pangram (\"The quick brown"
+     },
+     "finish_reason": "length"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 3138,
+    "completion_tokens": 16,
+    "total_tokens": 3154,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 3138,
+    "prompt_ms": 2741.1,
+    "prompt_per_token_ms": 0.874,
+    "prompt_per_second": 1144.8,
+    "predicted_n": 16,
+    "predicted_ms": 292.7,
+    "predicted_per_token_ms": 18.294,
+    "predicted_per_second": 54.7,
+    "draft_n": 8,
+    "draft_n_accepted": 6
+   }
+  }
+ }
+]

@@ -1,0 +1,351 @@
+== tuned window finished; production briefly up; stopping for groot 07:28:04
+######## groot-128k: setup.py --family groot --model Q4_K_M --context 131072 07:28:04
+exit 0
+run-groot-q4_k_m.sh
+setup-groot-128k.log
+strata-groot-q4_k_m.json
+args now: --max-context 131072 --expert-profile <data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+--- setup-original/strata-groot-q4_k_m.json	2026-12-05 07:28:06.901911880 +0000
++++ strata-groot-q4_k_m.json	2026-12-05 07:28:06.916367395 +0000
+@@ -1,36 +1,37 @@
+ {
+- "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
+- "args": [
+-  "--model",
+-  "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
+-  "--max-context",
+-  "131072",
+-  "--expert-profile",
+-  "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
+-  "--conversation-cache-mib",
+-  "auto",
+-  "--kv-whole"
+- ],
+- "cwd": "<polystrata-checkout>/terminal",
+- "tokenizer": "<data-dir>/packs/groot-bartowski-q4_k_m/tokenizer",
+- "model_name": "groot-19b-a3b-261023-q4_k_m",
+- "display_name": "Groot 19B-A3B 261023 Q4_K_M",
+- "log": "<polystrata-checkout>/terminal/strata-groot-q4_k_m.log",
+- "lib_dirs": [
+-  "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
+- ],
+- "port": 8099,
+- "backend": "hip",
+- "host": "127.0.0.1",
+- "args_written": [
+-  "--model",
+-  "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
+-  "--max-context",
+-  "131072",
+-  "--expert-profile",
+-  "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
+-  "--conversation-cache-mib",
+-  "auto",
+-  "--kv-whole"
+- ]
+-}
+\ No newline at end of file
++  "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
++  "args": [
++    "--model",
++    "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
++    "--max-context",
++    "131072",
++    "--expert-profile",
++    "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
++    "--conversation-cache-mib",
++    "auto",
++    "--basinkv",
++    "--kv-whole"
++  ],
++  "cwd": "<polystrata-checkout>/terminal",
++  "tokenizer": "<data-dir>/packs/groot-bartowski-q4_k_m/tokenizer",
++  "model_name": "groot-19b-a3b-261023-q4_k_m",
++  "display_name": "Groot 19B-A3B 261023 Q4_K_M",
++  "log": "<polystrata-checkout>/terminal/strata-groot-q4_k_m.log",
++  "lib_dirs": [
++    "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
++  ],
++  "port": 8099,
++  "backend": "hip",
++  "host": "127.0.0.1",
++  "args_written": [
++    "--model",
++    "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
++    "--max-context",
++    "131072",
++    "--expert-profile",
++    "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
++    "--conversation-cache-mib",
++    "auto",
++    "--kv-whole"
++  ]
++}
+######## groot-196k: setup.py --family groot --model Q4_K_M --context 196608 07:28:06
+exit 0
+run-groot-q4_k_m.sh
+setup-groot-196k.log
+strata-groot-q4_k_m.json
+args now: --max-context 196608 --expert-profile <data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+--- setup-original/strata-groot-q4_k_m.json	2026-12-05 07:28:07.711900831 +0000
++++ strata-groot-q4_k_m.json	2026-12-05 07:28:07.726521025 +0000
+@@ -1,36 +1,37 @@
+ {
+- "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
+- "args": [
+-  "--model",
+-  "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
+-  "--max-context",
+-  "196608",
+-  "--expert-profile",
+-  "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
+-  "--conversation-cache-mib",
+-  "auto",
+-  "--kv-whole"
+- ],
+- "cwd": "<polystrata-checkout>/terminal",
+- "tokenizer": "<data-dir>/packs/groot-bartowski-q4_k_m/tokenizer",
+- "model_name": "groot-19b-a3b-261023-q4_k_m",
+- "display_name": "Groot 19B-A3B 261023 Q4_K_M",
+- "log": "<polystrata-checkout>/terminal/strata-groot-q4_k_m.log",
+- "lib_dirs": [
+-  "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
+- ],
+- "port": 8099,
+- "backend": "hip",
+- "host": "127.0.0.1",
+- "args_written": [
+-  "--model",
+-  "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
+-  "--max-context",
+-  "196608",
+-  "--expert-profile",
+-  "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
+-  "--conversation-cache-mib",
+-  "auto",
+-  "--kv-whole"
+- ]
+-}
+\ No newline at end of file
++  "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
++  "args": [
++    "--model",
++    "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
++    "--max-context",
++    "196608",
++    "--expert-profile",
++    "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
++    "--conversation-cache-mib",
++    "auto",
++    "--basinkv",
++    "--kv-whole"
++  ],
++  "cwd": "<polystrata-checkout>/terminal",
++  "tokenizer": "<data-dir>/packs/groot-bartowski-q4_k_m/tokenizer",
++  "model_name": "groot-19b-a3b-261023-q4_k_m",
++  "display_name": "Groot 19B-A3B 261023 Q4_K_M",
++  "log": "<polystrata-checkout>/terminal/strata-groot-q4_k_m.log",
++  "lib_dirs": [
++    "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
++  ],
++  "port": 8099,
++  "backend": "hip",
++  "host": "127.0.0.1",
++  "args_written": [
++    "--model",
++    "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
++    "--max-context",
++    "196608",
++    "--expert-profile",
++    "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
++    "--conversation-cache-mib",
++    "auto",
++    "--kv-whole"
++  ]
++}
+######## groot-262k: setup.py --family groot --model Q4_K_M --context 262144 07:28:07
+exit 0
+run-groot-q4_k_m.sh
+setup-groot-262k.log
+strata-groot-q4_k_m.json
+args now: --max-context 262144 --expert-profile <data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt --conversation-cache-mib auto --basinkv --kv-whole
+--- setup-original/strata-groot-q4_k_m.json	2026-12-05 07:28:08.525206333 +0000
++++ strata-groot-q4_k_m.json	2026-12-05 07:28:08.539527478 +0000
+@@ -1,36 +1,37 @@
+ {
+- "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
+- "args": [
+-  "--model",
+-  "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
+-  "--max-context",
+-  "262144",
+-  "--expert-profile",
+-  "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
+-  "--conversation-cache-mib",
+-  "auto",
+-  "--kv-whole"
+- ],
+- "cwd": "<polystrata-checkout>/terminal",
+- "tokenizer": "<data-dir>/packs/groot-bartowski-q4_k_m/tokenizer",
+- "model_name": "groot-19b-a3b-261023-q4_k_m",
+- "display_name": "Groot 19B-A3B 261023 Q4_K_M",
+- "log": "<polystrata-checkout>/terminal/strata-groot-q4_k_m.log",
+- "lib_dirs": [
+-  "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
+- ],
+- "port": 8099,
+- "backend": "hip",
+- "host": "127.0.0.1",
+- "args_written": [
+-  "--model",
+-  "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
+-  "--max-context",
+-  "262144",
+-  "--expert-profile",
+-  "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
+-  "--conversation-cache-mib",
+-  "auto",
+-  "--kv-whole"
+- ]
+-}
+\ No newline at end of file
++  "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
++  "args": [
++    "--model",
++    "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
++    "--max-context",
++    "262144",
++    "--expert-profile",
++    "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
++    "--conversation-cache-mib",
++    "auto",
++    "--basinkv",
++    "--kv-whole"
++  ],
++  "cwd": "<polystrata-checkout>/terminal",
++  "tokenizer": "<data-dir>/packs/groot-bartowski-q4_k_m/tokenizer",
++  "model_name": "groot-19b-a3b-261023-q4_k_m",
++  "display_name": "Groot 19B-A3B 261023 Q4_K_M",
++  "log": "<polystrata-checkout>/terminal/strata-groot-q4_k_m.log",
++  "lib_dirs": [
++    "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
++  ],
++  "port": 8099,
++  "backend": "hip",
++  "host": "127.0.0.1",
++  "args_written": [
++    "--model",
++    "<data-dir>/models/groot-Q4_K_M/GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
++    "--max-context",
++    "262144",
++    "--expert-profile",
++    "<data-dir>/packs/groot-bartowski-q4_k_m/expert-profile.txt",
++    "--conversation-cache-mib",
++    "auto",
++    "--kv-whole"
++  ]
++}
+== setups done 07:28:08
+== groot-bkv128k load 1 A-6000-run1 start 07:28:08
+exit 0 07:28:53
+min MemAvailable MiB: 54856
+== groot-bkv128k done (failed=0) 07:28:54
+== groot-bkv128k load 2 A-6000-run2 start 07:28:54
+exit 0 07:29:15
+min MemAvailable MiB: 54569
+== groot-bkv128k load 3 A-6000-run3 start 07:29:16
+exit 0 07:29:40
+min MemAvailable MiB: 54827
+== groot-bkv128k load 4 A-24000-run1 start 07:29:41
+exit 0 07:30:34
+min MemAvailable MiB: 54452
+== groot-bkv128k load 5 A-24000-run2 start 07:30:35
+exit 0 07:31:29
+min MemAvailable MiB: 54455
+== groot-bkv128k load 6 A-24000-run3 start 07:31:30
+exit 0 07:32:21
+min MemAvailable MiB: 54310
+== groot-bkv128k load 7 A-47000-run1 start 07:32:22
+exit 0 07:34:26
+min MemAvailable MiB: 54195
+== groot-bkv128k load 8 A-47000-run2 start 07:34:27
+exit 0 07:36:31
+min MemAvailable MiB: 54197
+== groot-bkv128k load 9 A-47000-run3 start 07:36:31
+exit 0 07:38:35
+min MemAvailable MiB: 54196
+== groot-bkv128k load 10 A-94000-run1 start 07:38:36
+exit 0 07:44:55
+min MemAvailable MiB: 53711
+== groot-bkv128k load 11 A-94000-run2 start 07:44:56
+exit 0 07:51:12
+min MemAvailable MiB: 53567
+== groot-bkv128k load 12 A-94000-run3 start 07:51:13
+exit 0 07:57:32
+min MemAvailable MiB: 53711
+== groot-bkv128k load 13 needle-32k,64k,128k start 07:57:32
+exit 0 08:14:14
+min MemAvailable MiB: 50433
+== groot-bkv128k done (failed=0) 08:14:16
+== groot-128k load 1 A-94000-run1 start 08:14:16
+exit 0 08:20:29
+min MemAvailable MiB: 54963
+== groot-128k load 2 needle-128k start 08:20:29
+exit 0 08:32:39
+min MemAvailable MiB: 52229
+== groot-128k done (failed=0) 08:32:40
+== groot-bkv196k load 1 A-133000-run1 start 08:32:40
+exit 0 08:44:22
+min MemAvailable MiB: 52429
+== groot-bkv196k load 2 needle-192k start 08:44:23
+exit 0 08:54:00
+min MemAvailable MiB: 52822
+== groot-bkv196k done (failed=0) 08:54:01
+== groot-bkv262k load 1 A-177500-run1 start 08:54:01
+exit 0 09:14:12
+min MemAvailable MiB: 51392
+== groot-bkv262k load 2 needle-256k start 09:14:13
+exit 0 09:30:16
+min MemAvailable MiB: 51697
+== groot-bkv262k done (failed=0) 09:30:18
+######## q4-bkv196k: setup.py --family qwen4 --model UD-Q4_K_XL --context 196608 --basinkv 09:30:18
+exit 0
+run-groot-q4_k_m.sh
+run-qwen4-ud-q4_k_xl.sh
+setup-q4-bkv196k.log
+strata-groot-q4_k_m.json
+strata-qwen4-ud-q4_k_xl.json
+######## q4-bkv262k: setup.py --family qwen4 --model UD-Q4_K_XL --context 262144 --basinkv 09:30:19
+exit 0
+run-qwen4-ud-q4_k_xl.sh
+setup-q4-bkv262k.log
+strata-qwen4-ud-q4_k_xl.json
+######## q4-262k: setup.py --family qwen4 --model UD-Q4_K_XL --context 262144 09:30:19
+exit 0
+run-qwen4-ud-q4_k_xl.sh
+setup-q4-262k.log
+strata-qwen4-ud-q4_k_xl.json
+basename: extra operand '.json'
+Try 'basename --help' for more information.
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json;print(json.load(open('<polystrata-checkout>/terminal/strata-.json'))['model_name'])
+                                ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '<polystrata-checkout>/terminal/strata-.json'
+== q4-bkv196k load 1 A-133000-run1 start 09:30:20
+Failed to find executable <polystrata-checkout>/terminal/run-.sh: No such file or directory
+Failed to stop <bench-unit>: Unit <bench-unit> not loaded.
+FAILED q4-bkv196k load 1: load did not reach health loaded (A-133000-run1)
+cp: cannot stat '<polystrata-checkout>/terminal/strata-.json': No such file or directory
+== q4-bkv196k done (failed=1) 09:30:22
+LIMIT/FAIL at q4-bkv196k (recorded)
+== q4-262k load 1 A-177500-run1 start 09:30:22
+exit 0 09:36:21
+min MemAvailable MiB: 53703
+== q4-262k load 2 needle-256k start 09:36:22
+exit 0 09:41:08
+min MemAvailable MiB: 53862
+== q4-262k done (failed=0) 09:41:09
+== stage all complete 09:41:09
+== run-groot exit 0 09:41:09
+== production restored 09:41:25 {"status": "ok", "max_context": 131072, "model": "qwen3.6-35b-a3b-ud-q4_k_m", "images": fa

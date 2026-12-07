@@ -1,0 +1,40 @@
+{
+ "max_tokens": 256,
+ "answers": [
+  {
+   "prompt": 0,
+   "finish_reason": "length",
+   "completion_tokens": 256,
+   "sha256": "281c1a7786252a16",
+   "text": "# Merging Two Sorted Lists in Python\n\n```python\ndef merge_sorted_lists(list1: list, list2: list) -> list:\n    \"\"\"\n    Merge two sorted lists into a single sorted list.\n\n    Uses a two-pointer approach to efficiently combine both lists\n    while maintaining sorted order.\n\n    Args:\n        list1: A sorted list of comparable elements.\n        list2: A sorted list of comparable elements.\n\n    Returns:\n        A new sorted list containing all elements from both input lists.\n\n    Raises:\n        TypeError: If the input arguments are not lists.\n\n    Example:\n        >>> merge_sorted_lists([1, 3, 5], [2, 4, 6])\n        [1, 2, 3, 4, 5, 6]\n    \"\"\"\n    if not isinstance(list1, list) or not isinstance(list2, list):\n        raise TypeError(\"Both arguments must be lists.\")\n\n    merged = []\n    i, j = 0, 0\n\n    # Compare elements from both lists and append the smaller one\n    while i < len(list1) and j < len(list2):\n        if list1[i"
+  },
+  {
+   "prompt": 1,
+   "finish_reason": "length",
+   "completion_tokens": 256,
+   "sha256": "1312fe62969a77a2",
+   "text": "A refrigerator moves heat against its natural direction—from a cold interior to a warmer room—by using a refrigerant that circulates through a closed loop of coils. The process begins when a compressed gaseous refrigerant releases heat into the room through the condenser coils on the back or bottom of the appliance, condensing into a liquid. This high-pressure liquid then passes through an expansion valve, which dramatically drops its pressure and causes it to cool rapidly. The now-cold refrigerant flows into the evaporator coils inside the refrigerator compartment, where it absorbs heat from the food and air surrounding it, evaporating back into a gas. A compressor then draws this low-pressure gas and squeezes it into a high-pressure, high-temperature state, ready to repeat the cycle.\n\nWhat makes this possible is the refrigerant's carefully chosen physical properties—particularly its low boiling point, which allows it to absorb heat even at temperatures well below the interior of the fridge. Each phase change (liquid to gas and gas back to liquid) is the key mechanism for heat transfer: evaporation pulls thermal energy from inside the cabinet, while condensation pushes it out into the kitchen. The compressor supplies the electrical energy needed to keep the refrigerant cycling, effectively acting as a pump that continuously"
+  },
+  {
+   "prompt": 2,
+   "finish_reason": "length",
+   "completion_tokens": 256,
+   "sha256": "6a83226848d679f0",
+   "text": "1. Set specific, measurable goals like ordering a meal or holding a five-minute conversation so you always know what progress looks like.\n\n2. Commit to daily exposure—even ten minutes of listening to podcasts or reviewing flashcards builds momentum that weekly cramming sessions cannot.\n\n3. Use spaced repetition systems like Anki, which schedule reviews at the exact moment you're about to forget, making memorization far more efficient.\n\n4. Speak from your very first lesson, even if you only know a handful of words, because the muscle memory and confidence only develop through practice.\n\n5. Label objects around your home with sticky notes in the target language so everyday routines become passive vocabulary lessons.\n\n6. Consume media you genuinely enjoy—watch shows, listen to music, or read novels in the new language rather than forcing yourself through boring textbook dialogues.\n\n7. Find a language exchange partner or tutor for regular conversation, since no app can replicate the pressure and adaptability of real-time dialogue.\n\n8. Accept that making mistakes is the mechanism of learning, not a sign of failure, and actively notice which errors keep recurring so you can correct them.\n\n9. Tie the language to your existing identity and interests by cooking recipes in it, journaling about your hobbies"
+  },
+  {
+   "prompt": 3,
+   "finish_reason": "length",
+   "completion_tokens": 256,
+   "sha256": "67c60255fd110989",
+   "text": "# Train Catch-Up Problem\n\n## Setting Up the Problem\n\nLet me define the variable:\n- Let **t** = time (in hours) the first train has been traveling when the second train catches up.\n\nSince the second train leaves 30 minutes (0.5 hours) later, the second train has been traveling for **(t - 0.5)** hours when it catches up.\n\n## Key Insight\n\nWhen the second train catches up, **both trains have covered the same distance**.\n\n## Step-by-Step Solution\n\n**Step 1: Write the distance equations.**\n\n- Distance of Train 1: $d_1 = 60t$\n- Distance of Train 2: $d_2 = 90(t - 0.5)$\n\n**Step 2: Set them equal (same distance at catch-up).**\n\n$$60t = 90(t - 0.5)$$\n\n**Step 3: Expand the right side.**\n\n$$60t = 90t - 45$$\n\n**Step 4: Isolate t.**\n\n$$45 = 90t - 60t$$\n$$45 = 30t$$"
+  },
+  {
+   "prompt": 4,
+   "finish_reason": "length",
+   "completion_tokens": 256,
+   "sha256": "d1e0143de45161ef",
+   "text": "# SQL Query: Top 3 Customers by Total Order Value\n\n```sql\nSELECT c.id,\n       c.name,\n       SUM(o.total) AS total_order_value\nFROM customers c\nJOIN orders o ON o.customer_id = c.id\nGROUP BY c.id, c.name\nORDER BY total_order_value DESC\nLIMIT 3;\n```\n\n## How It Works\n\n| Step | Clause | Purpose |\n|------|--------|---------|\n| 1 | `JOIN` | Links each order to its customer |\n| 2 | `GROUP BY` | Groups orders by customer |\n| 3 | `SUM(o.total)` | Calculates the total order value per customer |\n| 4 | `ORDER BY ... DESC` | Sorts from highest to lowest total |\n| 5 | `LIMIT 3` | Returns only the top 3 results |\n\n## Sample Output\n\n| id | name | total_order_value |\n|----|------|-------------------|\n| 5 | Alice | 12,500.00 |\n| 2 | Bob | 9,800.00 |\n| 7 | Charlie | 7,200.00"
+  }
+ ]
+}

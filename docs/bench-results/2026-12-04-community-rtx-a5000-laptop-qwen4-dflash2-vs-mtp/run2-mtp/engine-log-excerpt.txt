@@ -1,0 +1,6 @@
+[strata] 2026-12-04 07:43:28 engine started: strata-poly.exe --serve --model Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 131072 --expert-profile expert-profile.txt --conversation-cache-mib auto
+strata-poly: Qwen4 STRATA_GDN_MMA: prefill through chunked GDN MMA (sigmoid gate)
+strata-poly: the experts outside VRAM stay in the mapped files: no pinned copy of them on Windows (STRATA_POLY_MIRROR=1 makes one)
+strata-poly: loaded in 7.1 s; 5401 of 10496 routed experts in VRAM (10.5 GiB), 8 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU

@@ -1,0 +1,6 @@
+09:30:20Z q4-bkv196k load 1 did not start: a harness (operator script) error, not an engine result.
+run-groot.sh step() left the previous stage config (groot-bkv262k strata-groot-q4_k_m.json / run-groot-q4_k_m.sh) in the checkout;
+the next qsetup moved it into variants/q4-bkv196k/ alongside setup output, so swap_in matched two configs and launched nothing
+(journal: "-- No entries --"). The setup-written Qwen4 config itself was fine. Because the q4 BasinKV steps were chained with &&,
+q4-bkv262k was skipped too. Both were run afterwards by run-q4bkv.sh with the stray files moved aside
+(variants/q4-bkv196k/harness-error-stray-files/). No engine attempt was made at 09:30, so nothing was rerun.

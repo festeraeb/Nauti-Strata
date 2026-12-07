@@ -1,0 +1,28 @@
+--- load 1 (A-default-run1)
+2026-12-05T00:36:25+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:36:52+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:36:52+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 2 (A-default-run2)
+2026-12-05T00:37:23+00:00 <host> run-tiel-ud-q3_k_xl.sh[671451]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:37:29+00:00 <host> run-tiel-ud-q3_k_xl.sh[671451]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:37:29+00:00 <host> run-tiel-ud-q3_k_xl.sh[671451]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 3 (A-default-run3)
+2026-12-05T00:37:59+00:00 <host> run-tiel-ud-q3_k_xl.sh[671606]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:38:06+00:00 <host> run-tiel-ud-q3_k_xl.sh[671606]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:38:06+00:00 <host> run-tiel-ud-q3_k_xl.sh[671606]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 4 (A-24000-run1)
+2026-12-05T00:38:36+00:00 <host> run-tiel-ud-q3_k_xl.sh[671761]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:38:43+00:00 <host> run-tiel-ud-q3_k_xl.sh[671761]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:38:43+00:00 <host> run-tiel-ud-q3_k_xl.sh[671761]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 5 (A-24000-run2)
+2026-12-05T00:39:37+00:00 <host> run-tiel-ud-q3_k_xl.sh[671964]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:39:44+00:00 <host> run-tiel-ud-q3_k_xl.sh[671964]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:39:44+00:00 <host> run-tiel-ud-q3_k_xl.sh[671964]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 6 (A-24000-run3)
+2026-12-05T00:40:39+00:00 <host> run-tiel-ud-q3_k_xl.sh[672168]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:40:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672168]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:40:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672168]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 7 (B-strata_bench)
+2026-12-05T00:41:38+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:41:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:41:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)

@@ -1,0 +1,10 @@
+metric,poly11
+wall_s,872.3
+wall_min,14.5
+model_steps,85
+tool_calls,100
+output_tokens,45357
+generation_tps,76.3
+overall_output_per_wall_tps,52.0
+tool_execution_s,277.6
+failed_tool_calls,5

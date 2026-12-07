@@ -1,0 +1,104 @@
+== production stop 02:14:34
+== q4-64k load 1 A-default-run1 start 02:14:35
+exit 0 02:15:38
+== q4-64k load 2 A-default-run2 start 02:15:39
+exit 0 02:16:15
+== q4-64k load 3 A-default-run3 start 02:16:16
+exit 0 02:16:53
+== q4-64k load 4 A-24000-run1 start 02:16:54
+exit 0 02:17:45
+== q4-64k load 5 A-24000-run2 start 02:17:46
+exit 0 02:18:38
+== q4-64k load 6 A-24000-run3 start 02:18:39
+exit 0 02:19:30
+== q4-64k load 7 B-strata_bench start 02:19:31
+exit 0 02:24:30
+== q4-64k load 8 mirror-bench start 02:24:32
+exit 0 02:25:36
+== q4-64k load 9 ladder start 02:25:37
+exit 0 02:32:30
+== q4-64k done (failed=0) 02:32:32
+== llamacpp-64k load 1 mirror-default-run1 start 02:32:32
+exit 0 02:33:32
+== llamacpp-64k load 2 mirror-default-run2 start 02:33:34
+exit 0 02:34:33
+== llamacpp-64k load 3 mirror-default-run3 start 02:34:35
+exit 0 02:35:32
+== llamacpp-64k load 4 mirror-24000-run1 start 02:35:34
+exit 0 02:37:20
+== llamacpp-64k load 5 mirror-24000-run2 start 02:37:22
+exit 0 02:39:08
+== llamacpp-64k load 6 mirror-24000-run3 start 02:39:10
+exit 0 02:40:57
+== llamacpp-64k load 7 B-strata_bench start 02:40:58
+exit 2 02:41:05
+NOTE llamacpp-64k load 7 B-strata_bench exit 2
+== llamacpp-64k load 8 ladder start 02:41:05
+exit 0 02:58:09
+== llamacpp-64k done 02:58:11
+== q4-bkv128k load 1 A-6000-run1 start 02:58:11
+exit 0 02:58:41
+== q4-bkv128k load 2 A-6000-run2 start 02:58:42
+exit 0 02:59:11
+== q4-bkv128k load 3 A-6000-run3 start 02:59:12
+exit 0 02:59:42
+== q4-bkv128k load 4 A-24000-run1 start 02:59:43
+exit 0 03:00:47
+== q4-bkv128k load 5 A-24000-run2 start 03:00:48
+exit 0 03:01:50
+== q4-bkv128k load 6 A-24000-run3 start 03:01:52
+exit 0 03:02:56
+== q4-bkv128k load 7 A-47000-run1 start 03:02:57
+exit 0 03:05:17
+== q4-bkv128k load 8 A-47000-run2 start 03:05:19
+exit 0 03:07:39
+== q4-bkv128k load 9 A-47000-run3 start 03:07:41
+exit 0 03:10:01
+== q4-bkv128k load 10 A-94000-run1 start 03:10:03
+exit 0 03:16:50
+== q4-bkv128k load 11 A-94000-run2 start 03:16:51
+exit 0 03:23:38
+== q4-bkv128k load 12 A-94000-run3 start 03:23:40
+exit 0 03:30:25
+== q4-bkv128k load 13 needle start 03:30:27
+exit 0 03:48:19
+== q4-bkv128k done (failed=0) 03:48:21
+== q36-bkv128k load 1 A-6000-run1 start 03:48:21
+exit 0 03:49:13
+== q36-bkv128k load 2 A-6000-run2 start 03:49:13
+exit 0 03:49:39
+== q36-bkv128k load 3 A-6000-run3 start 03:49:40
+exit 0 03:50:06
+== q36-bkv128k load 4 A-24000-run1 start 03:50:07
+exit 0 03:51:03
+== q36-bkv128k load 5 A-24000-run2 start 03:51:04
+exit 0 03:52:01
+== q36-bkv128k load 6 A-24000-run3 start 03:52:02
+exit 0 03:52:59
+== q36-bkv128k load 7 A-47000-run1 start 03:53:00
+exit 0 03:55:09
+== q36-bkv128k load 8 A-47000-run2 start 03:55:10
+exit 0 03:57:19
+== q36-bkv128k load 9 A-47000-run3 start 03:57:20
+exit 0 03:59:30
+== q36-bkv128k load 10 A-94000-run1 start 03:59:31
+exit 0 04:05:59
+== q36-bkv128k load 11 A-94000-run2 start 04:06:00
+exit 0 04:12:28
+== q36-bkv128k load 12 A-94000-run3 start 04:12:29
+exit 0 04:18:56
+== q36-bkv128k load 13 needle start 04:18:58
+exit 0 04:36:08
+== q36-bkv128k done (failed=0) 04:36:09
+== q4-128k load 1 A-94000-run1 start 04:36:09
+exit 0 04:39:09
+== q4-128k load 2 needle start 04:39:10
+exit 0 04:44:36
+== q4-128k done (failed=0) 04:44:37
+== q36-128k load 1 A-94000-run1 start 04:44:37
+exit 0 04:51:11
+== q36-128k load 2 needle start 04:51:12
+exit 0 05:03:37
+== q36-128k done (failed=0) 05:03:37
+== all done 05:03:37
+== production restored 05:03:45 {"status": "ok", "max_context": 131072, "model": "qwen3.6-35b-a3b-ud-q4_k_m", "images": fa

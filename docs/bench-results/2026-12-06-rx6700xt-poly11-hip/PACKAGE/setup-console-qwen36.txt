@@ -1,0 +1,48 @@
+PolyStrata - Qwen3.6-35B-A3B on a normal PC (a GPU + system RAM + CPU)
+
+=== Step 1: checking your PC ===
+  Your AMD GPUs:
+    GPU 0: AMD Radeon RX 6700 XT series (gfx1031), 12 GB VRAM - can be used
+  [ok] GPU: AMD Radeon RX 6700 XT series (gfx1031), 12.0 GB VRAM, gfx1031 (AMD: docs/AMD_HIP.md)
+  RX 6000 series (RDNA2, gfx1031): PolyStrata has a ready-made engine package for these cards, built, not tested on a real RX 6000 card. It runs plain kernels (this chip has no matrix cores, so the RX 7000 / RX 9000 prompt paths stay off) and plain hipBLAS (no hipBLASLt tuning table for it). If something goes wrong, open an issue with the end of strata-<model>.log: docs/AMD_HIP.md, "RDNA2".
+  [ok] RAM: 56 GB
+  [ok] CPU: AMD Ryzen 5 3600 6-Core Processor (AVX2)
+
+=== Step 2: your choices ===
+  [ok] model: Qwen3.6-35B-A3B
+  Images: the image encoder is a CUDA program: on the AMD card images are off (text answers).
+
+  UD-Q4_K_M: 4-bit experts (Unsloth Dynamic), 5- and 6-bit where they write; download 23 GB. The file is read in place: about 8 of
+  its 20 GB of experts fit this card, the rest stay in RAM (the OS file cache).
+  [!]  On 12 GB about 39% of Qwen3.6-35B-A3B's experts fit in VRAM (100% on a 32 GB card): more of every answer is computed on the CPU, so it is slower
+  [ok] size: UD-Q4_K_M
+  [ok] context: 65536 tokens
+
+  Conversation cache: a coding agent sends several conversations in turn (the main one, its subagents,
+  short side requests). With the cache, one that makes room for another is kept in RAM and comes back
+  without being read again. It takes what it holds, up to 8 GB of RAM, and
+  less when little RAM is left free once the model is loaded.
+  [ok] conversation cache: 40% of the RAM free once the model is loaded, up to 8192 MiB
+
+=== Step 3: Python packages ===
+  [ok] numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil already installed
+
+=== Step 4: the strata-poly engine ===
+  [ok] strata-poly already downloaded for this PC
+  [ok] engine: <polystrata-checkout>/terminal/engine-poly/strata-poly
+
+=== Step 5: downloading Qwen3.6-35B-A3B UD-Q4_K_M ===
+  [ok] model file present
+
+=== Step 6: preparing the model for PolyStrata ===
+  [ok] model prepared: <polystrata-data>/packs/qwen36-ud-q4_k_m
+
+=== Step 7: writing the start script ===
+  Several requests at once (opt-in, --parallel N): on this card most experts run on the CPU and do each request's own, so requests at once gain less: on an 8 GB laptop three chats at once wrote about a third faster than one after the other (docs/BATCHING.md).
+  [ok] AMD card: --kv-whole, the attention caches take their VRAM at load (ROCm keeps what the expert cache gives back, so a long prompt was refused VRAM later)
+  [ok] start script: run-qwen36-ud-q4_k_m.sh
+
+All set.
+  API (OpenAI):     http://127.0.0.1:8099/v1   (any API key; model name: anything)
+  API (Anthropic):  http://127.0.0.1:8099/v1/messages
+  Next time:        just run ./setup.sh (or run-qwen36-ud-q4_k_m.sh) - it starts right away

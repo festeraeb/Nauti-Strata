@@ -16,21 +16,62 @@ a second machine, a Windows laptop whose card has 8 GB.
 | GLM 5.3 Flash | `glm5-next` | `strata-poly` | GSQ-RCO 3.0bit, REAP50-Q3_K_M, UD-IQ2_XXS | draft block |
 | Qwen3.6-35B-A3B | `qwen35moe` | `strata-poly` | Unsloth UD-Q3_K_M, UD-Q2_K_XL and UD-Q4_K_M, 12.6 to 22.7 GB | draft block in the file |
 | Ornith 1.5 35B-A3B | `qwen35moe` | `strata-poly` | APEX-MTP-I-Compact, I-Mini and I-Quality, 14.4 to 23.7 GB | draft block in the file |
+| Ornith 1.5 122B | `qwen35moe` | `strata-poly` | Unsloth UD-Q3_K_XL, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q4_K_XL and Q8_0, 44.5 to 132.6 GB | draft block in the file |
 | Gemma 4 26B-A4B | `gemma4` | `strata-poly` | Unsloth UD-Q3_K_M, UD-Q2_K_XL and UD-Q4_K_M, 10.5 to 16.9 GB | its draft model, a file of 0.46 GB |
 | Tiel Coder 35B-A3B | `qwen35moe` | `strata-poly` | peculiar-ragdoll's UD-Q3_K_XL, UD-IQ3_XXS and UD-Q4_K_XL, 13.6 to 22.7 GB | draft block in the file |
 | MiniCPM-V 4.7 35B-A3B | `qwen35moe` | `strata-poly` | OpenBMB Q4_K_M, mix_q3gud_im and Q6_K, 15.5 to 28.5 GB | none: it answers one token at a time |
 | DeepSeek V4 Flash | `deepseek4` | `strata-poly` | Unsloth UD-IQ2_XXS, three files, 90.9 GB | repeats only: its draft model is not run yet |
 | LFM2.5-24B-A2B | `lfm2moe` | `strata-poly` | Unsloth UD-Q4_K_XL, UD-Q3_K_XL, UD-Q6_K_XL and Q8_0, Liquid AI QAD-Q4_0, 10.9 to 25.5 GB | repeats only: there is no draft model |
+| Flint 40B-A2.5B | `flint` | `strata-poly` | Unsloth UD-Q4_K_XL, UD-Q3_K_XL, UD-Q6_K_XL and Q8_0, 18.5 to 42.3 GB | repeats only: there is no draft model |
+| Kolibri 1 | `kolibri1` | `strata-poly` | Hob-forge Q4_K_M, Q2_K and Q3_K_M, 28.6 to 47.5 GB | repeats only: there is no draft model |
+| Clover-35B-A3B-Preview | `clover_moe` | `strata-poly` | maternion Q3_K_M and Q4_K_M, IsValorum APEX-I-NanoPlus, 12.6 to 21.2 GB | repeats only: its own block guesses are off ([below](#clover-35b-a3b-preview)) |
+| Inkling 2 Mini (experimental) | `inkling2_loop` | `strata-poly` | Unsloth UD-Q4_K_XL, UD-Q3_K_XL, UD-Q2_K_XL and ISTA-DASLab GSQ-RCO IQ3_S, 9.1 to 17.6 GB | DSpark draft model, 0.4 GB ([below](#inkling-2-mini-one-card)) |
 
 `strata` is the first engine and runs Qwen3.8 only; nothing in it changed. `strata-poly` is the engine that reads a
-GGUF in place, and it now has four architectures. It was called `strata-glm`, after its first model; an install
+GGUF in place, and it now has nine architectures. It was called `strata-glm`, after its first model; an install
 from then keeps its engine and moves to the new name the next time setup updates it.
+
+The CUDA [GDN prefill adapter](DETAILS.md#strata-poly-chunked-gdn-prefill) reads eligible Qwen35 prompts on the
+tensor cores. It is on by default where the card and the shape allow it, and `STRATA_GDN_MMA=0` turns it off;
+that section lists its shape and device limits.
+
+### Groot 19B-A3B 261023 (Q4_K_M text measured on one card)
+
+`python setup.py --family groot` offers the same setup questions as Tiel Coder and Qwen3.6: choose one of Bartowski's
+three quantizations (Q4_K_M by default, Q6_K or Q8_0, 12.5 to 20.2 GB) and the optional 0.9 GB image projector
+through the existing `qwen35moe` path. Their tensor headers match
+that backend. Q4_K_M text ran on Windows 11 with an 8 GB RTX 5060 Laptop: chat, streaming, separate reasoning
+and one tool call, at 1,296–1,905 prefill and 95–97 decode tokens/s ([the measured run](models/groot.md#measured-on-an-rtx-5060-laptop-8-gb)).
+Q6_K, Q8_0, images, Linux and other cards still need validation. The shared context menu
+offers 8K, 32K (default), 64K and 128K; `--context` overrides it. The engine detects the embedded MTP block normally.
+Hardware-aware expert caching, CPU experts, parallel requests and multi-GPU settings use the shared paths, not a
+specific card preset. Installation and estimates are in [groot.md](models/groot.md).
+
+### Inkling 2 Mini (one card)
+
+`python setup.py --family inkling` installs Unsloth's UD-Q4_K_XL (17.6 GB), UD-Q3_K_XL (13.6 GB) or UD-Q2_K_XL (9.1 GB)
+from `Mainline_Support`, or ISTA-DASLab's GSQ-RCO `IQ3_S` (11.4 GB, 3.50 bpw, 9.52 GB of routed experts, fitting 12 and
+16 GB cards whole). All four use `general.architecture` `inkling2_loop`, the layout llama.cpp runs. The files at the top
+of Unsloth's repository are another layout (`inkling2`), and the engine refuses them by name.
+
+The model has 24 layers of weights and runs 48: the twelve in the middle three times a token, each time with
+attention caches of its own. Forty of the 48 read the last 1,024 tokens only and keep a ring of that many rows; the
+other eight read the whole context, 32,768 bytes of VRAM a token. A reply is a list of typed blocks (thinking,
+text, a tool call), which the server turns into the same reasoning, content and tool calls as for the other models.
+A request that asks for no thinking has its prompt end inside the text block.
+
+It has run on Linux with an RTX 5090: chat, streaming, separate reasoning, a tool call and its answer, and a
+conversation continued from the cache. On Windows UD-Q3_K_XL was installed by setup and ran the README's benchmark
+on an RTX 4070 Laptop (8 GB). Not run yet: its image tower, its draft file, AMD cards, a Mac, several cards and
+several requests at once, which the engine refuses for it (setup writes `"parallel": 1`).
+UD-Q2_K_XL's 1-bit (IQ1_S) experts, in six of its layers, are held in the card's expert cache like the others. Speeds
+and the comparison with llama.cpp are in [inkling.md](models/inkling.md).
 
 ## Install
 
-Setup installs all eight. The four new models are in its list of models, and each has a family name that goes
-straight to it. GLM 5.3 Flash and DeepSeek V4 Flash, the two large ones, have pages of their own,
-[GLM.md](GLM.md) and [DEEPSEEK.md](DEEPSEEK.md):
+Setup installs all of them. They are in its list of models, and each has a family name that goes
+straight to it. The larger models have pages of their own,
+[GLM.md](GLM.md), [DEEPSEEK.md](DEEPSEEK.md) and [ORNITH.md](ORNITH.md):
 
 ```bash
 ./setup.sh --family qwen36
@@ -38,6 +79,10 @@ straight to it. GLM 5.3 Flash and DeepSeek V4 Flash, the two large ones, have pa
 
 ```bash
 ./setup.sh --family ornith
+```
+
+```bash
+./setup.sh --family ornith122
 ```
 
 ```bash
@@ -52,6 +97,14 @@ straight to it. GLM 5.3 Flash and DeepSeek V4 Flash, the two large ones, have pa
 ./setup.sh --family minicpmv
 ```
 
+```bash
+./setup.sh --family kolibri
+```
+
+```bash
+./setup.sh --family clover
+```
+
 | Family | Model | File | Download | RAM beside an 8 GB card (estimate) |
 | --- | --- | --- | --- | --- |
 | `qwen36` | Qwen3.6-35B-A3B | Unsloth UD-Q3_K_M | 17.1 GB | about 21 GB |
@@ -60,6 +113,11 @@ straight to it. GLM 5.3 Flash and DeepSeek V4 Flash, the two large ones, have pa
 | `ornith` | Ornith 1.5 35B-A3B | APEX-MTP-I-Compact | 17.4 GB | about 22 GB |
 | | | APEX-MTP-I-Mini | 14.4 GB | about 18 GB |
 | | | APEX-MTP-I-Quality | 23.7 GB | about 28 GB |
+| `ornith122` | Ornith 1.5 122B | Unsloth UD-Q3_K_XL, three files | 59.8 GB | about 47 GB (needs a 16 GB+ card, ~47 GB beside 24 GB) |
+| | | Unsloth UD-Q2_K_XL | 44.5 GB | about 32 GB beside a 24 GB card |
+| | | Unsloth UD-IQ3_XXS | 49.5 GB | about 37 GB beside a 24 GB card |
+| | | Unsloth UD-Q4_K_XL, three files | 79.7 GB | about 66 GB beside a 24 GB card |
+| | | Unsloth Q8_0, four files | 132.6 GB | about 119 GB beside a 24 GB card |
 | `gemma4` | Gemma 4 26B-A4B | Unsloth UD-Q3_K_M and its draft model | 13.2 GB | about 18 GB |
 | | | Unsloth UD-Q2_K_XL and the draft model | 11.0 GB | about 15 GB |
 | | | Unsloth UD-Q4_K_M and the draft model | 17.4 GB | about 21 GB |
@@ -69,6 +127,22 @@ straight to it. GLM 5.3 Flash and DeepSeek V4 Flash, the two large ones, have pa
 | `minicpmv` | MiniCPM-V 4.7 35B-A3B | Q4_K_M | 21.2 GB | about 25 GB |
 | | | mix_q3gud_im | 15.5 GB | about 19 GB |
 | | | Q6_K | 28.5 GB | about 31 GB |
+| `kolibri` | Kolibri 1 | Hob-forge Q4_K_M | 47.5 GB | about 52 GB |
+| | | Hob-forge Q2_K | 28.6 GB | about 33 GB |
+| | | Hob-forge Q3_K_M | 37.5 GB | about 42 GB |
+| `clover` | Clover-35B-A3B-Preview | maternion Q3_K_M | 16.8 GB | about 20 GB |
+| | | IsValorum APEX-I-NanoPlus | 12.6 GB | about 16 GB |
+| | | maternion Q4_K_M | 21.2 GB | about 25 GB |
+
+Kolibri 1's file is 29 to 48 GB, so its three numbers are the RAM beside an 8 GB card: an 8 GB card holds
+about a tenth of its 19,200 experts, reads the rest through the OS cache; a 32 GB card fits about two thirds
+and wants about 26 GB of RAM; two cards with layer split hold it all in VRAM. At 131K context one 32 GB V100
+read a 32K prompt at 1,017 tokens/s (first token 32.7 s) and wrote 91; two read it at 2,179 tokens/s
+(first token 15.3 s) and wrote 93, the medians of three runs. It also takes `--kv q8_0`: the attention
+caches as ggml Q8_0 blocks, 544 bytes a row instead of 1,024, the window layers' rings included; fp16 is
+the default and that path is unchanged. Like the Strata project's engine, strata-poly also supports `--kv-resident N` (opt-in):
+only N cells stay resident in VRAM while the rest is kept in system RAM, freeing several gigabytes of VRAM
+at long contexts (e.g. 256K on Ornith 1.5 122B) for the expert cache.
 
 A family's first size is the one setup takes. On a PC with less RAM than that wants it takes the second, the
 smallest, and the third is by name: `--model UD-Q4_K_M`, `--model APEX-I-QUALITY`, `--model UD-Q4_K_XL`. The
@@ -96,8 +170,10 @@ release was not built from, it compiles the engine with the CUDA Toolkit and Vis
 the newest that CUDA 13 takes. A newer Visual Studio serves when it has the 2022 toolset (v143) among its
 components; setup offers to install what is missing. After a `git pull` that changes the source, an engine compiled
 here is compiled again, and a ready-made one is replaced by the release's for the new source; until there is one,
-the ready-made engine already installed starts. GLM 5.3 Flash was not run on Windows, and setup says so before it
-installs it there.
+the ready-made engine already installed starts. On an AMD card under Windows there is nothing ready-made: setup
+compiles `strata-poly` for the card from AMD's TheRock wheels in `.rocm-win`, as it does for the Qwen engine, and
+keeps the images off ([AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta)). GLM 5.3 Flash was not run on Windows, and
+setup says so before it installs it there.
 
 Each install is a model of its own: `--list-models`, `/model` and the web page's list show all of them, and
 `./setup.sh --check` has a line for each with what this PC's card and RAM make of it.
@@ -191,6 +267,8 @@ key, so a model the engine cannot run is listed as unavailable with the reason i
 | `gemma4` | `Gemma4` |
 | `deepseek4` | `DeepSeek4` |
 | `lfm2moe` | `Lfm2Moe` |
+| `kolibri1` | `Kolibri1` |
+| `clover_moe` | `Qwen35` |
 
 Within an architecture the shape comes from the file: layer counts, widths, head counts, expert counts, which
 layers have which attention, whether there is a draft block. Qwen3.6 and Ornith 1.5 are one class because their
@@ -201,11 +279,14 @@ and, by the tokenizer's `pre` name, how the model writes its reasoning and its t
 
 | Model | Reasoning | A tool call |
 | --- | --- | --- |
-| Qwen3.8, Qwen3.6, Ornith | the prompt opens it, `</think>` ends it | `<tool_call><function=NAME><parameter=P>...` |
+| Qwen3.8, Qwen3.6, Ornith, Clover | the prompt opens it, `</think>` ends it | `<tool_call><function=NAME><parameter=P>...` |
 | GLM | the same | `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>...` |
 | Gemma 4 | `<\|channel>thought` to `<channel\|>`, opened by the model | `<\|tool_call>call:NAME{key:value,...}<tool_call\|>` |
 | DeepSeek V4 | the prompt opens it, `</think>` ends it | `<｜DSML｜invoke name="NAME"><｜DSML｜parameter name="K" string="true">V...` |
 | LFM2.5 | the prompt opens it, `</think>` ends it | `<\|tool_call_start\|>[NAME(K='V', ...), NAME2()]<\|tool_call_end\|>` |
+| Flint | `<think>` to `</think>`, opened by the model | as GLM's |
+| Kolibri 1 | the prompt opens it, `</think>` ends it | a JSON object in the wrapper: `{"name": NAME, "arguments": {...}}` |
+| Inkling 2 | a block of the reply, `<\|content_thinking\|>` to `<\|end_message\|>`, opened by the model | a block of the reply: `<\|message_model\|>NAME<\|content_invoke_tool_json\|>{"name": NAME, "args": {...}}` |
 
 Gemma 4's template thinks only when it is told to, reads a tool in OpenAI's shape and starts with the tokenizer's
 `<bos>`; the server gives it all three. A tool's answers are put in the order of their calls for every model,
@@ -542,7 +623,8 @@ from hand-written configs, as for the last table below.
 
 DeepSeek V4 Flash's row is of 2026-10-15, as setup installs the model, with the build that added it
 ([DEEPSEEK.md](DEEPSEEK.md)). LFM2.5-24B-A2B's five sizes ran the same test on this machine and on the laptop
-below; their tables are in [LFM.md](LFM.md#how-fast).
+below; their tables are in [LFM.md](LFM.md#how-fast). So did Flint 40B-A2.5B's four, but for UD-Q6_K_XL, which ran on
+the laptop only ([FLINT.md](FLINT.md#how-fast)).
 
 Tiel Coder's three sizes ran again that day with the same build, whose prompt batches route on the card and skip
 cuBLAS for small products. The documents had grown to 32,165 tokens. UD-Q3_K_XL read them at 8,083 to 8,114
@@ -1204,6 +1286,41 @@ the picture in the same place, which gives the same ids, is read from the start 
 tokens. Through the server each of the three models answered the three prompts, the first one with the other
 picture in its place, and a prompt without pictures after them.
 
+### Clover-35B-A3B-Preview
+
+Clover is Qwen3.6-35B-A3B trained further by DiffuSpace to also write a block of tokens at once. Its GGUFs come from
+the converter of llama.cpp's pull request 31306, as `clover_moe`, and the `Qwen35` class runs them. A file differs
+from Qwen3.6's in two places: `ssm_a` holds A_log itself, of which the engine takes -exp as it loads, and there are no
+`rope.dimension_sections`, since Clover reads text only. Four small tensors in every recurrent layer and a mask token
+are for the block.
+
+Against that pull request's llama.cpp (4838ffb0c8ad) on an RTX PRO 6000 with every expert of maternion's Q3_K_M in
+VRAM, greedy, 128 tokens: the engine's likeliest token was llama.cpp's at 127 of 128 steps after a 27-token prompt
+and at 125 of 128 after a 5,573-token prompt, and at the other steps llama.cpp's token was in its top three. Setup's
+figure for the VRAM beside the experts, 3.4 GB for Q3_K_M, is that card's at a 32K context after a 30,476-token
+prompt.
+
+**The block guesses,** off unless `STRATA_BLOCK_GUESS=1`. The token the engine has and seven masks go through the
+model together. The gated delta nets read their state without changing it, add the block's next three inputs to their
+convolution and weigh the block's values and the state by a softmax; the attention layers see the whole block; the
+block routes among the experts that hold 90% of its weight. Each mask's own row of the output picks the token at its
+place, and a window checks the guesses as it checks a draft block's, so the answer is the one without them. After the
+5,573-token prompt the first block was llama.cpp's `draft-self` block token for token.
+
+They did not pay. With every expert in VRAM on the RTX PRO 6000:
+
+| Prompt | Without the guesses | With them | Guesses right |
+| --- | ---: | ---: | ---: |
+| 27 tokens | 242 tokens/s | 179 | 78% |
+| 5,573 tokens | 205 | 192 | 86% |
+| 30,476 tokens, a build before the block was recorded | 204 | 157 | 74% |
+
+A token alone took 4.4 ms there, a block 12 ms after a short prompt and 16 ms after 30,000 tokens, and a window of 2
+tokens 1.5 times a token alone, of 4 tokens 1.8 times. Each token of a call brings experts of its own, so a call costs
+about as much more as it has tokens, and the block is one more such call a round. On the 8 GB laptop, with half the
+experts in RAM, Q3_K_M wrote 57.7 tokens/s after a 32K prompt with the guesses and 61.6 without; the engine guesses
+blocks only while the card holds every expert, and then only under the switch.
+
 ## What was tuned
 
 | Change | Model | Before | After |
@@ -1808,6 +1925,62 @@ times their noise, further than the Strata project's default moves its own. Both
 in the environment is read over `--tail-skip`, and `=0` turns it off. With every expert in VRAM nothing is left
 out, so the RTX 5090 rows of the small models do not change. The other sizes of the families were not measured.
 
+`--skip-weight F` (opt-in, off by default) leaves out by weight in place of place: an expert outside VRAM is not
+computed when every token of the call gives it under F of the weight of its eight. A token's eight do not weigh
+the same at each place from token to token, so the weight keeps an expert the router weighs high whatever its
+place, and leaves out one it weighs low. On GLM 5.3 Flash 3.0BIT (RTX 5090, i7-13700K, DDR5-4000,
+the setup's reserve, no expert swaps, no guesses, one token a call), six chat prompts of 200 tokens, each run
+following the tokens of a run with nothing left out and comparing its 20 most likely tokens:
+
+| Setting | KL mean | KL p99 | Same most likely token | Experts left out | Tokens/s |
+| --- | --- | --- | --- | --- | --- |
+| nothing left out, a second run | 0.0085 | 0.098 | 97.8% | 0 | 12.5 |
+| `--tail-skip 7` | 0.0180 | 0.203 | 96.8% | 37,800 | 12.7 |
+| `--skip-weight 0.06` | 0.0174 | 0.246 | 95.7% | 39,324 | 14.2 |
+| `--tail-skip 6` | 0.0310 | 0.343 | 94.5% | 75,512 | 15.6 |
+| `--skip-weight 0.08` | 0.0330 | 0.387 | 94.7% | 91,627 | 17.1 |
+| `--tail-skip 5` | 0.0529 | 0.608 | 93.7% | 112,376 | 17.8 |
+| `--skip-weight 0.095` | 0.0430 | 0.473 | 93.8% | 131,871 | 19.9 |
+
+At about the same mean KL the weight is 10% to 12% faster; at 0.095 it moves the answers less than `--tail-skip 5`
+on every figure and leaves out 17% more experts. At 0.06 the most likely token agrees less often than at
+`--tail-skip 7`. With `--skip-weight` above 0, `--tail-skip` is not used. Other models were not measured.
+
+`--cache-bias F` (opt-in, off by default, `qwen35moe` and Inkling 2 models) adds F to the router score of each expert that is in
+the VRAM cache before a token that comes a few at a time picks its experts, so a pick that was close goes to the
+cached expert and not to one the CPU has to compute. The weights stay the softmax of the scores the router gave the
+chosen experts, not of the biased ones. A prompt batch and a call routed on the card (every expert in VRAM) route as before, and
+with the option at 0 nothing in the path changes. With `--tail-skip`, the places it counts are the biased order's.
+The idea and these numbers are from issue 81, measured on the author's TensorRT Edge-LLM fork (RTX 4060 laptop,
+Qwen3.6-35B-A3B, own INT4 GPTQ weights, a simulated LRU cache for the misses): F = 0.5 gave about 65% fewer cache
+misses for +0.09% held-out perplexity, and F = 1 about 85% fewer for +1.5%. On this engine a miss costs CPU time and
+not a PCIe copy. On an RTX PRO 6000 held to 12 GB, Qwen3.6 UD-Q3_K_M, following F = 0's greedy answer after a short
+and a 4,833-token prompt, the top token stayed the same at 126 and 121 of 128 steps with F = 0.5 and at 124 and 120
+with F = 1, while the share of experts read from VRAM went from about 60% to 80% and 90%. With setup's own flags and
+the expert split frozen, the median of three runs wrote 196 / 165 tokens/s at F = 0, 234 / 227 at 0.5 and 259 / 202
+at 1 (short prompt / after the long one). It has not been built on every backend.
+
+Inkling 2's router picks a token's experts by the sigmoid of each score plus a bias of the expert's own, and weighs the
+picks by the bare sigmoids. There F goes onto the pick (sigmoid plus bias), not onto the score, so the experts in VRAM
+keep their order among themselves, as do the others, and every pass of the looped layers picks among the same experts
+in VRAM; the weights stay the bare sigmoids. A token that comes on its own is routed on the card, which hands the
+CPU the experts outside VRAM; the card picks with the same bias, set again whenever the experts in VRAM change. A
+prompt batch routes as before. A sigmoid is between 0 and 1, and the same F moved Inkling 2's answers more than
+Qwen3.6's above. On the RTX 4070 Laptop (8 GB), UD-Q3_K_XL with setup's flags and `--vram-reserve-mib 1024` (980 of
+its 3,072 experts in VRAM), the README's benchmark, the median of three runs of each taken in turn:
+
+| F | Writes in a short chat | Writes after a 30,873-token prompt | Experts found in VRAM | Same most likely token |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 51.2 tokens/s | 38.8 tokens/s | 90.5% / 87.2% | 99.3% (run again) |
+| 0.1 | 52.7 tokens/s | 40.8 tokens/s | 93.1% / 89.6% | 95.8% |
+| 0.2 | 53.3 tokens/s | 41.5 tokens/s | 94.8% / 92.4% | 94.4% |
+| 0.5 | 55.1 tokens/s | 42.0 tokens/s | 98.0% / 97.3% | 85.4% |
+
+The long prompt was read at about 860 tokens/s in every run. One run at F = 0 started with less RAM free and kept
+fewer experts in RAM: it wrote 47.1 and 36.9 tokens/s, the other two 51.2-51.5 and 38.8-41.1. The last column is how
+often the most likely token is the same as in F = 0's greedy answers to six prompts (1,430 steps). Issue 256 measured
+F = 0.2 on its own build, where F went onto the score before the sigmoid.
+
 A call of fewer tokens than `--stage-ahead` routes a layer first and then copies the experts outside VRAM that it
 routes to: a turn of a conversation, a short prompt, the last call of a long one. A call of 150 to 800 tokens
 routes to most of a layer's experts, so with most of them outside VRAM the copies are most of its time, and the
@@ -1890,12 +2063,268 @@ the laptop, with Qwen3.6 UD-Q3_K_M as setup runs it, six turns of 188 tokens beh
 with either value, two rounds of each in turn. The new prompts of 300, 500 and 800 tokens after them took 499 to
 844 ms with 1,024 and 1,276 to 1,432 with 256, where their calls copy ahead and the CPU takes no share.
 
+### CPU left to other programs
+
+The engine took a thread for every usable CPU. A thread without a task spins a millisecond before it sleeps,
+and the tasks of a token come closer together than that, so while an answer was written the CPU was all but full.
+The engine now takes 70% of the CPUs, rounded, unless `--threads` names a count. A container with a CPU quota
+(`/sys/fs/cgroup/cpu.max`, as a rented cloud machine has) keeps every CPU: it has no desktop to leave CPU to, and
+that is where GLM 5.3 Flash and DeepSeek V4 Flash run, whose CPU experts are most of a token (on the RTX 5090
+machine on 2026-10-12, GLM's took 15 ms a token with 18 threads where 12.8 with 24). A server with no quota is
+taken for a PC: give it `--threads` with its CPU count for those two models. On a hybrid CPU setup writes a count
+of its own, as before.
+
+It was measured with a test script kept outside the repository: Qwen3.6 UD-Q3_K_M, the engine of
+0.1.45-poly.7 alone, the README's short chat, a prompt of about 24,000 tokens and the short chat again, 256 tokens
+each, three rounds and the medians of the last two. Under Linux on 16 cores and 32 threads of a node of the RTX
+PRO 6000's Xeon (`taskset`), the card held to 8 GB, with others' work on 10 to 15% of each core; tokens/s
+written, and the share of the 32 CPUs busy while it wrote:
+
+| Threads | Short chat | After the prompt | Short chat again | CPU busy | Alongside a load on 8 CPUs |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 32, as before | 177.9 | 178.3 | 211.5 | 90 to 94% | 146.0, 136.6, 155.3; the load at 60 to 63 of its 95 alone |
+| 22, the new default | 185.0 | 177.1 | 209.6 | 66 to 67% | 173.8, 165.0, 191.2; the load at 62 to 65 |
+| 16 | 186.5 | 170.2 | 210.5 | 49 to 50% | 173.9, 152.8, 184.9; the load at 65 to 68 |
+
+The columns beside the load are one session's, the others another's. A thread that has to share its CPU with
+another program is the slowest of a layer's, and the layer waits for it, which is why fewer threads write faster
+beside a load. A thread of the test that slept 5 ms woke 3.1 to 3.5 ms late at the 99th percentile with 32
+threads, and 0.1 ms late with 22 or 16. On the laptop (RTX 4070 Laptop, i7-14700HX, Windows), where setup writes
+13 threads, the CPU was 41 to 45% busy while it wrote; 10 threads made it 33 to 37% at the same speed within the
+runs' noise, and 8 threads 28 to 31% at 0% to 4% slower.
+
+Three other ways were measured and are not taken. Keeping more VRAM free costs experts in VRAM: 1,024 MiB
+(the default leaves 256) wrote 6 to 7% slower under Linux, and as fast on the laptop, whose cache gave up 387
+of its 2,712 experts; 2,048 MiB wrote 11 to 17% slower under Linux and 3 to 6% slower on the laptop. A lower
+priority (`nice 10`, Windows' below normal) wrote as fast alone, and a load beside it ran about as fast as beside
+the normal priority (64 to 66 against 61 to 65 under Linux), most likely because what the two share is a core's
+two threads and the memory, which a priority does not divide. A
+CPU set of 22 CPUs (20 on the laptop) wrote 4% to 9% slower than the same count of threads free to move. The
+Windows runs with every CPU taken by a load did not run: the laptop's RAM was in use.
+
+### Less of the PC's RAM and VRAM
+
+On the laptop (RTX 4070 Laptop 8 GB, 32 GB of RAM), Qwen3.6 UD-Q3_K_M held the whole of its 15.9 GiB file in its
+working set after the benchmark's 32K prompt: 17.9 GiB with 1.4 GiB of pinned memory. The dense weights and the
+experts the card has were read through the mapping on their way to VRAM, and their pages stayed. Now:
+
+- The dense weights' pages leave the working set once they are on the card. Between requests the experts the card
+  has leave it too, the half used most lately: the CPU reads one of them only after an answer moves it out of the
+  cache, and an answer moves the least used ones out. With every cached expert's pages dropped, LFM2.5's first short
+  chat moved 624 of its 838 cached experts out and wrote at 70 tokens/s where 80. The file cache keeps the pages,
+  which the system counts as available and gives to whatever needs memory.
+- Pinned memory 1.18 to 1.43 GiB → 0.17: the two staging chunks are 64 MiB each where 512 (a 32K prompt read as
+  fast), the follower uploads through two buffers where it had one for each of the 64 uploads it may have in
+  flight (515 MiB of LFM2.5's), and a long read's pinned rows are given back between requests. The chunks were
+  allocated before the engine looks at the PC's free RAM for its VRAM reserve, so the line for a tight PC moved
+  from 4 to 5 GiB over the model's files with them: the same PC in the same state keeps the reserve it had.
+- The staging buffer is 128 MiB by default on an NVIDIA card where a read can widen it (one card; ROCm keeps 2
+  GiB, untested there), and a read of several
+  batches widens it to a layer's experts with VRAM the expert cache lends (`--stage-read-mib`, which was off). The
+  cache holds that VRAM while an answer is written: Qwen3.6 2,712 experts where 2,444, Gemma 4 1,166 where 1,013.
+  Prompts of 300 and 1,000 tokens read as fast, of 3,000 to 6,000 up to 2% slower (Qwen3.6 1,388 tokens/s where
+  1,408 at 3,000, 1,587 where 1,623 at 5,000). The experts the cache gave up come back through the follower while
+  the answer is written, not before it (57 ms of Gemma 4's 3,000-token read).
+
+| Qwen3.6 UD-Q3_K_M, 32K prompt | 0.1.45-poly.6 | now | now, `--ram-experts-mib 6144` |
+| --- | --- | --- | --- |
+| Working set, peak | 17.9 GiB | 13.9 | 7.3 |
+| Working set between requests | 17.9 GiB | 13.1 | 7.1 |
+| Experts in VRAM | 2,444 | 2,712 | 2,712 |
+
+The last column is from a later run with the same prompt. Writing, three rounds each, tokens/s, 0.1.45-poly.6 and
+now: Qwen3.6 83.1 and 84.8 after the short prompt, 80.0 and 80.0 after the 32K one; Gemma 4 UD-Q3_K_M 72.0 and
+72.9, 56.2 and 56.1; LFM2.5 UD-Q4_K_XL 89.8 and 92.0, 67.2 and 67.6. On Linux (an RTX PRO 6000 held to about 8 GB)
+Qwen3.6's resident memory went from 17.8 to 12.6 GiB.
+
+With a cache the size 0.1.45-poly.6 gives it (`--stage-mib 2048 --stage-read-mib 0`) the answers are the same
+token for token. Checked as a release is, the experts held still and no guesses, a short prompt and a 3,000-token one,
+96 tokens each: eight models with the flash-attention paths off and the four of the Qwen3.6 family with them on. With
+the defaults the cache holds more experts, the CPU and the card share the work another way and their sums round
+apart: Clover APEX-I-NanoPlus parted after 16 tokens of the short prompt.
+
+`--ram-experts-mib N` holds N MiB of RAM for the routed experts the card does not have, while an answer is written
+as well as between requests; without it every one of them stays in RAM. It is off by default because it writes
+slower, as below. It says so at the start:
+
+    strata-poly: 6144 MiB of RAM for the 10.1 GiB of experts outside VRAM; the others come from the file cache when a token needs them (--ram-experts-mib, -1 for all)
+
+It was measured with 6,144 MiB on files with 6 to 12 GiB of experts outside VRAM, not with more.
+
+Under a budget the cache still swaps experts into VRAM while an answer is written, 64 at a time by default as
+without one (`--expert-swaps`). A swap reads its expert from the pool or the disk, as the CPU's misses do, but with
+none the cache stays as it was loaded while the answer moves on, and the misses go to the CPU, which under a budget
+reads many of them from the disk. On an RTX 4090 D, `--tail-skip 0`, the same `--ram-experts-mib` and
+`--vram-pool` for all three, the RAM held by a systemd scope and the model's pages dropped from the file cache before
+each run: four long prompts, then two answers of 512 tokens, three runs in turn, medians and ranges in tokens/s of
+the second to fourth reads and of the answers:
+
+| Model, VRAM, budget, RAM | | Reads | Answers |
+| --- | --- | ---: | ---: |
+| Qwen3.6 UD-Q3_K_M, 8 GB, 6,000 MiB, 8 GiB | 0.1.45-poly.10 | 2,575 (2,398-2,840) | 98 (67-144) |
+| | no swaps | 2,701 (2,537-2,765) | 120 (116-125) |
+| | 64 swaps | 2,717 (2,642-2,857) | 174 (124-247) |
+| Qwen3.6 UD-Q3_K_M, 4.8 GB, 5,120 MiB, 8 GiB | 0.1.45-poly.10 | 1,366 (1,255-1,414) | 45 (38-58) |
+| | no swaps | 1,985 (1,946-2,006) | 87 (75-101) |
+| | 64 swaps | 1,824 (1,710-1,918) | 98 (84-116) |
+| Gemma 4 UD-Q6_K_XL, 6.9 GB, 5,120 MiB, 11 GiB | 0.1.45-poly.10 | 1,038 (878-1,214) | 129 (56-166) |
+| | 64 swaps | 1,144 (1,100-1,196) | 137 (122-159) |
+
+"VRAM" is what `--vram-pool` held the card to, not a card of that size. The swaps cost Qwen3.6 at 4.8 GB 8% of its
+later reads there.
+
+Three quarters of the budget are the experts the profile and this run used most, read through the mapping as before:
+their pages are the file cache's, so the RAM holds them once. The last quarter is a pool of slots, each a private
+copy. A call's experts outside both are read into free slots by eight threads, with ReadFile in pieces of 256 KiB,
+and the next layer's eight likeliest experts for each token are read ahead from the router's guess. A slot goes to
+the expert read once before the one read again (two queues). The slots come in one size for each size of expert:
+Qwen3.6 UD-Q3_K_M's are 1.30 MiB in 37 layers and 1.42, 1.59 and 1.88 MiB in the other four, and its 1.5 GiB of
+slots hold 1,163 of them where one size for all held 815.
+
+A larger pool was slower. Its copies are private and the file cache keeps the same pages, so with all 6 GiB as slots
+the system dropped the other experts from the file cache and a run read 7.5 to 11 GiB from the SSD. Read through the
+mapping, an expert takes the RAM once.
+
+What a read of a 1.3 MiB expert in the file cache costs on the laptop: through the mapping 257 µs on one thread and
+86 µs each with eight; with ReadFile 155 and 66 µs. With eight threads a piece of 64 KiB took 89 to 109 µs and one of
+256 KiB 143 to 154, so the cost is mostly per call: 256 KiB pieces wrote 1.5% faster after the 32K prompt and 2.2% in
+the chat after it. PrefetchVirtualMemory did not make pages already in the file cache faster to touch. A read thread
+spins for 2 ms before it sleeps; on the lab's card that and the 256 KiB pieces together wrote 7.6% faster after the
+32K prompt (182.97 tokens/s where 170.08) and as fast in the chat after it. Why the spin helps is not known.
+
+The laptop, the release's engine with and without `--ram-experts-mib 6144`, the two in turn, four rounds, the
+medians of the last three. Other programs held part of the card's VRAM in this run, so both kept 2,357 experts in
+VRAM after the first chat (2,445 in an earlier one):
+
+| Qwen3.6 UD-Q3_K_M | default, every expert in RAM | `--ram-experts-mib 6144` |
+| --- | ---: | ---: |
+| Working set after the load | 11.7 GiB | 6.5 |
+| at most: short chat / after the 32K prompt | 14.3 / 14.0 | 6.7 / 7.3 |
+| between requests | 12.8 | 7.1 |
+| Writing, tokens/s: the first short chat | 71.6 | 69.4 |
+| after the 32K prompt | 65.4 | 63.7 |
+| the short chat after it | 84.2 | 72.9 |
+| 1,024 tokens of a short chat, one run | 90.6 | 78.3 |
+
+Two earlier runs with the same code wrote 5.8% and 7.7% slower after the 32K prompt and 9.6% and 8.4% slower in
+the chat after it. On Linux (the lab's RTX PRO 6000 held to about 8 GB) it held 7.0 to 7.7 GiB where 12.3 to 14.3,
+and wrote 6.7% slower after the 32K prompt and 11.9% in the chat after it (182.97 and 204.65 tokens/s where 196.12
+and 232.18); one run each, 1,024 tokens of a short chat at 196.5 where 227.7 and 512 after the 32K prompt at 180.4
+where 200.6. With the experts held still and no guesses (`--expert-swaps 0 --cpu-share 0 --tail-skip 0 --window 1`)
+the 256 tokens of each of the three answers were the same as with every expert in RAM, on Windows and on Linux.
+
+`--lock-experts`, off by default, goes the other way: the experts outside VRAM stay in RAM, so the system cannot
+hand their memory to another program. Without it they are pages of the file, which Windows counts in the engine's
+working set and Linux in its page cache, and either takes them back when memory runs short; a token that needs one
+then reads it from the disk again. A user's 16.7 GB file had 3.4 GB of it left in memory under Linux
+([issue 79](https://github.com/simplexai-labs/PolyStrata/issues/79)). It does not go with `--ram-experts-mib`.
+
+On an NVIDIA card the engine keeps its own copy of the experts outside VRAM in pinned memory (the mirror the card
+copies them from), and `--lock-experts` takes that copy as the one that stays: pinned pages are not paged out, and
+the NVIDIA driver pins them past `ulimit -l`, which is 8 MiB on many Linux desktops and kept mlock from locking
+anything there. An expert that leaves VRAM once the mirror's spare slots are used goes back to the file as without
+the option, and a thread of its own reads it from the model file into pinned pieces of 32 MiB between requests, so
+a request does not wait for the pinning. The start line says how many experts it copied into how many GiB, and the
+thread's lines how much more it locked later.
+
+The engine makes no mirror on an AMD card or a Mac, with the layers split over cards, with `STRATA_POLY_MIRROR=0`,
+on Windows without `--lock-experts` unless `STRATA_POLY_MIRROR=1`, or when the experts outside VRAM and 4 GiB more do
+not fit in the free RAM. There it locks the experts' pages in the
+mapped file once the load has read them in, as up to 0.1.45-poly.10 (mlock under Linux, VirtualLock under Windows),
+and between requests unlocks the ones the cache has taken and locks the ones it has given up. Linux locks no more
+than `ulimit -l` allows; past it the engine says how much it locked, gives the limit and how to raise it, and the
+rest stay in the file cache.
+
+Measured on an RTX 4090 D held to 14 GB, Qwen3.6 UD-Q3_K_M, the engine in an 8 GiB memory scope with
+`ulimit -l 8192`: before, it locked none of the 3.2 GiB of experts outside VRAM, and once another process in the
+scope had taken its memory and let it go the engine held 0.85 of its 4.19 GiB and read a 4,833-token prompt at 2,183
+tokens/s where the one before read at 4,039. With the pinned copy it pinned 3.3 GiB, held its 4.63 GiB through the
+same pressure, and read the prompt after it at 3,852. Held to 12 GiB (6,807 to 6,809 experts in VRAM), `--tail-skip
+0`, five long prompts, three runs each in turn with and without the option, each read's range overlapped the
+default's whether the prompts came back to back or 5 s apart; 5 s apart the thread copied 434 MiB after the first and
+26 MiB after the fifth, 0.8 GiB more locked in all. Before the thread, the first three reads with the option were
+2,339 to 3,288 tokens/s where the default read 3,269 to 3,505.
+
+The same pinned copy lets an answer's tokens route on the card, as with every expert in VRAM, while the card copies
+the few picks it lacks from that copy itself; the other way, each MoE layer waits for a round trip to the host,
+which routes the token. Which costs less depends on the bus and the host, so the engine measures both at the load,
+for one answer at a time (no `--batch`): the card's copy speed times what the cache lacks of the expert profile's
+picks, against one round trip per MoE layer. It takes the cheaper way and its start line gives the numbers; with no
+profile it routes on the host, as 0.1.45-poly.10 did. On an RTX 4090 D (PCIe 4.0 x8: 12.6 GB/s, round trips of
+11 to 12 µs), Qwen3.6 UD-Q3_K_M took the host with 92% to 97.2% of the picks cached and the card with 98.8%; forced
+the other way in an earlier build, the card wrote 10 to 30% slower at 92% and no slower at 98.8%.
+`STRATA_POLY_CARD_FAR=1` forces the card, any other value the host.
+
+The paragraphs below measured the locked pages of the file, which is what the option did up to 0.1.45-poly.10. On
+the laptop with Qwen3.6 UD-Q3_K_M it locked 10.1 GiB. With Windows emptying the engine's working set from
+outside, as it does when memory runs short, 0.07 GiB of the 14.05 stayed without the lock and 10.13 GiB with it.
+After a 32K prompt the cache gave up 345 experts, and 10.63 GiB stayed. With the cache the same size in both runs
+(`--vram-reserve-mib 2000`), the three answers above were the same with it and without it.
+
+Under Linux, on the lab's RTX PRO 6000 held to about 8.9 GB, it locked 8.8 GiB, which /proc showed as VmLck.
+With `ulimit -l` at 1 GiB it locked 1.0 GiB and said that mlock refused the rest at that limit. A short chat, a
+32K prompt and the short chat again left 8.86, 9.24 and 9.24 GiB locked: the attention caches grew with the long
+prompt, the cache gave up experts for them, and those were locked as well. The answers were the same with and
+without it.
+
+#### When the experts do not fit in RAM
+
+Without `--ram-experts-mib` the engine looks at the RAM that is free once the expert cache is filled. When the
+experts outside VRAM and 4 GiB more do not fit in it, it takes a budget of what is free less 4 GiB, as if
+`--ram-experts-mib` had named it, and says so:
+
+    strata-poly: 11.7 GiB of RAM free for 9.3 GiB of experts outside VRAM: they do not fit, so the ones used most stay in RAM (--ram-experts-mib -1 maps them all)
+
+Otherwise every expert stays mapped, as before, and `-1` keeps them mapped whatever the RAM. Free is what the system
+reports (MemAvailable under Linux, the available physical memory under Windows), and under Linux no more than the
+room under the cgroup memory limits on the way to the root, a group's file pages counted as free: a container sees
+the host's RAM in /proc/meminfo. With `--lock-experts` the engine takes no budget by itself.
+
+Through the mapping, experts that do not fit come back a page fault at a time, each fault a few pages read and
+waited for. Measured on the lab's machine with Qwen3.6 UD-Q3_K_M (a 15.9 GiB file, 9.3 GiB of experts outside the
+card): the card held to about 8 GB, 16 cores and 32 threads of the Xeon's second node, the engine in a systemd scope
+with MemoryMax of 12 or 10 GB and no swap, and the model file dropped from the page cache before every start
+(POSIX_FADV_DONTNEED: a page that another cgroup read in is not charged to the scope, and runs before that found the
+file in memory). Three rounds, the medians of the last two, tokens/s:
+
+| RAM | | First short chat | After 24,000 tokens | Short chat again |
+| --- | --- | ---: | ---: | ---: |
+| 12 GB | every expert mapped | 51.1 | 78.4 | 94.0 |
+| | 6,144 MiB | 56.1 | 86.1 | 115.8 |
+| | 7,168 MiB | 60.0 | 81.0 | 115.8 |
+| | by itself: 7,902 MiB | 59.5 | 84.6 | 138.8 |
+| 10 GB | every expert mapped | 39.1 | 48.2 | 69.2 |
+| | 4,096 MiB | 51.1 | 59.1 | 80.1 |
+| | by itself: 5,855 MiB | 51.1 | 64.1 | 91.7 |
+| no limit | every expert mapped | 63.1 | 168.5 | 202.8 |
+
+In another session, two runs under 12 GB with the build as committed, every expert mapped wrote 50.8, 75.3 and 97.9
+tokens/s and the budget it took 57.0, 77.0 and 130.7: after the long prompt the two are closer there, and that cell
+moves most from session to session. The engine found 11.7 GiB free under the 12 GB limit and 9.7 GiB under 10 GB.
+With the experts held still, the three
+answers under 12 GB were the same token for token with the budget it took and with every expert mapped. The first
+chat is slow in every row: it comes right after the load, with none of the file in memory yet.
+
+Two more were tried and left out. Reading the experts outside the budget past the page cache (O_DIRECT), which the
+lab's NVMe gives 3.41 GB/s with eight threads reading 256 KiB where plain pread gives 2.06 from a cold cache, wrote
+slower with the same budget: 6,144 MiB wrote 58, 79 and 99 tokens/s where it wrote 63, 90 and 114 through the cache,
+since the cache holds what the budget leaves free. A budget that makes up for it has to be just right: 8,192 MiB wrote
+57, 82 and 125, and 9,216 MiB 54, 64 and 116, when the engine's own memory and the mapped part of the budget no longer
+fitted under 12 GB. And reading the file ahead at the load, as Windows does, did not make the first answer after a
+cold start faster under Linux: with madvise(MADV_WILLNEED) over the spans it came at 63.5 tokens/s and with a thread
+of 16 MiB preads at 61.8, where 63.1 without either, with no limit.
+
+Windows decides the same way and was not measured; the budget's reads there are the ReadFile ones measured above.
+
 ### Qwen3.6 on two engines
 
 Since its 0.1.44 the [Strata](https://github.com/Niko1221/Strata) project runs Qwen3.6-35B-A3B on an engine path of
 its own, strata-q36: setup installs it with `--family qwen36-strata` (UD-Q4_K_XL, UD-Q6_K_XL and Q8_0, 32 GB of RAM or more).
 That engine refuses files with Q3_K experts, which Qwen3.6's UD-Q2_K_XL and UD-Q3_K_M and every Tiel Coder size have
 (a few layers each), so those stay on strata-poly (`--family qwen36`, `--family tiel`).
+
+The Strata project's 0.1.45 gives strata-q36 pictures (`--vision`), several requests at once (`--parallel`) and
+faster decode kernels ([QWEN36.md](QWEN36.md)). The table below was measured with 0.1.44.1's strata-q36.
 
 Both engines on the same file, UD-Q4_K_XL, on the RTX 5090 with 25 cores of a Xeon Platinum 8470Q: greedy, the two
 in turn, two rounds each. strata-q36 ran with `--mtp 2`, as its setup writes it; strata-poly with its draft
@@ -1959,7 +2388,9 @@ Setup knows the files in the table above. Another file of one of these architect
 - NVIDIA cards only. Built and run on one Linux machine, and the three new models' nine sizes on one Windows
   laptop as well. GLM 5.3 Flash was not run on Windows. Two cards can share a model since 2026-10-11
   ([MULTI_GPU.md](MULTI_GPU.md#the-strata-poly-models)); that ran with Qwen3.6 and Gemma 4 on two RTX 3080
-  under Linux only.
+  under Linux only. An AMD card runs them through the HIP build as well
+  ([AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta)): Qwen3.6 and Ornith on an RX 7600 under Linux, Tiel Coder on
+  an RX 9070 XT under Windows; nothing else on either.
 - The changes that came from the laptop were built on Windows first, and on Linux on 2026-10-10 (gcc 11.4,
   CUDA 12.8), where the first sizes were checked against llama.cpp and with and without guesses again, and the
   benchmark of [A prompt of 30,000 tokens](#a-prompt-of-30000-tokens) was run. GLM 5.3 Flash, which only that

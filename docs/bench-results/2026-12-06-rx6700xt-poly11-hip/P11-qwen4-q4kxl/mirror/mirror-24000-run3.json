@@ -1,0 +1,81 @@
+{
+ "url_kind": "llama-server",
+ "max_tokens": 256,
+ "mode": "bench",
+ "runs": [
+  {
+   "prompt": "short",
+   "ttft_s": 0.623,
+   "total_s": 3.379,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 33,
+    "completion_tokens": 190,
+    "total_tokens": 223,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "answer_head": "Sunlight looks white but is actually a mixture of all visible colors, each with a different wavelength. As it passes through the atmosphere, it collides with ga",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 33,
+   "cached_tokens": 0,
+   "prefill_tok_s": 54.1,
+   "output_tokens": 190,
+   "decode_tok_s": 68.9,
+   "drafts_offered": 139,
+   "drafts_accepted": 96,
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 33,
+    "prompt_ms": 610.4,
+    "prompt_per_token_ms": 18.497,
+    "prompt_per_second": 54.1,
+    "predicted_n": 190,
+    "predicted_ms": 2756.5,
+    "predicted_per_token_ms": 14.508,
+    "predicted_per_second": 68.9,
+    "draft_n": 139,
+    "draft_n_accepted": 96
+   },
+   "draft_acceptance": 0.691
+  },
+  {
+   "prompt": "long-24000",
+   "ttft_s": 0.411,
+   "total_s": 3.874,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 31821,
+    "completion_tokens": 244,
+    "total_tokens": 32065,
+    "prompt_tokens_details": {
+     "cached_tokens": 31820
+    }
+   },
+   "answer_head": "PolyStrata lets you run large AI models \u2014 chat, coding and agent models like GLM 5.3 Flash, Qwen3.8-Flash-Next, DeepSeek V4 Flash and a dozen others \u2014 on an ord",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 1,
+   "cached_tokens": 31820,
+   "prefill_tok_s": 13.2,
+   "output_tokens": 244,
+   "decode_tok_s": 70.5,
+   "drafts_offered": 160,
+   "drafts_accepted": 132,
+   "timings": {
+    "cache_n": 31820,
+    "prompt_n": 1,
+    "prompt_ms": 75.7,
+    "prompt_per_token_ms": 75.7,
+    "prompt_per_second": 13.2,
+    "predicted_n": 244,
+    "predicted_ms": 3463.4,
+    "predicted_per_token_ms": 14.194,
+    "predicted_per_second": 70.5,
+    "draft_n": 160,
+    "draft_n_accepted": 132
+   },
+   "draft_acceptance": 0.825
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+load,run,prompt_tokens,reused,read,prefill_ms,prefill_tok_s,generated,decode_ms,decode_tok_s,drafts_accepted,drafts_offered
+1,A-94000-run1,33,0,33,4072,8.1,256,8159,31.4,87,116
+1,A-94000-run1,125129,0,125129,144894,863.6,256,5170,49.5,129,184
+2,needle,107785,0,107785,118443,910.0,9,233,38.7,5,7
+2,needle,107785,0,107785,120088,897.5,9,193,46.5,5,6
+2,needle,107786,53248,54538,74020,736.8,10,196,51.1,5,7

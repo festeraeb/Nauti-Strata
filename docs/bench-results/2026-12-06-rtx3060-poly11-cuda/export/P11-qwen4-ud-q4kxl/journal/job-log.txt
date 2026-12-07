@@ -1,0 +1,33 @@
+2026-12-06T03:06:34 start; 690 MiB, 0 %, 35, 6.77 W; MemAvail 54282 MiB
+2026-12-06T03:06:36 server pid 17992
+2026-12-06T03:07:26 loaded in 50 s
+2026-12-06T03:08:10 == strata_bench
+2026-12-06T03:11:37 strata_bench exit 
+2026-12-06T03:11:37 NOTE P11-qwen4-ud-q4kxl: strata_bench exit  (recorded)
+2026-12-06T03:11:37 == needle
+2026-12-06T03:12:44 needle exit 
+2026-12-06T03:12:44 NOTE P11-qwen4-ud-q4kxl: needle exit  (recorded)
+2026-12-06T03:12:44 == needle-ladder
+2026-12-06T03:14:35 needle-ladder exit 
+2026-12-06T03:14:35 NOTE P11-qwen4-ud-q4kxl: needle-ladder exit  (recorded)
+2026-12-06T03:14:35 == polystrata-benchmark
+2026-12-06T03:15:13 polystrata-benchmark exit 
+2026-12-06T03:15:13 NOTE P11-qwen4-ud-q4kxl: polystrata-benchmark exit  (recorded)
+taskkill.exe : ERROR: The process with PID 16076 (child process of PID 8892) could not be 
+terminated.
+At <job>\scripts\poly-bench.ps1:65 char:26
++ if(-not $srv.HasExited){ & taskkill.exe /PID $srv.Id /T | Out-Null; i ...
++                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (ERROR: The proc... be terminated.:String) [], Remote 
+   Exception
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Reason: This process can only be terminated forcefully (with /F option).
+ERROR: The process with PID 8892 (child process of PID 12452) could not be terminated.
+Reason: One or more child processes of this process were still running.
+ERROR: The process with PID 12452 (child process of PID 17992) could not be terminated.
+Reason: One or more child processes of this process were still running.
+ERROR: The process with PID 17992 (child process of PID 29884) could not be terminated.
+Reason: One or more child processes of this process were still running.
+2026-12-06T03:16:18 server stopped; leftover: 
+2026-12-06T03:16:18 349 MiB, 0 %, 49, 7.70 W; done stop=0

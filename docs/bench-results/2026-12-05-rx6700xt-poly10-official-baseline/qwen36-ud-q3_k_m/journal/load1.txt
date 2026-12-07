@@ -1,0 +1,30 @@
+2026-12-04T23:45:54+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:45:54+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] starting the engine: reading the model's weights ...
+2026-12-04T23:46:14+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] still starting (20 s) - please wait ...
+2026-12-04T23:46:20+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:46:20+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-04T23:46:20+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-04T23:46:31+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] thinking: 24 of max 256 tokens, 63.0 tok/s, 1 s
+2026-12-04T23:46:32+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] thinking: 102 of max 256 tokens, 72.7 tok/s, 2 s
+2026-12-04T23:46:33+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] thinking: 207 of max 256 tokens, 85.6 tok/s, 3 s
+2026-12-04T23:46:33+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] done: 256 tokens in 3 s (90.6 tok/s) (length, cancel=False), expert cache 90.2% hit
+2026-12-04T23:46:33+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-04T23:46:34+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 718 of 2,947 tokens, 1 s so far
+2026-12-04T23:46:35+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 2,155 of 2,947 tokens, 2 s so far
+2026-12-04T23:46:37+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] thinking: 123 of max 256 tokens, 120.7 tok/s, 4 s
+2026-12-04T23:46:38+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] thinking: 224 of max 256 tokens, 110.3 tok/s, 5 s
+2026-12-04T23:46:38+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] done: 256 tokens in 5 s (111.6 tok/s) (length, cancel=False), expert cache 92.0% hit
+2026-12-04T23:46:38+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-04T23:46:39+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 2,655 of 10,347 tokens, 1 s so far
+2026-12-04T23:46:41+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 3,869 of 10,347 tokens, 2 s so far
+2026-12-04T23:46:42+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 5,286 of 10,347 tokens, 4 s so far
+2026-12-04T23:46:43+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 6,905 of 10,347 tokens, 5 s so far
+2026-12-04T23:46:45+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 8,524 of 10,347 tokens, 6 s so far
+2026-12-04T23:46:46+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] reading the prompt: 10,143 of 10,347 tokens, 8 s so far
+2026-12-04T23:46:47+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] thinking: 117 of max 256 tokens, 114.9 tok/s, 9 s
+2026-12-04T23:46:48+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] thinking: 222 of max 256 tokens, 109.4 tok/s, 10 s
+2026-12-04T23:46:48+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] done: 256 tokens in 10 s (107.0 tok/s) (length, cancel=False), expert cache 97.5% hit
+2026-12-04T23:46:48+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-04T23:46:49+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-04T23:46:49+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] 2026-12-04 23:46:49 the engine ended without the server asking it to (killed by signal 15 (SIGTERM, Terminated)); the next request starts it again
+2026-12-04T23:46:49+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] stopped

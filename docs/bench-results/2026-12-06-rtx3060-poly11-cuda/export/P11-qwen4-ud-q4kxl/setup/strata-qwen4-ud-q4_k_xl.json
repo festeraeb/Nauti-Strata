@@ -1,0 +1,36 @@
+{
+ "exe": "<poly11>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<poly11-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly11-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly11>\\terminal",
+ "tokenizer": "<poly11-data>\\packs\\qwen4-ud-q4_k_xl\\tokenizer",
+ "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+ "display_name": "Qwen4-35B-A3B UD-Q4_K_XL",
+ "arch": "qwen4exp",
+ "log": "<poly11>\\terminal\\strata-qwen4-ud-q4_k_xl.log",
+ "lib_dirs": [
+  "<poly11>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<poly11-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly11-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}

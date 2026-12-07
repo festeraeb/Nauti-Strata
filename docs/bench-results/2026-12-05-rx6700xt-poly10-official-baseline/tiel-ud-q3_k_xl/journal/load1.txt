@@ -1,0 +1,26 @@
+2026-12-05T00:36:25+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:36:25+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] starting the engine: reading the model's weights ...
+2026-12-05T00:36:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] still starting (20 s) - please wait ...
+2026-12-05T00:36:52+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:36:52+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-05T00:36:52+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-05T00:37:02+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] thinking: 10 of max 256 tokens, 37.6 tok/s, 1 s
+2026-12-05T00:37:03+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] thinking: 82 of max 256 tokens, 63.4 tok/s, 2 s
+2026-12-05T00:37:04+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] done: 158 tokens in 3 s (72.8 tok/s) (stop, cancel=False), expert cache 80.2% hit
+2026-12-05T00:37:05+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 685 of 3,126 tokens, 1 s so far
+2026-12-05T00:37:06+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 1,981 of 3,126 tokens, 2 s so far
+2026-12-05T00:37:08+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] thinking: 84 of max 256 tokens, 83.6 tok/s, 4 s
+2026-12-05T00:37:09+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] thinking: 182 of max 256 tokens, 90.1 tok/s, 5 s
+2026-12-05T00:37:10+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] done: 256 tokens in 6 s (87.7 tok/s) (length, cancel=False), expert cache 89.6% hit
+2026-12-05T00:37:10+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-05T00:37:11+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 2,668 of 10,526 tokens, 1 s so far
+2026-12-05T00:37:12+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 3,908 of 10,526 tokens, 2 s so far
+2026-12-05T00:37:13+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 5,356 of 10,526 tokens, 4 s so far
+2026-12-05T00:37:15+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 7,010 of 10,526 tokens, 5 s so far
+2026-12-05T00:37:16+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 8,664 of 10,526 tokens, 7 s so far
+2026-12-05T00:37:18+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] reading the prompt: 10,318 of 10,526 tokens, 8 s so far
+2026-12-05T00:37:19+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] answering: 98 of max 256 tokens, 97.6 tok/s, 9 s
+2026-12-05T00:37:19+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] done: 137 tokens in 9 s (95.7 tok/s) (stop, cancel=False), expert cache 94.1% hit
+2026-12-05T00:37:19+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-05T00:37:20+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] 2026-12-05 00:37:20 the engine ended without the server asking it to (killed by signal 15 (SIGTERM, Terminated)); the next request starts it again
+2026-12-05T00:37:20+00:00 <host> run-tiel-ud-q3_k_xl.sh[671254]: [strata] stopped

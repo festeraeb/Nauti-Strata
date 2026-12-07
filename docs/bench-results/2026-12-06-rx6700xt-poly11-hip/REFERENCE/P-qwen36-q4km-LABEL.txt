@@ -1,0 +1,9 @@
+EXTRA: PolyStrata poly.10 setup.py --family qwen36 --model UD-Q4_K_M --context 65536 (official, unedited; production's quant but NOT production's settings: production runs Qwen3.6 UD-Q4_K_M at 131072 context with tail skip OFF, --conversation-cache-mib 4096, --threads 8, --vram-reserve-mib 1024; this config is setup's fresh default (65536, cache auto, tail skip 6); not the matched pair)
+Pairing: EXTRA, outside both pairs (production's quant UD-Q4_K_M, not production's settings)
+Engine (from the launch line): strata-poly 0.1.66 (strata-poly; <polystrata-checkout>/terminal/engine-poly/strata-poly)
+Launch line: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <polystrata-data>/models/qwen36-UD-Q4_K_M/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf --max-context 65536 --expert-profile <polystrata-data>/packs/qwen36-ud-q4_k_m/expert-profile.txt --conversation-cache-mib auto --tail-skip 6 --kv-whole
+Expert placement: 3874 of 10496 routed experts in VRAM (6.9 GiB), the rest read from RAM; tail skip 6 (skips low-ranked experts outside VRAM: a speed/accuracy setting)
+Drafting: off; conversation cache: on (8192 MiB, 4 slots); context 65536; images False
+Thinking: request: no thinking field; server config: none set; chat template default: thinking ON (template opens <think>; no effort levels)
+Peak RAM (container, MemTotal - min MemAvailable): 2.8 GB; peak VRAM (card): 11.65 GiB of 11.98 GiB
+GTT during measured runs: peak 41.7 MB vs idle 21.7 MB (no rise above idle beyond 64 MB)

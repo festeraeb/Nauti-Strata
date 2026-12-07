@@ -1,0 +1,9 @@
+
+inkling-2-mini-ud-q4_k_xl (inkling2_loop, UD-Q4_K_XL, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             25            186          0.884           36.7           45.3          0.948              -          11.62           1.28           82.7           19.6
+    long-2000           2757            256          5.553          503.9           43.5          0.864              -          11.57           1.45           92.7           34.7
+    long-8000          10522            256         16.201          526.4           42.3          0.944              -          11.57           2.34           92.0           40.1
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <run-dir>/results/inkling-ud-q4_k_xl/A/A-default-run2.json

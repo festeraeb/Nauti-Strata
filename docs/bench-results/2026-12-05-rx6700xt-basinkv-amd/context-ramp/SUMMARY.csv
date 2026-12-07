@@ -1,0 +1,4 @@
+config,max_context,prompt,n_fresh_loads,experts_in_vram_load1,basinkv_gpu_mib,basinkv_pinned_ram_mib,prompt_tokens,ttft_s,prefill_tok_s,decode_tok_s,mtp_acceptance,vram_peak_gib_card,ram_peak_gib
+q4-bkv196k,196608,long-133000,1,3857,179.4,2145.0,176888,715.1,247.5,68.8,0.7,11.61,5.63
+q4-bkv262k,262144,long-177500,1,3832,224.5,2860.0,236135,1236.8,191.0,67.5,0.7,11.58,6.33
+q4-262k,262144,long-177500,1,905,,,236135,329.7,716.6,36.6,0.8,11.56,3.62

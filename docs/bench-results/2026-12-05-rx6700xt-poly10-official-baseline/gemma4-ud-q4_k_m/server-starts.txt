@@ -1,0 +1,28 @@
+--- load 1 (A-default-run1)
+2026-12-04T23:53:58+00:00 <host> run-gemma4-ud-q4_k_m.sh[661691]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:54:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[661691]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:54:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[661691]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 2 (A-default-run2)
+2026-12-04T23:54:43+00:00 <host> run-gemma4-ud-q4_k_m.sh[661822]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:54:48+00:00 <host> run-gemma4-ud-q4_k_m.sh[661822]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:54:48+00:00 <host> run-gemma4-ud-q4_k_m.sh[661822]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 3 (A-default-run3)
+2026-12-04T23:55:25+00:00 <host> run-gemma4-ud-q4_k_m.sh[661952]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:55:30+00:00 <host> run-gemma4-ud-q4_k_m.sh[661952]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:55:31+00:00 <host> run-gemma4-ud-q4_k_m.sh[661952]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 4 (A-24000-run1)
+2026-12-04T23:56:07+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:56:12+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:56:12+00:00 <host> run-gemma4-ud-q4_k_m.sh[662078]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 5 (A-24000-run2)
+2026-12-04T23:57:11+00:00 <host> run-gemma4-ud-q4_k_m.sh[662333]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:57:17+00:00 <host> run-gemma4-ud-q4_k_m.sh[662333]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:57:17+00:00 <host> run-gemma4-ud-q4_k_m.sh[662333]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 6 (A-24000-run3)
+2026-12-04T23:58:16+00:00 <host> run-gemma4-ud-q4_k_m.sh[662589]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:58:21+00:00 <host> run-gemma4-ud-q4_k_m.sh[662589]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:58:21+00:00 <host> run-gemma4-ud-q4_k_m.sh[662589]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 7 (B-strata_bench)
+2026-12-04T23:59:20+00:00 <host> run-gemma4-ud-q4_k_m.sh[662847]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:59:26+00:00 <host> run-gemma4-ud-q4_k_m.sh[662847]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:59:26+00:00 <host> run-gemma4-ud-q4_k_m.sh[662847]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)

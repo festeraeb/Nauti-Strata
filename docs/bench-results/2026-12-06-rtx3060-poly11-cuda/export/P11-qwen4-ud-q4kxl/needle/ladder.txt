@@ -1,0 +1,10 @@
+   8k depth  10%: FOUND  (7,325 prompt tokens, 7 s)
+   8k depth  50%: FOUND  (7,325 prompt tokens, 7 s)
+   8k depth  90%: FOUND  (7,326 prompt tokens, 7 s)
+  16k depth  10%: FOUND  (14,378 prompt tokens, 14 s)
+  16k depth  50%: FOUND  (14,376 prompt tokens, 10 s)
+  16k depth  90%: FOUND  (14,376 prompt tokens, 10 s)
+  32k depth  10%: FOUND  (28,044 prompt tokens, 25 s)
+  32k depth  50%: FOUND  (28,044 prompt tokens, 15 s)
+  32k depth  90%: FOUND  (28,045 prompt tokens, 15 s)
+9 of 9 found

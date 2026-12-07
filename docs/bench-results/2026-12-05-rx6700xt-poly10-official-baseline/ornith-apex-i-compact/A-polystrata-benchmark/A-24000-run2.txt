@@ -1,0 +1,8 @@
+
+ornith-1.5-35b-a3b-apex-i-compact (qwen35moe, APEX-MTP-I-Compact, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             21            256          0.381          102.9           94.0           0.98          0.846          11.64           1.04           81.0           21.4
+   long-24000          31880            256         37.804          845.7           64.9          0.913          0.669          11.61            1.6           96.3           13.4
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <run-dir>/results/ornith-apex-i-compact/A/A-24000-run2.json

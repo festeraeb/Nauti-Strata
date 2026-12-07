@@ -1,0 +1,5 @@
+[strata] 2026-12-01 01:13:44 engine started: <models>/bin/strata-poly --serve --model <models>/nex-n2.5-mini/nex-agi_Nex-N2.5-mini-IQ4_XS.gguf --max-context 65536 --expert-profile <models>/packs/qwen36-nex-agi_nex-n2.5-mini-iq4_xs/expert-profile.txt --conversation-cache-mib auto --tail-skip 6 --prompt-batch 2048 --kv-whole
+strata-poly: loaded in 6.4 s; 10240 of 10240 routed experts in VRAM (16.1 GiB), 11 CPU threads
+strata-poly: ready for requests (context 65536); an engine that waits for one uses no CPU
+strata-poly: 94405 of 298327 prompt tokens were not read again (31.6%); 4 conversations parked in 2800 MiB, 20 pushed out; 2056 MiB of VRAM free at the end
+strata-poly: the engine ends (exit code 0)

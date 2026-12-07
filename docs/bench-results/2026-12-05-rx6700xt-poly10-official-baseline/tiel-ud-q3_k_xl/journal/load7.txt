@@ -1,0 +1,170 @@
+2026-12-05T00:41:38+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:41:38+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] starting the engine: reading the model's weights ...
+2026-12-05T00:41:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:41:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-05T00:41:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-05T00:41:46+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 23 of max 24 tokens, 59.6 tok/s, 1 s
+2026-12-05T00:41:46+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 24 tokens in 1 s (62.1 tok/s) (length, cancel=False), expert cache 64.0% hit
+2026-12-05T00:41:47+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 218 of 438 tokens, 1 s so far
+2026-12-05T00:41:47+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 1 tokens in 1 s (no speed) (length, cancel=False), expert cache 43.7% hit
+2026-12-05T00:41:49+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 581 of 1,084 tokens, 1 s so far
+2026-12-05T00:41:49+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 1 tokens in 2 s (no speed) (length, cancel=False), expert cache 94.6% hit
+2026-12-05T00:41:50+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 552 of 1,031 tokens, 1 s so far
+2026-12-05T00:41:51+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 8 tokens in 2 s (44.8 tok/s) (length, cancel=False), expert cache 93.4% hit
+2026-12-05T00:41:52+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 114 of 229 tokens, 1 s so far
+2026-12-05T00:41:53+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 90 of max 100 tokens, 87.6 tok/s, 2 s
+2026-12-05T00:41:53+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (89.5 tok/s) (length, cancel=False), expert cache 80.7% hit
+2026-12-05T00:41:54+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 110 of 221 tokens, 1 s so far
+2026-12-05T00:41:55+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 85 of max 100 tokens, 83.7 tok/s, 2 s
+2026-12-05T00:41:55+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (87.0 tok/s) (length, cancel=False), expert cache 82.9% hit
+2026-12-05T00:41:57+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 111 of 224 tokens, 1 s so far
+2026-12-05T00:41:58+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 75 of max 100 tokens, 73.9 tok/s, 2 s
+2026-12-05T00:41:58+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (78.4 tok/s) (length, cancel=False), expert cache 76.7% hit
+2026-12-05T00:41:59+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 114 of 229 tokens, 1 s so far
+2026-12-05T00:42:00+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (102.7 tok/s) (length, cancel=False), expert cache 79.5% hit
+2026-12-05T00:42:01+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 221 of 221 tokens, 1 s so far
+2026-12-05T00:42:02+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (103.7 tok/s) (length, cancel=False), expert cache 86.3% hit
+2026-12-05T00:42:03+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 224 of 224 tokens, 1 s so far
+2026-12-05T00:42:04+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 92 of max 100 tokens, 91.1 tok/s, 2 s
+2026-12-05T00:42:04+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (90.5 tok/s) (length, cancel=False), expert cache 85.3% hit
+2026-12-05T00:42:05+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 114 of 229 tokens, 1 s so far
+2026-12-05T00:42:06+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (108.3 tok/s) (length, cancel=False), expert cache 80.8% hit
+2026-12-05T00:42:07+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 2 of max 100 tokens, 8.0 tok/s, 1 s
+2026-12-05T00:42:08+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (98.2 tok/s) (length, cancel=False), expert cache 86.9% hit
+2026-12-05T00:42:09+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 224 of 224 tokens, 1 s so far
+2026-12-05T00:42:10+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 93 of max 100 tokens, 91.0 tok/s, 2 s
+2026-12-05T00:42:10+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 100 tokens in 2 s (93.9 tok/s) (length, cancel=False), expert cache 86.0% hit
+2026-12-05T00:42:12+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 883 of 4,025 tokens, 1 s so far
+2026-12-05T00:42:13+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 2,453 of 4,025 tokens, 2 s so far
+2026-12-05T00:42:14+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,024 of 4,025 tokens, 3 s so far
+2026-12-05T00:42:14+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 24 tokens in 4 s (77.8 tok/s) (length, cancel=False), expert cache 86.2% hit
+2026-12-05T00:42:15+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 785 of 4,025 tokens, 1 s so far
+2026-12-05T00:42:16+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 2,355 of 4,025 tokens, 2 s so far
+2026-12-05T00:42:17+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 3,925 of 4,025 tokens, 3 s so far
+2026-12-05T00:42:18+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 24 tokens in 4 s (95.3 tok/s) (length, cancel=False), expert cache 93.7% hit
+2026-12-05T00:42:19+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 392 of 4,025 tokens, 1 s so far
+2026-12-05T00:42:20+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 1,570 of 4,025 tokens, 2 s so far
+2026-12-05T00:42:21+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 3,140 of 4,025 tokens, 4 s so far
+2026-12-05T00:42:22+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 24 tokens in 5 s (96.6 tok/s) (length, cancel=False), expert cache 95.6% hit
+2026-12-05T00:42:24+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 783 of 16,058 tokens, 1 s so far
+2026-12-05T00:42:25+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 2,741 of 16,058 tokens, 3 s so far
+2026-12-05T00:42:26+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,307 of 16,058 tokens, 4 s so far
+2026-12-05T00:42:28+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 5,874 of 16,058 tokens, 5 s so far
+2026-12-05T00:42:29+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 7,441 of 16,058 tokens, 7 s so far
+2026-12-05T00:42:30+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,007 of 16,058 tokens, 8 s so far
+2026-12-05T00:42:32+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 10,574 of 16,058 tokens, 9 s so far
+2026-12-05T00:42:33+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,140 of 16,058 tokens, 11 s so far
+2026-12-05T00:42:34+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 13,707 of 16,058 tokens, 12 s so far
+2026-12-05T00:42:36+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 15,273 of 16,058 tokens, 13 s so far
+2026-12-05T00:42:37+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 24 tokens in 14 s (67.7 tok/s) (length, cancel=False), expert cache 90.4% hit
+2026-12-05T00:42:38+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 391 of 16,058 tokens, 2 s so far
+2026-12-05T00:42:39+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 1,566 of 16,058 tokens, 3 s so far
+2026-12-05T00:42:41+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 3,133 of 16,058 tokens, 4 s so far
+2026-12-05T00:42:42+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,699 of 16,058 tokens, 5 s so far
+2026-12-05T00:42:43+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 6,266 of 16,058 tokens, 7 s so far
+2026-12-05T00:42:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 7,832 of 16,058 tokens, 8 s so far
+2026-12-05T00:42:46+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,399 of 16,058 tokens, 9 s so far
+2026-12-05T00:42:47+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 10,965 of 16,058 tokens, 10 s so far
+2026-12-05T00:42:48+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,532 of 16,058 tokens, 12 s so far
+2026-12-05T00:42:50+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 14,098 of 16,058 tokens, 13 s so far
+2026-12-05T00:42:51+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 15,665 of 16,058 tokens, 14 s so far
+2026-12-05T00:42:51+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 24 tokens in 15 s (76.9 tok/s) (length, cancel=False), expert cache 95.8% hit
+2026-12-05T00:42:53+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 391 of 16,058 tokens, 2 s so far
+2026-12-05T00:42:54+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 1,566 of 16,058 tokens, 3 s so far
+2026-12-05T00:42:56+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 3,133 of 16,058 tokens, 4 s so far
+2026-12-05T00:42:57+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,699 of 16,058 tokens, 6 s so far
+2026-12-05T00:42:58+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 6,266 of 16,058 tokens, 7 s so far
+2026-12-05T00:43:00+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 7,832 of 16,058 tokens, 8 s so far
+2026-12-05T00:43:01+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,399 of 16,058 tokens, 9 s so far
+2026-12-05T00:43:02+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 10,965 of 16,058 tokens, 11 s so far
+2026-12-05T00:43:03+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,532 of 16,058 tokens, 12 s so far
+2026-12-05T00:43:05+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 14,098 of 16,058 tokens, 13 s so far
+2026-12-05T00:43:06+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 15,665 of 16,058 tokens, 15 s so far
+2026-12-05T00:43:06+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 24 tokens in 15 s (76.9 tok/s) (length, cancel=False), expert cache 96.6% hit
+2026-12-05T00:43:09+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 417 of 835 tokens, 2 s so far
+2026-12-05T00:43:09+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 10 tokens in 3 s (81.4 tok/s) (stop, cancel=False), expert cache 38.1% hit
+2026-12-05T00:43:10+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 1,099 of 4,342 tokens, 1 s so far
+2026-12-05T00:43:12+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 2,123 of 4,342 tokens, 3 s so far
+2026-12-05T00:43:13+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 3,317 of 4,342 tokens, 4 s so far
+2026-12-05T00:43:14+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 49 tokens in 5 s (92.6 tok/s) (stop, cancel=False), expert cache 88.3% hit
+2026-12-05T00:43:16+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,858 of 5,990 tokens, 1 s so far
+2026-12-05T00:43:17+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 5,872 of 5,990 tokens, 2 s so far
+2026-12-05T00:43:18+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 49 tokens in 3 s (71.1 tok/s) (stop, cancel=False), expert cache 90.5% hit
+2026-12-05T00:43:19+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 6,521 of 9,345 tokens, 1 s so far
+2026-12-05T00:43:20+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 7,489 of 9,345 tokens, 2 s so far
+2026-12-05T00:43:21+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 8,457 of 9,345 tokens, 3 s so far
+2026-12-05T00:43:22+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,345 of 9,345 tokens, 4 s so far
+2026-12-05T00:43:23+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 49 tokens in 5 s (82.2 tok/s) (stop, cancel=False), expert cache 92.6% hit
+2026-12-05T00:43:24+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,939 of 12,194 tokens, 1 s so far
+2026-12-05T00:43:25+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 11,032 of 12,194 tokens, 3 s so far
+2026-12-05T00:43:26+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,124 of 12,194 tokens, 4 s so far
+2026-12-05T00:43:27+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 49 tokens in 5 s (75.9 tok/s) (stop, cancel=False), expert cache 93.9% hit
+2026-12-05T00:43:28+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,673 of 15,192 tokens, 1 s so far
+2026-12-05T00:43:30+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 13,536 of 15,192 tokens, 2 s so far
+2026-12-05T00:43:31+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 14,399 of 15,192 tokens, 4 s so far
+2026-12-05T00:43:32+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 15,192 of 15,192 tokens, 5 s so far
+2026-12-05T00:43:33+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 64 tokens in 6 s (70.9 tok/s) (length, cancel=False), expert cache 87.4% hit
+2026-12-05T00:43:34+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 417 of 835 tokens, 2 s so far
+2026-12-05T00:43:35+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 10 tokens in 2 s (91.2 tok/s) (stop, cancel=False), expert cache 40.3% hit
+2026-12-05T00:43:36+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 1,611 of 4,342 tokens, 1 s so far
+2026-12-05T00:43:37+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 2,891 of 4,342 tokens, 2 s so far
+2026-12-05T00:43:38+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,255 of 4,342 tokens, 4 s so far
+2026-12-05T00:43:39+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 49 tokens in 4 s (93.1 tok/s) (stop, cancel=False), expert cache 97.0% hit
+2026-12-05T00:43:40+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,897 of 5,990 tokens, 1 s so far
+2026-12-05T00:43:41+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 5,911 of 5,990 tokens, 2 s so far
+2026-12-05T00:43:42+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 61 tokens in 3 s (83.8 tok/s) (stop, cancel=False), expert cache 95.6% hit
+2026-12-05T00:43:43+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 6,614 of 9,357 tokens, 1 s so far
+2026-12-05T00:43:44+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 7,582 of 9,357 tokens, 2 s so far
+2026-12-05T00:43:45+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 8,469 of 9,357 tokens, 3 s so far
+2026-12-05T00:43:46+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,357 of 9,357 tokens, 4 s so far
+2026-12-05T00:43:47+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 56 tokens in 5 s (80.5 tok/s) (stop, cancel=False), expert cache 96.5% hit
+2026-12-05T00:43:48+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,958 of 12,213 tokens, 1 s so far
+2026-12-05T00:43:50+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 11,051 of 12,213 tokens, 3 s so far
+2026-12-05T00:43:51+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,143 of 12,213 tokens, 4 s so far
+2026-12-05T00:43:52+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 49 tokens in 4 s (77.4 tok/s) (stop, cancel=False), expert cache 96.9% hit
+2026-12-05T00:43:53+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,764 of 15,211 tokens, 1 s so far
+2026-12-05T00:43:54+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 13,627 of 15,211 tokens, 2 s so far
+2026-12-05T00:43:55+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 14,490 of 15,211 tokens, 3 s so far
+2026-12-05T00:43:57+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 64 tokens in 5 s (66.3 tok/s) (length, cancel=False), expert cache 90.0% hit
+2026-12-05T00:43:59+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 417 of 835 tokens, 2 s so far
+2026-12-05T00:43:59+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 10 tokens in 2 s (104.9 tok/s) (stop, cancel=False), expert cache 38.8% hit
+2026-12-05T00:44:00+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 1,611 of 4,342 tokens, 1 s so far
+2026-12-05T00:44:01+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 2,891 of 4,342 tokens, 3 s so far
+2026-12-05T00:44:02+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,255 of 4,342 tokens, 4 s so far
+2026-12-05T00:44:03+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 57 tokens in 4 s (84.4 tok/s) (stop, cancel=False), expert cache 97.2% hit
+2026-12-05T00:44:04+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 4,905 of 5,998 tokens, 1 s so far
+2026-12-05T00:44:05+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 5,919 of 5,998 tokens, 2 s so far
+2026-12-05T00:44:06+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 63 tokens in 3 s (89.4 tok/s) (stop, cancel=False), expert cache 94.4% hit
+2026-12-05T00:44:08+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 6,624 of 9,367 tokens, 1 s so far
+2026-12-05T00:44:09+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 7,511 of 9,367 tokens, 2 s so far
+2026-12-05T00:44:10+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 8,479 of 9,367 tokens, 4 s so far
+2026-12-05T00:44:11+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,367 of 9,367 tokens, 5 s so far
+2026-12-05T00:44:11+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 47 tokens in 5 s (100.6 tok/s) (stop, cancel=False), expert cache 97.5% hit
+2026-12-05T00:44:13+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 9,959 of 12,214 tokens, 1 s so far
+2026-12-05T00:44:14+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 11,052 of 12,214 tokens, 3 s so far
+2026-12-05T00:44:15+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,144 of 12,214 tokens, 4 s so far
+2026-12-05T00:44:16+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 48 tokens in 4 s (89.0 tok/s) (stop, cancel=False), expert cache 97.0% hit
+2026-12-05T00:44:17+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 12,764 of 15,211 tokens, 1 s so far
+2026-12-05T00:44:18+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 13,627 of 15,211 tokens, 2 s so far
+2026-12-05T00:44:19+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 14,490 of 15,211 tokens, 3 s so far
+2026-12-05T00:44:21+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 64 tokens in 5 s (85.2 tok/s) (length, cancel=False), expert cache 92.6% hit
+2026-12-05T00:44:22+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 122 of 245 tokens, 1 s so far
+2026-12-05T00:44:23+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 74 of max 128 tokens, 73.8 tok/s, 2 s
+2026-12-05T00:44:24+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 128 tokens in 3 s (73.2 tok/s) (length, cancel=False), expert cache 82.2% hit
+2026-12-05T00:44:25+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 119 of 240 tokens, 1 s so far
+2026-12-05T00:44:27+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 73 of max 128 tokens, 71.9 tok/s, 3 s
+2026-12-05T00:44:27+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 128 tokens in 3 s (77.2 tok/s) (length, cancel=False), expert cache 88.6% hit
+2026-12-05T00:44:28+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 119 of 240 tokens, 1 s so far
+2026-12-05T00:44:29+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 96 of max 128 tokens, 94.5 tok/s, 2 s
+2026-12-05T00:44:30+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 128 tokens in 3 s (93.0 tok/s) (length, cancel=False), expert cache 91.6% hit
+2026-12-05T00:44:31+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 122 of 245 tokens, 1 s so far
+2026-12-05T00:44:32+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 89 of max 128 tokens, 88.1 tok/s, 2 s
+2026-12-05T00:44:33+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 128 tokens in 3 s (82.7 tok/s) (length, cancel=False), expert cache 88.8% hit
+2026-12-05T00:44:34+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 119 of 240 tokens, 1 s so far
+2026-12-05T00:44:35+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 108 of max 128 tokens, 106.3 tok/s, 2 s
+2026-12-05T00:44:35+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 128 tokens in 2 s (105.7 tok/s) (length, cancel=False), expert cache 92.1% hit
+2026-12-05T00:44:36+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] reading the prompt: 122 of 245 tokens, 1 s so far
+2026-12-05T00:44:37+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] answering: 86 of max 128 tokens, 85.2 tok/s, 2 s
+2026-12-05T00:44:38+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] done: 128 tokens in 3 s (83.7 tok/s) (length, cancel=False), expert cache 90.1% hit
+2026-12-05T00:44:38+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-05T00:44:39+00:00 <host> run-tiel-ud-q3_k_xl.sh[672366]: [strata] stopped

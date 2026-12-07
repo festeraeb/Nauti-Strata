@@ -1,0 +1,28 @@
+--- load 1 (A-default-run1)
+2026-12-04T23:45:54+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:46:20+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:46:20+00:00 <host> run-qwen36-ud-q3_k_m.sh[659833]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 2 (A-default-run2)
+2026-12-04T23:46:52+00:00 <host> run-qwen36-ud-q3_k_m.sh[659989]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:46:59+00:00 <host> run-qwen36-ud-q3_k_m.sh[659989]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:46:59+00:00 <host> run-qwen36-ud-q3_k_m.sh[659989]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 3 (A-default-run3)
+2026-12-04T23:47:29+00:00 <host> run-qwen36-ud-q3_k_m.sh[660102]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:47:36+00:00 <host> run-qwen36-ud-q3_k_m.sh[660102]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:47:36+00:00 <host> run-qwen36-ud-q3_k_m.sh[660102]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 4 (A-24000-run1)
+2026-12-04T23:48:05+00:00 <host> run-qwen36-ud-q3_k_m.sh[660214]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:48:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660214]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:48:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660214]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 5 (A-24000-run2)
+2026-12-04T23:49:05+00:00 <host> run-qwen36-ud-q3_k_m.sh[660372]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:49:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660372]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:49:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660372]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 6 (A-24000-run3)
+2026-12-04T23:50:05+00:00 <host> run-qwen36-ud-q3_k_m.sh[660530]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:50:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660530]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:50:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660530]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+--- load 7 (B-strata_bench)
+2026-12-04T23:51:05+00:00 <host> run-qwen36-ud-q3_k_m.sh[660689]: loading the model (the first start takes a minute or two) ...
+2026-12-04T23:51:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660689]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-04T23:51:12+00:00 <host> run-qwen36-ud-q3_k_m.sh[660689]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)

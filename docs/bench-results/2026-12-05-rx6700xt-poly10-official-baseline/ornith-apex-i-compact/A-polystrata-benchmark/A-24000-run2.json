@@ -1,0 +1,41 @@
+{
+ "model": "ornith-1.5-35b-a3b-apex-i-compact",
+ "backend": "qwen35moe",
+ "quantization": "APEX-MTP-I-Compact",
+ "context": 32768,
+ "max_tokens": 256,
+ "runs": [
+  {
+   "prompt": "short",
+   "prompt_tokens": 21,
+   "output_tokens": 256,
+   "ttft_s": 0.381,
+   "prefill_tok_s": 102.9,
+   "decode_tok_s": 94.0,
+   "cache_hit_rate": 0.98,
+   "mtp_offered": 123,
+   "mtp_accepted": 104,
+   "mtp_acceptance": 0.846,
+   "vram_peak_gib": 11.64,
+   "ram_peak_gib": 1.04,
+   "gpu_util_mean": 81.0,
+   "cpu_util_mean": 21.4
+  },
+  {
+   "prompt": "long-24000",
+   "prompt_tokens": 31880,
+   "output_tokens": 256,
+   "ttft_s": 37.804,
+   "prefill_tok_s": 845.7,
+   "decode_tok_s": 64.9,
+   "cache_hit_rate": 0.913,
+   "mtp_offered": 163,
+   "mtp_accepted": 109,
+   "mtp_acceptance": 0.669,
+   "vram_peak_gib": 11.61,
+   "ram_peak_gib": 1.6,
+   "gpu_util_mean": 96.3,
+   "cpu_util_mean": 13.4
+  }
+ ]
+}

@@ -1,0 +1,81 @@
+{
+ "url_kind": "llama-server",
+ "max_tokens": 256,
+ "mode": "bench",
+ "runs": [
+  {
+   "prompt": "short",
+   "ttft_s": 0.697,
+   "total_s": 4.42,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 33,
+    "completion_tokens": 256,
+    "total_tokens": 289,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    }
+   },
+   "answer_head": "",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 33,
+   "cached_tokens": 0,
+   "prefill_tok_s": 48.8,
+   "output_tokens": 256,
+   "decode_tok_s": 68.8,
+   "drafts_offered": 182,
+   "drafts_accepted": 134,
+   "timings": {
+    "cache_n": 0,
+    "prompt_n": 33,
+    "prompt_ms": 676.8,
+    "prompt_per_token_ms": 20.509,
+    "prompt_per_second": 48.8,
+    "predicted_n": 256,
+    "predicted_ms": 3722.8,
+    "predicted_per_token_ms": 14.542,
+    "predicted_per_second": 68.8,
+    "draft_n": 182,
+    "draft_n_accepted": 134
+   },
+   "draft_acceptance": 0.736
+  },
+  {
+   "prompt": "long-24000",
+   "ttft_s": 20.914,
+   "total_s": 24.892,
+   "vram_peak_gib_card": 11.6,
+   "usage": {
+    "prompt_tokens": 31821,
+    "completion_tokens": 256,
+    "total_tokens": 32077,
+    "prompt_tokens_details": {
+     "cached_tokens": 8192
+    }
+   },
+   "answer_head": "PolyStrata lets you run large AI models \u2014 chat, coding and tool-using ones like GLM 5.3 Flash, Qwen3.8-Flash-Next, DeepSeek V4 Flash and a dozen others \u2014 on an ",
+   "source": "llama-server timings",
+   "prompt_tokens_read": 23629,
+   "cached_tokens": 8192,
+   "prefill_tok_s": 1134.6,
+   "output_tokens": 256,
+   "decode_tok_s": 64.3,
+   "drafts_offered": 174,
+   "drafts_accepted": 132,
+   "timings": {
+    "cache_n": 8192,
+    "prompt_n": 23629,
+    "prompt_ms": 20826.1,
+    "prompt_per_token_ms": 0.881,
+    "prompt_per_second": 1134.6,
+    "predicted_n": 256,
+    "predicted_ms": 3978.4,
+    "predicted_per_token_ms": 15.541,
+    "predicted_per_second": 64.3,
+    "draft_n": 174,
+    "draft_n_accepted": 132
+   },
+   "draft_acceptance": 0.759
+  }
+ ]
+}

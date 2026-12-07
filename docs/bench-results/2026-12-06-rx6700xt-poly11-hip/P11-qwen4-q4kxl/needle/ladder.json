@@ -1,0 +1,137 @@
+[
+ {
+  "length": "8k",
+  "depth": 10,
+  "prompt_tokens": 7325,
+  "seconds": 7.2,
+  "found": true,
+  "word": "meadow-copper-504",
+  "answer": "meadow-copper-504"
+ },
+ {
+  "length": "8k",
+  "depth": 50,
+  "prompt_tokens": 7325,
+  "seconds": 7.4,
+  "found": true,
+  "word": "falcon-quartz-940",
+  "answer": "falcon-quartz-940"
+ },
+ {
+  "length": "8k",
+  "depth": 90,
+  "prompt_tokens": 7326,
+  "seconds": 6.0,
+  "found": true,
+  "word": "willow-cobalt-696",
+  "answer": "willow-cobalt-696"
+ },
+ {
+  "length": "16k",
+  "depth": 10,
+  "prompt_tokens": 14378,
+  "seconds": 12.9,
+  "found": true,
+  "word": "falcon-saffron-138",
+  "answer": "falcon-saffron-138"
+ },
+ {
+  "length": "16k",
+  "depth": 50,
+  "prompt_tokens": 14376,
+  "seconds": 8.5,
+  "found": true,
+  "word": "quartz-tundra-528",
+  "answer": "quartz-tundra-528"
+ },
+ {
+  "length": "16k",
+  "depth": 90,
+  "prompt_tokens": 14376,
+  "seconds": 8.4,
+  "found": true,
+  "word": "quartz-glacier-192",
+  "answer": "quartz-glacier-192"
+ },
+ {
+  "length": "32k",
+  "depth": 10,
+  "prompt_tokens": 28044,
+  "seconds": 22.7,
+  "found": true,
+  "word": "tundra-falcon-946",
+  "answer": "tundra-falcon-946"
+ },
+ {
+  "length": "32k",
+  "depth": 50,
+  "prompt_tokens": 28044,
+  "seconds": 15.1,
+  "found": true,
+  "word": "willow-glacier-745",
+  "answer": "willow-glacier-745"
+ },
+ {
+  "length": "32k",
+  "depth": 90,
+  "prompt_tokens": 28045,
+  "seconds": 15.0,
+  "found": true,
+  "word": "falcon-juniper-150",
+  "answer": "falcon-juniper-150"
+ },
+ {
+  "length": "48k",
+  "depth": 10,
+  "prompt_tokens": 41935,
+  "seconds": 33.5,
+  "found": true,
+  "word": "glacier-falcon-670",
+  "answer": "glacier-falcon-670"
+ },
+ {
+  "length": "48k",
+  "depth": 50,
+  "prompt_tokens": 41936,
+  "seconds": 21.0,
+  "found": true,
+  "word": "copper-lantern-529",
+  "answer": "copper-lantern-529"
+ },
+ {
+  "length": "48k",
+  "depth": 90,
+  "prompt_tokens": 41935,
+  "seconds": 20.8,
+  "found": true,
+  "word": "copper-willow-684",
+  "answer": "copper-willow-684"
+ },
+ {
+  "length": "60k",
+  "depth": 10,
+  "prompt_tokens": 51147,
+  "seconds": 45.3,
+  "found": true,
+  "word": "lantern-harbor-205",
+  "answer": "lantern-harbor-205"
+ },
+ {
+  "length": "60k",
+  "depth": 50,
+  "prompt_tokens": 51149,
+  "seconds": 29.8,
+  "found": true,
+  "word": "saffron-cobalt-199",
+  "answer": "saffron-cobalt-199"
+ },
+ {
+  "length": "60k",
+  "depth": 90,
+  "prompt_tokens": 51146,
+  "seconds": 17.7,
+  "found": true,
+  "word": "quartz-falcon-733",
+  "answer": "quartz-falcon-733"
+ }
+]

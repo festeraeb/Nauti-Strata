@@ -1,0 +1,174 @@
+2026-12-05T00:33:17+00:00 <host> run-ornith-apex-i-compact.sh[670249]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:33:17+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] starting the engine: reading the model's weights ...
+2026-12-05T00:33:23+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:33:23+00:00 <host> run-ornith-apex-i-compact.sh[670249]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-05T00:33:23+00:00 <host> run-ornith-apex-i-compact.sh[670249]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-05T00:33:25+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 24 tokens in 1 s (64.6 tok/s) (length, cancel=False), expert cache 77.2% hit
+2026-12-05T00:33:26+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 129 of 260 tokens, 1 s so far
+2026-12-05T00:33:26+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 1 tokens in 1 s (no speed) (length, cancel=False), expert cache 43.5% hit
+2026-12-05T00:33:27+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 452 of 906 tokens, 1 s so far
+2026-12-05T00:33:28+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 1 tokens in 2 s (no speed) (length, cancel=False), expert cache 36.8% hit
+2026-12-05T00:33:29+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 626 of 1,028 tokens, 1 s so far
+2026-12-05T00:33:29+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 8 tokens in 2 s (95.6 tok/s) (length, cancel=False), expert cache 94.4% hit
+2026-12-05T00:33:30+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 4 of max 100 tokens, 16.0 tok/s, 1 s
+2026-12-05T00:33:31+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 85 of max 100 tokens, 80.2 tok/s, 2 s
+2026-12-05T00:33:31+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (82.6 tok/s) (length, cancel=False), expert cache 86.4% hit
+2026-12-05T00:33:33+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 8 of max 100 tokens, 32.0 tok/s, 1 s
+2026-12-05T00:33:34+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 92 of max 100 tokens, 82.7 tok/s, 2 s
+2026-12-05T00:33:34+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (84.0 tok/s) (length, cancel=False), expert cache 87.1% hit
+2026-12-05T00:33:35+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 3 of max 100 tokens, 12.0 tok/s, 1 s
+2026-12-05T00:33:36+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 83 of max 100 tokens, 78.6 tok/s, 2 s
+2026-12-05T00:33:36+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (78.2 tok/s) (length, cancel=False), expert cache 83.5% hit
+2026-12-05T00:33:37+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 51 of 51 tokens, 1 s so far
+2026-12-05T00:33:38+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 100 of max 100 tokens, 99.4 tok/s, 2 s
+2026-12-05T00:33:38+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (99.3 tok/s) (length, cancel=False), expert cache 87.9% hit
+2026-12-05T00:33:39+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 9 of max 100 tokens, 36.0 tok/s, 1 s
+2026-12-05T00:33:40+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (97.2 tok/s) (length, cancel=False), expert cache 91.5% hit
+2026-12-05T00:33:41+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 3 of max 100 tokens, 12.0 tok/s, 1 s
+2026-12-05T00:33:42+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 92 of max 100 tokens, 88.9 tok/s, 2 s
+2026-12-05T00:33:42+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (87.5 tok/s) (length, cancel=False), expert cache 91.0% hit
+2026-12-05T00:33:43+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 51 of 51 tokens, 1 s so far
+2026-12-05T00:33:44+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (100.0 tok/s) (length, cancel=False), expert cache 88.3% hit
+2026-12-05T00:33:45+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 4 of max 100 tokens, 16.0 tok/s, 1 s
+2026-12-05T00:33:46+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (95.1 tok/s) (length, cancel=False), expert cache 92.9% hit
+2026-12-05T00:33:47+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 46 of 46 tokens, 1 s so far
+2026-12-05T00:33:48+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 91 of max 100 tokens, 90.2 tok/s, 2 s
+2026-12-05T00:33:48+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 100 tokens in 2 s (90.0 tok/s) (length, cancel=False), expert cache 92.1% hit
+2026-12-05T00:33:49+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 784 of 4,019 tokens, 1 s so far
+2026-12-05T00:33:51+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 2,156 of 4,019 tokens, 2 s so far
+2026-12-05T00:33:52+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,528 of 4,019 tokens, 3 s so far
+2026-12-05T00:33:52+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 24 tokens in 4 s (82.0 tok/s) (length, cancel=False), expert cache 88.5% hit
+2026-12-05T00:33:54+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 686 of 4,019 tokens, 1 s so far
+2026-12-05T00:33:55+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 2,058 of 4,019 tokens, 2 s so far
+2026-12-05T00:33:56+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,528 of 4,019 tokens, 4 s so far
+2026-12-05T00:33:56+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 24 tokens in 4 s (90.8 tok/s) (length, cancel=False), expert cache 93.5% hit
+2026-12-05T00:33:58+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 588 of 4,019 tokens, 1 s so far
+2026-12-05T00:33:59+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 2,058 of 4,019 tokens, 2 s so far
+2026-12-05T00:34:00+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,528 of 4,019 tokens, 3 s so far
+2026-12-05T00:34:01+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 24 tokens in 4 s (83.3 tok/s) (length, cancel=False), expert cache 94.1% hit
+2026-12-05T00:34:02+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 783 of 16,058 tokens, 2 s so far
+2026-12-05T00:34:04+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 2,741 of 16,058 tokens, 3 s so far
+2026-12-05T00:34:05+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 4,307 of 16,058 tokens, 5 s so far
+2026-12-05T00:34:07+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 5,874 of 16,058 tokens, 6 s so far
+2026-12-05T00:34:08+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 7,441 of 16,058 tokens, 7 s so far
+2026-12-05T00:34:09+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,007 of 16,058 tokens, 9 s so far
+2026-12-05T00:34:11+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 10,574 of 16,058 tokens, 10 s so far
+2026-12-05T00:34:12+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 12,140 of 16,058 tokens, 12 s so far
+2026-12-05T00:34:14+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 13,707 of 16,058 tokens, 13 s so far
+2026-12-05T00:34:15+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 15,273 of 16,058 tokens, 14 s so far
+2026-12-05T00:34:16+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 24 tokens in 15 s (78.6 tok/s) (length, cancel=False), expert cache 96.5% hit
+2026-12-05T00:34:18+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 391 of 16,058 tokens, 2 s so far
+2026-12-05T00:34:19+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 1,566 of 16,058 tokens, 3 s so far
+2026-12-05T00:34:20+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,133 of 16,058 tokens, 4 s so far
+2026-12-05T00:34:22+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 4,699 of 16,058 tokens, 6 s so far
+2026-12-05T00:34:23+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 6,266 of 16,058 tokens, 7 s so far
+2026-12-05T00:34:25+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 7,832 of 16,058 tokens, 9 s so far
+2026-12-05T00:34:26+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,399 of 16,058 tokens, 10 s so far
+2026-12-05T00:34:27+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 10,965 of 16,058 tokens, 11 s so far
+2026-12-05T00:34:29+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 12,532 of 16,058 tokens, 13 s so far
+2026-12-05T00:34:30+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,098 of 16,058 tokens, 14 s so far
+2026-12-05T00:34:31+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 15,665 of 16,058 tokens, 15 s so far
+2026-12-05T00:34:32+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 24 tokens in 16 s (72.2 tok/s) (length, cancel=False), expert cache 95.3% hit
+2026-12-05T00:34:34+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 391 of 16,058 tokens, 2 s so far
+2026-12-05T00:34:35+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 1,566 of 16,058 tokens, 3 s so far
+2026-12-05T00:34:36+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,133 of 16,058 tokens, 5 s so far
+2026-12-05T00:34:38+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 4,699 of 16,058 tokens, 6 s so far
+2026-12-05T00:34:39+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 6,266 of 16,058 tokens, 7 s so far
+2026-12-05T00:34:41+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 7,832 of 16,058 tokens, 9 s so far
+2026-12-05T00:34:42+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,399 of 16,058 tokens, 10 s so far
+2026-12-05T00:34:43+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 10,965 of 16,058 tokens, 11 s so far
+2026-12-05T00:34:45+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 12,532 of 16,058 tokens, 13 s so far
+2026-12-05T00:34:46+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,098 of 16,058 tokens, 14 s so far
+2026-12-05T00:34:47+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 15,665 of 16,058 tokens, 15 s so far
+2026-12-05T00:34:48+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 24 tokens in 16 s (78.8 tok/s) (length, cancel=False), expert cache 97.0% hit
+2026-12-05T00:34:50+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 304 of 609 tokens, 2 s so far
+2026-12-05T00:34:50+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 19 tokens in 2 s (85.2 tok/s) (stop, cancel=False), expert cache 47.7% hit
+2026-12-05T00:34:51+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 687 of 4,121 tokens, 1 s so far
+2026-12-05T00:34:53+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 1,202 of 4,121 tokens, 2 s so far
+2026-12-05T00:34:54+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 2,403 of 4,121 tokens, 3 s so far
+2026-12-05T00:34:55+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,690 of 4,121 tokens, 5 s so far
+2026-12-05T00:34:56+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 52 tokens in 5 s (84.1 tok/s) (stop, cancel=False), expert cache 87.5% hit
+2026-12-05T00:34:57+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 4,557 of 5,768 tokens, 1 s so far
+2026-12-05T00:34:58+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 5,605 of 5,768 tokens, 3 s so far
+2026-12-05T00:34:59+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 56 tokens in 3 s (86.4 tok/s) (stop, cancel=False), expert cache 93.4% hit
+2026-12-05T00:35:00+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 6,171 of 9,126 tokens, 1 s so far
+2026-12-05T00:35:01+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 7,073 of 9,126 tokens, 2 s so far
+2026-12-05T00:35:03+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 8,058 of 9,126 tokens, 3 s so far
+2026-12-05T00:35:04+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,042 of 9,126 tokens, 4 s so far
+2026-12-05T00:35:04+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 56 tokens in 5 s (83.4 tok/s) (stop, cancel=False), expert cache 94.1% hit
+2026-12-05T00:35:06+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,537 of 11,978 tokens, 1 s so far
+2026-12-05T00:35:07+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 10,443 of 11,978 tokens, 2 s so far
+2026-12-05T00:35:08+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 11,349 of 11,978 tokens, 4 s so far
+2026-12-05T00:35:09+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 56 tokens in 5 s (88.3 tok/s) (stop, cancel=False), expert cache 94.6% hit
+2026-12-05T00:35:11+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 12,337 of 14,979 tokens, 1 s so far
+2026-12-05T00:35:12+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 13,144 of 14,979 tokens, 3 s so far
+2026-12-05T00:35:13+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,024 of 14,979 tokens, 4 s so far
+2026-12-05T00:35:14+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,904 of 14,979 tokens, 5 s so far
+2026-12-05T00:35:15+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 62 of max 64 tokens, 60.7 tok/s, 6 s
+2026-12-05T00:35:15+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 64 tokens in 6 s (61.7 tok/s) (length, cancel=False), expert cache 88.3% hit
+2026-12-05T00:35:17+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 304 of 609 tokens, 2 s so far
+2026-12-05T00:35:17+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 19 tokens in 2 s (86.5 tok/s) (stop, cancel=False), expert cache 48.0% hit
+2026-12-05T00:35:19+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 1,288 of 4,121 tokens, 1 s so far
+2026-12-05T00:35:20+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 2,489 of 4,121 tokens, 2 s so far
+2026-12-05T00:35:21+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,690 of 4,121 tokens, 4 s so far
+2026-12-05T00:35:22+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 49 tokens in 4 s (87.6 tok/s) (stop, cancel=False), expert cache 95.2% hit
+2026-12-05T00:35:23+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 4,556 of 5,765 tokens, 1 s so far
+2026-12-05T00:35:24+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 5,522 of 5,765 tokens, 2 s so far
+2026-12-05T00:35:25+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 56 tokens in 3 s (85.9 tok/s) (stop, cancel=False), expert cache 96.7% hit
+2026-12-05T00:35:26+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 6,168 of 9,123 tokens, 1 s so far
+2026-12-05T00:35:27+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 7,070 of 9,123 tokens, 2 s so far
+2026-12-05T00:35:28+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 8,055 of 9,123 tokens, 3 s so far
+2026-12-05T00:35:29+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,039 of 9,123 tokens, 5 s so far
+2026-12-05T00:35:30+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 54 tokens in 5 s (87.5 tok/s) (stop, cancel=False), expert cache 97.7% hit
+2026-12-05T00:35:31+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,533 of 11,973 tokens, 1 s so far
+2026-12-05T00:35:32+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 10,439 of 11,973 tokens, 2 s so far
+2026-12-05T00:35:34+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 11,345 of 11,973 tokens, 4 s so far
+2026-12-05T00:35:35+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 50 tokens in 5 s (87.1 tok/s) (stop, cancel=False), expert cache 97.7% hit
+2026-12-05T00:35:36+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 12,331 of 14,968 tokens, 1 s so far
+2026-12-05T00:35:37+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 13,137 of 14,968 tokens, 2 s so far
+2026-12-05T00:35:39+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,015 of 14,968 tokens, 4 s so far
+2026-12-05T00:35:40+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,893 of 14,968 tokens, 5 s so far
+2026-12-05T00:35:40+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 46 tokens in 6 s (71.2 tok/s) (stop, cancel=False), expert cache 96.9% hit
+2026-12-05T00:35:42+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 304 of 609 tokens, 2 s so far
+2026-12-05T00:35:42+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 39 tokens in 2 s (102.2 tok/s) (stop, cancel=False), expert cache 62.2% hit
+2026-12-05T00:35:44+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 1,292 of 4,141 tokens, 1 s so far
+2026-12-05T00:35:45+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 2,500 of 4,141 tokens, 3 s so far
+2026-12-05T00:35:46+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 3,708 of 4,141 tokens, 4 s so far
+2026-12-05T00:35:47+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 53 tokens in 5 s (92.7 tok/s) (stop, cancel=False), expert cache 98.6% hit
+2026-12-05T00:35:48+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 4,577 of 5,789 tokens, 1 s so far
+2026-12-05T00:35:49+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 5,586 of 5,789 tokens, 2 s so far
+2026-12-05T00:35:50+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 52 tokens in 3 s (83.3 tok/s) (stop, cancel=False), expert cache 97.6% hit
+2026-12-05T00:35:52+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 6,273 of 9,143 tokens, 1 s so far
+2026-12-05T00:35:53+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 7,257 of 9,143 tokens, 2 s so far
+2026-12-05T00:35:54+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 8,240 of 9,143 tokens, 4 s so far
+2026-12-05T00:35:55+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 58 tokens in 5 s (82.2 tok/s) (stop, cancel=False), expert cache 98.5% hit
+2026-12-05T00:35:57+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 9,554 of 11,997 tokens, 1 s so far
+2026-12-05T00:35:58+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 10,461 of 11,997 tokens, 2 s so far
+2026-12-05T00:35:59+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 11,368 of 11,997 tokens, 4 s so far
+2026-12-05T00:36:00+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 64 tokens in 5 s (77.0 tok/s) (stop, cancel=False), expert cache 97.9% hit
+2026-12-05T00:36:02+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 12,357 of 15,006 tokens, 1 s so far
+2026-12-05T00:36:03+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 13,166 of 15,006 tokens, 2 s so far
+2026-12-05T00:36:04+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,049 of 15,006 tokens, 4 s so far
+2026-12-05T00:36:05+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 14,931 of 15,006 tokens, 5 s so far
+2026-12-05T00:36:06+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 62 tokens in 6 s (77.6 tok/s) (stop, cancel=False), expert cache 98.2% hit
+2026-12-05T00:36:07+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 62 of 62 tokens, 1 s so far
+2026-12-05T00:36:08+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 84 of max 128 tokens, 83.4 tok/s, 2 s
+2026-12-05T00:36:09+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 128 tokens in 3 s (81.1 tok/s) (length, cancel=False), expert cache 90.7% hit
+2026-12-05T00:36:10+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 33 of 67 tokens, 1 s so far
+2026-12-05T00:36:11+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 87 of max 128 tokens, 85.9 tok/s, 2 s
+2026-12-05T00:36:12+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 128 tokens in 3 s (87.1 tok/s) (length, cancel=False), expert cache 88.6% hit
+2026-12-05T00:36:13+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 67 of 67 tokens, 1 s so far
+2026-12-05T00:36:14+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 91 of max 128 tokens, 90.5 tok/s, 2 s
+2026-12-05T00:36:14+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 128 tokens in 3 s (88.0 tok/s) (length, cancel=False), expert cache 94.0% hit
+2026-12-05T00:36:15+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 62 of 62 tokens, 1 s so far
+2026-12-05T00:36:16+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 87 of max 128 tokens, 85.4 tok/s, 2 s
+2026-12-05T00:36:17+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 128 tokens in 3 s (88.1 tok/s) (length, cancel=False), expert cache 95.2% hit
+2026-12-05T00:36:18+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 67 of 67 tokens, 1 s so far
+2026-12-05T00:36:19+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 89 of max 128 tokens, 88.2 tok/s, 2 s
+2026-12-05T00:36:19+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 128 tokens in 3 s (88.8 tok/s) (length, cancel=False), expert cache 94.0% hit
+2026-12-05T00:36:20+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] reading the prompt: 62 of 62 tokens, 1 s so far
+2026-12-05T00:36:21+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] answering: 80 of max 128 tokens, 79.7 tok/s, 2 s
+2026-12-05T00:36:22+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] done: 128 tokens in 3 s (81.6 tok/s) (length, cancel=False), expert cache 95.2% hit
+2026-12-05T00:36:22+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-05T00:36:22+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] 2026-12-05 00:36:22 the engine ended without the server asking it to (killed by signal 15 (SIGTERM, Terminated)); the next request starts it again
+2026-12-05T00:36:22+00:00 <host> run-ornith-apex-i-compact.sh[670249]: [strata] stopped

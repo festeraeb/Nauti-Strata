@@ -1,0 +1,9 @@
+
+gemma-4-26b-a4b-ud-q4_k_m (gemma4, UD-Q4_K_M, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             26            256          0.876           39.7           75.7          0.901          0.715          11.62           1.52           75.4           32.5
+    long-2000           3043            256          3.191          983.9           77.0          0.886          0.744           11.6           1.78           96.6           31.9
+    long-8000          10687            256          9.146          994.1           71.7          0.933          0.741          11.61           3.11           86.0           20.8
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <run-dir>/results/gemma4-ud-q4_k_m/A/A-default-run1.json

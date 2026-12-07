@@ -1,0 +1,30 @@
+{
+ "id": "5-toolcall",
+ "kind": "tool-call request",
+ "finish_reason": "tool_calls",
+ "error": "",
+ "first_token_s": 1.09,
+ "total_s": 2.09,
+ "prompt_tokens": 211,
+ "completion_tokens": 53,
+ "reasoning_tokens": null,
+ "reasoning_chars": 47,
+ "answer_chars": 0,
+ "tool_calls": [
+  {
+   "name": "get_weather",
+   "arguments": "{\"city\":\"Lisbon\",\"unit\":\"celsius\"}"
+  }
+ ],
+ "decode_tok_s": 53.0,
+ "reasoning": "Simple: call get_weather for Lisbon in celsius.",
+ "answer": "",
+ "usage": {
+  "prompt_tokens": 211,
+  "completion_tokens": 53,
+  "total_tokens": 264,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ }
+}

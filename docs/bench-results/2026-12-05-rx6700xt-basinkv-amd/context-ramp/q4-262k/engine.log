@@ -1,0 +1,17 @@
+[strata] 2026-12-05 09:30:25 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 262144 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 6.8 s; 905 of 10496 routed experts in VRAM (1.7 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 262144); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=379 MiB -> arena=1728 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 33 tokens = 0 reused + 33 read in 5317 ms (6.2 tok/s), 178 generated in 6569 ms (27.1 tok/s), drafts accepted 73 of 94
+strata serve: prompt 236135 tokens = 0 reused + 236135 read in 329518 ms (716.6 tok/s), 222 generated in 6066 ms (36.6 tok/s), drafts accepted 105 of 140
+[strata] 2026-12-05 09:36:25 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <data-dir>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 262144 --expert-profile <data-dir>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: Qwen4 STRATA_GDN_MMA: unchanged (unsupported shape, architecture or shared memory)
+strata-poly: loaded in 3.6 s; 905 of 10496 routed experts in VRAM (1.7 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: ready for requests (context 262144); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=0/0 MiB cuda_free=374 MiB -> arena=1728 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 210354 tokens = 0 reused + 210354 read in 277048 ms (759.3 tok/s), 9 generated in 283 ms (31.8 tok/s), drafts accepted 5 of 7

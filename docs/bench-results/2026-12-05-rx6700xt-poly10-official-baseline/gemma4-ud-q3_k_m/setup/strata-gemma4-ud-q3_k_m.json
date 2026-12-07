@@ -1,0 +1,40 @@
+{
+ "exe": "<polystrata-checkout>/terminal/engine-poly/strata-poly",
+ "args": [
+  "--model",
+  "<data-dir>/models/gemma4-UD-Q3_K_M/gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<data-dir>/packs/gemma4-ud-q3_k_m/expert-profile.txt",
+  "--draft-model",
+  "<data-dir>/models/gemma4-UD-Q3_K_M/mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "--conversation-cache-mib",
+  "auto",
+  "--kv-whole"
+ ],
+ "cwd": "<polystrata-checkout>/terminal",
+ "tokenizer": "<data-dir>/packs/gemma4-ud-q3_k_m/tokenizer",
+ "model_name": "gemma-4-26b-a4b-ud-q3_k_m",
+ "display_name": "Gemma 4 26B-A4B UD-Q3_K_M",
+ "log": "<polystrata-checkout>/terminal/strata-gemma4-ud-q3_k_m.log",
+ "lib_dirs": [
+  "<polystrata-checkout>/terminal/engine-poly/rocm/lib"
+ ],
+ "port": 8099,
+ "backend": "hip",
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<data-dir>/models/gemma4-UD-Q3_K_M/gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<data-dir>/packs/gemma4-ud-q3_k_m/expert-profile.txt",
+  "--draft-model",
+  "<data-dir>/models/gemma4-UD-Q3_K_M/mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "--conversation-cache-mib",
+  "auto",
+  "--kv-whole"
+ ]
+}

@@ -1,0 +1,65 @@
+Using the PolyStrata server already running at http://127.0.0.1:8099.
+Note: the server runs 1 request(s) at a time (--batch), so 2 clients will partly wait their turn.
+Running the suite (about 3-10 minutes) ...
+warming up (not measured) ...
+  calibrated: about 1.08 tokens per word
+chat: 3 short questions x 3 runs, up to 100 new tokens
+  run 1 q1: decode 82.6 tok/s, first token 0.952 s, 100 tokens
+  run 1 q2: decode 84.0 tok/s, first token 0.913 s, 100 tokens
+  run 1 q3: decode 78.2 tok/s, first token 0.975 s, 100 tokens
+  run 2 q1: decode 99.3 tok/s, first token 1.021 s, 100 tokens
+  run 2 q2: decode 97.2 tok/s, first token 0.926 s, 100 tokens
+  run 2 q3: decode 87.5 tok/s, first token 0.983 s, 100 tokens
+  run 3 q1: decode 100.0 tok/s, first token 1.02 s, 100 tokens
+  run 3 q2: decode 95.1 tok/s, first token 0.938 s, 100 tokens
+  run 3 q3: decode 90.0 tok/s, first token 1.011 s, 100 tokens
+4K prompt: 3 fresh prompts of about 4096 tokens, 24 new tokens
+  run 1: 4019 tokens, prompt 1080.6 tok/s (0 reused), first token 3.803 s
+  run 2: 4019 tokens, prompt 1365.3 tok/s (0 reused), first token 3.865 s
+  run 3: 4019 tokens, prompt 1282.8 tok/s (0 reused), first token 3.978 s
+16K prompt: 3 fresh prompts of about 16384 tokens, 24 new tokens
+  run 1: 16058 tokens, prompt 1127.9 tok/s (0 reused), first token 15.146 s
+  run 2: 16058 tokens, prompt 1117.2 tok/s (0 reused), first token 15.487 s
+  run 3: 16058 tokens, prompt 1087.3 tok/s (0 reused), first token 15.611 s
+agent: a session of 6 turns with four tools, x 3 runs (corpus: repo_docs)
+  run 1 turn 0: prompt 609, reused 0, read 609, first token 2.253 s
+  run 1 turn 1: prompt 4121, reused 602, read 3519, first token 4.89 s
+  run 1 turn 2: prompt 5768, reused 4114, read 1654, first token 2.689 s
+  run 1 turn 3: prompt 9126, reused 5761, read 3365, first token 4.56 s
+  run 1 turn 4: prompt 11978, reused 9119, read 2859, first token 4.25 s
+  run 1 turn 5: prompt 14979, reused 11971, read 3008, first token 4.983 s
+  run 2 turn 0: prompt 609, reused 0, read 609, first token 1.697 s
+  run 2 turn 1: prompt 4121, reused 602, read 3519, first token 3.904 s
+  run 2 turn 2: prompt 5765, reused 4114, read 1651, first token 2.619 s
+  run 2 turn 3: prompt 9123, reused 5758, read 3365, first token 4.563 s
+  run 2 turn 4: prompt 11973, reused 9116, read 2857, first token 4.221 s
+  run 2 turn 5: prompt 14968, reused 11966, read 3002, first token 4.89 s
+  run 3 turn 0: prompt 609, reused 0, read 609, first token 1.661 s
+  run 3 turn 1: prompt 4141, reused 602, read 3539, first token 3.961 s
+  run 3 turn 2: prompt 5789, reused 4134, read 1655, first token 2.569 s
+  run 3 turn 3: prompt 9143, reused 5782, read 3361, first token 4.568 s
+  run 3 turn 4: prompt 11997, reused 9136, read 2861, first token 4.229 s
+  run 3 turn 5: prompt 15006, reused 11990, read 3016, first token 4.903 s
+concurrency: 2 requests at once x 3 rounds, 128 new tokens each
+  round 1: 256 tokens in 5.3 s = 48.1 tok/s total
+  round 2: 256 tokens in 5.0 s = 50.8 tok/s total
+  round 3: 256 tokens in 5.2 s = 49.1 tok/s total
+32K prompt: skipped (the context is 32768 tokens)
+
+Results (median, range over the runs):
+  chat decode tok/s                     90.00   (78.20 - 100.00, n=9)
+  chat first token (s)                   0.97   (0.91 - 1.02, n=9)
+  4K prompt tok/s                     1282.80   (1080.60 - 1365.30, n=3)
+  4K first token (s)                     3.87   (3.80 - 3.98, n=3)
+  16K prompt tok/s                    1117.20   (1087.30 - 1127.90, n=3)
+  16K first token (s)                   15.49   (15.15 - 15.61, n=3)
+  agent cache hit %                     68.67   (68.67 - 68.68, n=3)
+  agent re-read tokens/session         274.00   (263.00 - 301.00, n=3)
+  agent turn first token (s)             4.25   (2.57 - 4.98, n=15)
+  agent decode tok/s                    84.10   (61.70 - 92.70, n=15)
+  2 clients total tok/s                 49.15   (48.08 - 50.83, n=3)
+  (0 failed request(s), 1 skipped test(s): see the report)
+
+Report: <run-dir>/results/ornith-apex-i-compact/B/2026-12-05-community-unknown-ornith-1-5-35b-a3b-apex-i-compact/README.md
+Share it: open a pull request that adds the folder <run-dir>/results/ornith-apex-i-compact/B/2026-12-05-community-unknown-ornith-1-5-35b-a3b-apex-i-compact (see docs/COMMUNITY_BENCHMARKS.md), or paste README.md into a GitHub issue. Home folders, user and host names and IP addresses are already replaced; read it once before you share it.
+For results other people can compare with, run the standard benchmark: strata bench run (docs/BENCHMARK_PROTOCOL.md).

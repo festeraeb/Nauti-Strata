@@ -1,0 +1,9 @@
+
+qwen4-35b-a3b-ud-q4_k_xl (qwen4exp, UD-Q4_K_XL, context 32768)
+       prompt      tokens in            out         TTFT s  prefill tok/s   decode tok/s     cache hits      MTP right       VRAM GiB        RAM GiB          GPU %          CPU %
+        short             33            256           0.49           91.9           67.9          0.908          0.694          11.64           1.16           77.4           28.1
+    long-2000           2959            256          4.194          718.3           65.7          0.826          0.754          11.58           1.36           79.9           36.7
+    long-8000          10359            206         10.019          881.7           72.4          0.905          0.755          11.58           2.08           89.7           23.7
+
+VRAM and RAM are the machine's use at its highest while the request ran, not the engine's alone.
+written: <run-dir>/results/qwen4-ud-q4_k_xl/A/A-default-run2.json

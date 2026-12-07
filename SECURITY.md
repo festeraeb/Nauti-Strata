@@ -4,19 +4,19 @@
 
 Please report anything that should not be public until it is fixed **privately**, through GitHub's private
 vulnerability reporting: the repository's **Security** tab, **Report a vulnerability**
-([direct link](https://github.com/VecSzn/PolyStrata/security/advisories/new)). Say what you found, how to reproduce it
+([direct link](https://github.com/simplexai-labs/PolyStrata/security/advisories/new)). Say what you found, how to reproduce it
 (the request, the config keys involved, the PolyStrata version), and what an attacker gains. We answer there, fix it in
 a release, and credit you in the advisory unless you ask us not to.
 
 Ordinary hardening ideas and findings that are safe to discuss in public are welcome as an
-[issue](https://github.com/VecSzn/PolyStrata/issues) (#544 collects audit findings) or as a pull request, which we
+[issue](https://github.com/simplexai-labs/PolyStrata/issues) (#544 collects audit findings) or as a pull request, which we
 review like our own code.
 
 Supported: the latest release. Fixes go into the next release, not into older ones.
 
 ## What the server exposes
 
-PolyStrata runs a model on your PC and serves it over HTTP (`serve/server.py`). Out of the box it is reachable from
+PolyStrata runs a model on your PC and serves it over HTTP (`terminal/serve/server.py`). Out of the box it is reachable from
 this PC only. The details and every setting are in [docs/DETAILS.md](docs/DETAILS.md) ("From other devices",
 "Host names", "Web pages without an API key", "Tools from MCP servers").
 
@@ -39,6 +39,8 @@ this PC only. The details and every setting are in [docs/DETAILS.md](docs/DETAIL
 - **MCP tools** are opt-in: only the servers you put in the run config, only for requests from PolyStrata's own page
   that ask for them. They run with your user's rights, and the model decides when to call them.
 - **The request monitor** (`/api-monitor`, which keeps the last prompts and answers in memory) is off unless
-  `"api_monitor": true` is set.
+  `"api_monitor": true` is set. Apart from it, the server keeps in its process memory the text and tokens of its
+  last few prompts, whatever `"api_monitor"` says, to encode the next turn faster; no endpoint shows them, and they
+  are gone when the server stops.
 
 PolyStrata has not had an outside security audit yet.

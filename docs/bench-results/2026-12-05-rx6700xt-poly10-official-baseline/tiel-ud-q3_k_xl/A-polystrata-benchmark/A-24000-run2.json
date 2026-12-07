@@ -1,0 +1,41 @@
+{
+ "model": "tiel-coder-35b-a3b-ud-q3_k_xl",
+ "backend": "qwen35moe",
+ "quantization": "UD-Q3_K_XL",
+ "context": 32768,
+ "max_tokens": 256,
+ "runs": [
+  {
+   "prompt": "short",
+   "prompt_tokens": 200,
+   "output_tokens": 198,
+   "ttft_s": 0.547,
+   "prefill_tok_s": 485.2,
+   "decode_tok_s": 91.3,
+   "cache_hit_rate": 0.949,
+   "mtp_offered": 164,
+   "mtp_accepted": 110,
+   "mtp_acceptance": 0.671,
+   "vram_peak_gib": 11.65,
+   "ram_peak_gib": 1.07,
+   "gpu_util_mean": 57.6,
+   "cpu_util_mean": 21.9
+  },
+  {
+   "prompt": "long-24000",
+   "prompt_tokens": 32059,
+   "output_tokens": 248,
+   "ttft_s": 36.417,
+   "prefill_tok_s": 882.5,
+   "decode_tok_s": 70.6,
+   "cache_hit_rate": 0.912,
+   "mtp_offered": 199,
+   "mtp_accepted": 142,
+   "mtp_acceptance": 0.714,
+   "vram_peak_gib": 11.6,
+   "ram_peak_gib": 1.62,
+   "gpu_util_mean": 96.0,
+   "cpu_util_mean": 13.3
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+config,length,depth_pct,result,prompt_tokens,seconds
+P-qwen4-q4kxl,32k,10,FOUND,28044,28
+P-qwen4-q4kxl,32k,50,FOUND,28044,29
+P-qwen4-q4kxl,32k,90,FOUND,28045,18
+P-qwen36-q4km,32k,10,FOUND,28033,32
+P-qwen36-q4km,32k,50,FOUND,28033,32
+P-qwen36-q4km,32k,90,FOUND,28034,22

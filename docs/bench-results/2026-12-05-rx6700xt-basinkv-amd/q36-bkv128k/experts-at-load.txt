@@ -1,0 +1,52 @@
+load 1 (A-6000-run1), engine started 2026-12-05 03:48:24Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 23.0 s; 4547 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 2 (A-6000-run2), engine started 2026-12-05 03:49:16Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.2 s; 4548 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 3 (A-6000-run3), engine started 2026-12-05 03:49:43Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.0 s; 4547 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 4 (A-24000-run1), engine started 2026-12-05 03:50:09Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.1 s; 4548 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 5 (A-24000-run2), engine started 2026-12-05 03:51:07Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 7.9 s; 4547 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 6 (A-24000-run3), engine started 2026-12-05 03:52:05Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.1 s; 4547 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 7 (A-47000-run1), engine started 2026-12-05 03:53:03Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.0 s; 4548 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 8 (A-47000-run2), engine started 2026-12-05 03:55:13Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.1 s; 4548 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 9 (A-47000-run3), engine started 2026-12-05 03:57:23Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.2 s; 4547 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 10 (A-94000-run1), engine started 2026-12-05 03:59:33Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.1 s; 4548 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 11 (A-94000-run2), engine started 2026-12-05 04:06:03Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.2 s; 4547 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 12 (A-94000-run3), engine started 2026-12-05 04:12:32Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.2 s; 4548 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 13 (needle), engine started 2026-12-05 04:19:00Z:
+  strata-poly: BasinKV: 11 attn layers, resident 2048 tok (4 sink + 112 sparse + 12 local, B=16), cap=8, index=quest (alpha=0.25, beta=0.10), host=int8, UVA=on | GPU 134.4 MiB (hot 44.0 + idx 89.4 + meta 1.0), pinned RAM 1430.0 MiB
+  strata-poly: loaded in 8.3 s; 4548 of 10496 routed experts in VRAM (8.1 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)

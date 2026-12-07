@@ -1,0 +1,15 @@
+{
+ "source": "release",
+ "version": "0.1.66",
+ "archs": [
+  75,
+  80,
+  86,
+  89,
+  120
+ ],
+ "cuda": "13.0",
+ "src": "e46c569f3d3b738d",
+ "vision": "gpu",
+ "vision_src": "ff10911c24d92e04"
+}

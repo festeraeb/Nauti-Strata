@@ -1,0 +1,19 @@
+PROMPT (tool-call request):
+What's the weather in Lisbon right now? Please give it to me in Celsius.
+
+--- REASONING (None tokens per server, 47 chars) ---
+Simple: call get_weather for Lisbon in celsius.
+
+--- ANSWER (0 chars) ---
+
+
+--- TOOL CALLS ---
+[
+ {
+  "name": "get_weather",
+  "arguments": "{\"city\":\"Lisbon\",\"unit\":\"celsius\"}"
+ }
+]
+
+--- STATS ---
+prompt_tokens 211  completion_tokens 53  first_token 1.09 s  total 2.09 s  decode 53.0 tok/s  finish tool_calls  error 

@@ -71,7 +71,7 @@ to 21,666 tokens/s; a README cell has the highest of the four.
 ### Against llama.cpp
 
 On the laptop, UD-Q4_K_XL through each server with the same prompts
-([the runs](../bench/results/2026-10-15-laptop-lfm25-llamacpp-b11540/README.md)):
+([the runs](bench-results/2026-10-15-laptop-lfm25-llamacpp-b11540/README.md)):
 
 | | PolyStrata | llama.cpp b11540, `--n-cpu-moe 25` | llama.cpp b11540, `--fit on` |
 | --- | ---: | ---: | ---: |
@@ -161,8 +161,8 @@ The decode numbers are UD-Q4_K_XL on the RTX 5090 with the engine's guesses, aft
 - RAM for the experts the card does not hold. They are read from the mapped file while the model answers, so they
   should stay in the OS file cache: setup's estimate is in the table above. All five sizes have run on the laptop
   with 32 GB, but Q8_0 fills it and is slow there.
-- Linux or Windows 10 / 11. AMD cards: the engine compiles for them on Linux, and this model has not been tried on
-  one; setup says so.
+- Linux or Windows 10 / 11. AMD cards: the engine compiles for them on Linux and under Windows as
+  well (AMD's TheRock wheels); this model has not been tried on one, and setup says so.
 
 ## Install
 
@@ -180,7 +180,9 @@ several conversations in RAM, downloads the file, checks its SHA-256, writes the
 - **Most layers have no attention.** 30 of its 40 layers mix the tokens with a short convolution over the last
   three: each projects a token to three vectors B, C and x, convolves B times x, and scales the result by C. Its
   state is two vectors a layer. The other 10 layers attend over the whole conversation, with 8 key heads of 64
-  values, so a context token takes 20,480 bytes of VRAM: a 128K context takes 2.0 GB more than 32K.
+  values, so a context token takes 20,480 bytes of VRAM: a 128K context takes 2.0 GB more than 32K. With
+  `--kv q8_0` those rows are ggml Q8_0 blocks instead and a token takes 10,880 bytes, half
+  ([Q8_KV.md](Q8_KV.md)).
 - **The experts.** 38 layers have 64 routed experts each, of which a token uses 4, with sigmoid gates, a bias that
   steers the pick and weights that sum to one. There is no shared expert. The first two layers have a plain FFN.
   The output matrix is the token table.

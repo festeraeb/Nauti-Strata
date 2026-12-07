@@ -1,0 +1,7 @@
+# poly.11 package verification (no GPU use): 2026-12-06T06:27:38Z
+BUILD.json: {"source":"release-hip","backend":"hip","platform":"linux-x64","family":"rdna2","version":"0.1.66","archs":["gfx1030","gfx1031","gfx1032"],"rocm":"10.2.0a20260930","hipblaslt_version":100500,"vision":"none","lib_dirs":["rocm/lib"],"src":"e46c569f3d3b738d","portable":true}
+strata-poly sha256: 6a5194de4a97a3613464d56a412156622b6559107f10284f286fd8bc353a865f
+strata-poly --help exit: 2 (setup's poly_will_not_start accepts 0 or 2; that function is for the CUDA tarball, this is the same check by hand for HIP)
+ldd missing libraries: 0
+strata-vision present: no (BUILD.json vision: none; setup: images off on AMD)
+glibc: ldd (Debian GLIBC 2.41-12+deb13u4) 2.41

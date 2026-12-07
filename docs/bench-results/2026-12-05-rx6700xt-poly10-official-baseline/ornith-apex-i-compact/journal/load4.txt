@@ -1,0 +1,29 @@
+2026-12-05T00:30:06+00:00 <host> run-ornith-apex-i-compact.sh[669745]: loading the model (the first start takes a minute or two) ...
+2026-12-05T00:30:06+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] starting the engine: reading the model's weights ...
+2026-12-05T00:30:13+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] Monitor: watching GPU 0 (main) (as nvidia-smi numbers them)
+2026-12-05T00:30:13+00:00 <host> run-ornith-apex-i-compact.sh[669745]: ready: http://127.0.0.1:8099/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, context 32768 tokens)
+2026-12-05T00:30:13+00:00 <host> run-ornith-apex-i-compact.sh[669745]:        Monitor: http://127.0.0.1:8099/ in a browser; close this window to stop the model
+2026-12-05T00:30:22+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] thinking: 53 of max 256 tokens, 82.6 tok/s, 1 s
+2026-12-05T00:30:23+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] thinking: 150 of max 256 tokens, 90.3 tok/s, 2 s
+2026-12-05T00:30:24+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] thinking: 249 of max 256 tokens, 93.6 tok/s, 3 s
+2026-12-05T00:30:24+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] done: 256 tokens in 3 s (95.0 tok/s) (length, cancel=False), expert cache 98.1% hit
+2026-12-05T00:30:24+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-05T00:30:26+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 777 of 31,880 tokens, 2 s so far
+2026-12-05T00:30:29+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 3,110 of 31,880 tokens, 5 s so far
+2026-12-05T00:30:33+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 6,220 of 31,880 tokens, 8 s so far
+2026-12-05T00:30:36+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 9,330 of 31,880 tokens, 12 s so far
+2026-12-05T00:30:40+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 12,440 of 31,880 tokens, 16 s so far
+2026-12-05T00:30:44+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 15,550 of 31,880 tokens, 19 s so far
+2026-12-05T00:30:47+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 18,660 of 31,880 tokens, 23 s so far
+2026-12-05T00:30:51+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 21,771 of 31,880 tokens, 27 s so far
+2026-12-05T00:30:55+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 24,881 of 31,880 tokens, 30 s so far
+2026-12-05T00:30:58+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 27,991 of 31,880 tokens, 34 s so far
+2026-12-05T00:31:02+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] reading the prompt: 31,101 of 31,880 tokens, 38 s so far
+2026-12-05T00:31:03+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] thinking: 69 of max 256 tokens, 68.0 tok/s, 39 s
+2026-12-05T00:31:04+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] thinking: 133 of max 256 tokens, 65.8 tok/s, 40 s
+2026-12-05T00:31:05+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] thinking: 199 of max 256 tokens, 65.8 tok/s, 41 s
+2026-12-05T00:31:06+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] done: 256 tokens in 42 s (65.2 tok/s) (length, cancel=False), expert cache 89.7% hit
+2026-12-05T00:31:06+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] the reply reached max tokens while still thinking, so it has no answer: a thinking budget (reasoning_budget_tokens, in the request or in strata-<model>.json for every request) leaves room to answer
+2026-12-05T00:31:06+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] stopping (Ctrl+C again to end the engine at once) ...
+2026-12-05T00:31:07+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] 2026-12-05 00:31:07 the engine ended without the server asking it to (killed by signal 15 (SIGTERM, Terminated)); the next request starts it again
+2026-12-05T00:31:07+00:00 <host> run-ornith-apex-i-compact.sh[669745]: [strata] stopped

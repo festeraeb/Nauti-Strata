@@ -1,0 +1,4 @@
+4c2b3d9b8fd6eda9e397e524fdd76589e6e309ba2a6a49f7ea7d5e19c0d54d33 *<home>/AppData/Local/Temp/claude/abe351ccb6c8e6a3/1b292673-5e5a-4f12-a2f5-a11d0a5a723b/scratchpad/poly11src/simplexai-labs-PolyStrata-7cef952/terminal/setup.py
+29737111df6e2f758e60d908031fc31cedf768638dba37101620eaf07ef118d9 *<home>/AppData/Local/Temp/claude/abe351ccb6c8e6a3/1b292673-5e5a-4f12-a2f5-a11d0a5a723b/scratchpad/poly11src/simplexai-labs-PolyStrata-7cef952/terminal/polystrata.py
+ab04904640477048dc4a8f92a2c946b9c733a569c322835c5e76dcbf6373115f *<home>/AppData/Local/Temp/claude/abe351ccb6c8e6a3/1b292673-5e5a-4f12-a2f5-a11d0a5a723b/scratchpad/poly11src/simplexai-labs-PolyStrata-7cef952/terminal/tools/strata_bench.py
+a4facf1f78b6c0040b7781e3cf164e7827b64f1655aaafeeda4c75054202dfa0 *<home>/AppData/Local/Temp/claude/abe351ccb6c8e6a3/1b292673-5e5a-4f12-a2f5-a11d0a5a723b/scratchpad/poly11src/simplexai-labs-PolyStrata-7cef952/terminal/tools/needle_bench.py

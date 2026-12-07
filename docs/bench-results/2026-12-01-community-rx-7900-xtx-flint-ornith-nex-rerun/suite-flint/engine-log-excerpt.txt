@@ -1,0 +1,5 @@
+[strata] 2026-12-01 01:10:17 engine started: <models>/bin/strata-poly --serve --model <models>/flint-UD-Q3_K_XL/flint-UD-Q3_K_XL.gguf --max-context 65536 --expert-profile <models>/packs/flint-ud-q3_k_xl/expert-profile.txt --conversation-cache-mib 0 --prompt-batch 2048 --kv-whole
+strata-poly: loaded in 6.5 s; 12032 of 12032 routed experts in VRAM (15.5 GiB), 11 CPU threads
+strata-poly: ready for requests (context 65536); an engine that waits for one uses no CPU
+strata-poly: 84102 of 188519 prompt tokens were not read again (44.6%); 0 conversations parked in 0 MiB, 0 pushed out; 2841 MiB of VRAM free at the end
+strata-poly: the engine ends (exit code 0)

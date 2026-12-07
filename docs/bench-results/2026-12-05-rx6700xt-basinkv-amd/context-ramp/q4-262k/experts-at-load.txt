@@ -1,0 +1,6 @@
+load 1 (A-177500-run1), engine started 2026-12-05 09:30:25Z:
+  strata-poly: loaded in 6.8 s; 905 of 10496 routed experts in VRAM (1.7 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 2 (needle-256k), engine started 2026-12-05 09:36:25Z:
+  strata-poly: loaded in 3.6 s; 905 of 10496 routed experts in VRAM (1.7 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)

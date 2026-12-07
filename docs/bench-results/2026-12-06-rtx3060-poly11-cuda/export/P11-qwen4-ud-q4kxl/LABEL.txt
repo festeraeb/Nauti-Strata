@@ -1,0 +1,1 @@
+PolyStrata poly.11 setup.py --family qwen4 --yes (official, unedited: UD-Q4_K_XL recommended, context 32768 recommended, embedded MTP, conversation cache auto)

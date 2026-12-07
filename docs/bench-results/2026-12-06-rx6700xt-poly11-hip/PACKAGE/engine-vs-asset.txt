@@ -1,0 +1,2 @@
+ENGINE FOLDER IDENTICAL TO VERIFIED ASSET (465 files)
+Method: the tarball unpacked to a temp folder; sha256 of every file compared with upstream/terminal/engine-poly/ (diff of the two sorted lists: empty).

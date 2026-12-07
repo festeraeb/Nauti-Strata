@@ -1,0 +1,3 @@
+load,run,tool_exit,engine_started_utc,max_context,images,expert_slots_vram,expert_cache_mib,cpu_threads,conversation_cache_mib,min_mem_available_mib
+1,A-177500-run1,0,2026-12-05 10:04:10Z,262144,False,3832,7550,7,8192,50857
+2,needle-256k,0,2026-12-05 10:25:09Z,262144,False,3832,7550,7,8192,50979

@@ -52,20 +52,23 @@ times as fast (the two runs are linked there).
 
 ### Does it run on Radeon / AMD?
 
-Qwen3.8-Flash-Next, yes: on a Radeon with 12 GB or more it runs through Strata's AMD backend. The five added
-models run on AMD under Linux since 0.1.42-poly.4, as a beta: setup compiles their engine for the card on your PC
-(there is no ready-made AMD engine, so not on Windows), a contributor's port tested with Qwen3.6 UD-Q2_K_XL and
+Qwen3.8-Flash-Next, yes: on a Radeon with 12 GB or more it runs through Strata's AMD backend. The added
+models run on AMD since 0.1.42-poly.4, as a beta: setup compiles their engine for the card on your PC
+(there is no ready-made AMD engine), on Linux with ROCm from your system or AMD's wheels, and on
+Windows with AMD's TheRock wheels as well. A contributor's port was tested with Qwen3.6 UD-Q2_K_XL and
 Ornith APEX-I-Mini on an RX 7600 with 8 GB: 74 and 40 tokens/s in a short chat, 53 and 43 after a 32K prompt,
-read at 481 and 444. Gemma 4, Tiel Coder, LFM2.5 and GLM have not been tried on an AMD card, and setup says so when
-you pick them. I don't have an AMD card myself, so reports from one help; see
+read at 481 and 444. One Windows run, Tiel Coder UD-Q3_K_XL on an RX 9070 XT, wrote at 55 to 75 tokens/s and
+read a 7,376-token prompt at 2,750. GLM 5.3 Flash, DeepSeek V4, Flint and Kolibri 1 have not been tried on an AMD
+card, and setup says so when you pick them. I don't have an AMD card myself, so reports from one help; see
 [AMD_HIP.md](AMD_HIP.md#strata-poly-on-amd-beta).
 
 ### Will it run on a 6 GB card, or 4 GB?
 
 It has only run on 8 GB cards and up. With a context of 32K, Qwen3.6 takes about 5 GB of VRAM beside its experts,
-Ornith about 4 GB, Gemma 4 about 6 GB, Tiel Coder about 5 GB and LFM2.5 about 4 GB. The attention caches are part
-of that and take their share as a conversation grows, so a short chat leaves more room. On a 6 GB card Ornith and
-LFM2.5 are the ones to try; LFM2.5's caches grow the least, 20 KB a token.
+Ornith about 4 GB, Gemma 4 about 6 GB, Tiel Coder about 5 GB, LFM2.5 about 4 GB, Flint about 4 GB and Kolibri 1
+about 4 GB. The
+attention caches are part of that and take their share as a conversation grows, so a short chat leaves more room.
+On a 6 GB card Ornith and LFM2.5 are the ones to try; LFM2.5's caches grow the least, 20 KB a token.
 That is untested. On 4 GB, none of them leaves room for experts.
 
 ### What about older cards like a GTX 1050?
@@ -80,7 +83,7 @@ This engine helps MoE models that don't fit in VRAM. A dense model like Bonsai u
 token, so there are no experts to split, and the 1-bit Bonsai models already fit on a small card. LFM2.5-8B-A1B
 fits whole on an 8 GB card, so plain llama.cpp is fine there. LFM2.5-24B-A2B, the larger one, runs now
 (`--family lfm25`, [LFM.md](LFM.md)). Bigger MoEs are the good fit. DeepSeek V4 Flash runs now (`--family
-deepseek`, [DEEPSEEK.md](DEEPSEEK.md)), and
+deepseek`, [DEEPSEEK.md](DEEPSEEK.md)), and so does Flint 40B-A2.5B (`--family flint`, [FLINT.md](FLINT.md)).
 Ling-2.6-flash (104B, 7.4B active) is on the list. Requests go in the issues, and the ones people ask for most come
 first.
 
@@ -93,7 +96,24 @@ Their numbers are in the
 weights from the GGUF, so a fine-tune that keeps the architecture of Qwen3.6, Ornith 1.5 or Gemma 4 should run.
 Setup only knows the files it offers. To give it another, put the file in a folder under the name of the size
 closest to it, `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` for a Q4_K_M of Qwen3.6, and run setup with
-`--family qwen36 --model UD-Q4_K_M --gguf-dir <that folder>`.
+`--family qwen36 --model UD-Q4_K_M --gguf-dir <that folder>`. Setup checks that the file is a whole GGUF of the
+family's architecture (`qwen35moe` for Qwen3.6, Ornith 1.5 and Tiel Coder, `gemma4` for Gemma 4), says that it is
+not the file it offers, and uses it as it is; it never deletes a file in that folder. Its RAM and VRAM estimates
+are those of the size whose name the file took.
+
+### How do I remove a model?
+
+There is no command for it. A model's files are these, where `<model>` is the name in its run config's file name
+(`qwen36-ud-q3_k_m` for `strata-qwen36-ud-q3_k_m.json`):
+
+- its folder in `models/` (the same name, in capitals where the file has them): the GGUF, and `mmproj` for pictures
+- `packs/<model>/`: its tokenizer and expert profile
+- `strata-<model>.json` and `strata-<model>.json.bak`: its run config
+- `strata-<model>.log`
+- `run-<model>.bat` or `run-<model>.sh`
+
+`models/` and `packs/` are in the PolyStrata folder unless setup was given another data folder. The engines
+(`engine-poly/`, `engine/`) are shared by every model: keep them.
 
 ### Can I use any GLM 5.3 Flash GGUF?
 
@@ -115,8 +135,17 @@ model, Q3 and Q4 run at about the same speed, so take Q4 if you have the memory.
 
 ### What about NVFP4?
 
-PolyStrata reads GGUF weight types only, so no NVFP4 for now. For GLM, NVFP4 would make the model around 204 GB,
-which doesn't fit in RAM on a normal PC; the 2- and 3-bit GGUFs (79 to 114 GB) are what lets the experts stay in RAM.
+The strata-poly engine reads NVFP4 GGUFs, llama.cpp's NVFP4 type, including files converted from NVIDIA's
+checkpoints that keep a global scale beside each matrix. Setup doesn't offer one yet. On an RTX PRO 6000, Qwen3.6's
+NVFP4 file ran about as fast as UD-Q4_K_M with the whole model in VRAM, and nobody has measured its quality next to
+the Unsloth files. To try one, give strata-poly its path with `--model`. On an RTX 50 card strata-poly reads a
+prompt's NVFP4 matrices on the FP4 tensor cores, with the activations as two FP4 terms: Inkling 2 Mini reads prompts
+1.5 to 1.9 times as fast on an RTX 5090, and its answers keep the same most likely token at 98.5% of the steps
+([inkling.md](models/inkling.md)). `STRATA_PREFILL_NVFP4=fp16` multiplies them as halves instead. The older `w4a4`
+mode is only in an engine built with `-DSTRATA_POLY_MMQ=ON`; its numbers are in [NVFP4.md](NVFP4.md).
+
+For GLM, NVFP4 would make the model around 204 GB, which doesn't fit in RAM on a normal PC; the 2- and 3-bit GGUFs
+(79 to 114 GB) are what lets the experts stay in RAM.
 
 ### Does it work on Windows?
 
@@ -131,13 +160,13 @@ Yes. It serves OpenAI- and Anthropic-compatible APIs on localhost, with tool cal
 `ANTHROPIC_BASE_URL=http://127.0.0.1:8080`. Codex CLI uses the Responses API at `/v1/responses`
 ([setup](DETAILS.md#the-responses-api-and-codex-cli)).
 
-For Claude Code, also add `"anthropic_thinking": "on_request"` and `"fit_max_tokens": true` to
-`strata-<model>.json` and restart. Claude Code first asks for a session title, and without the first setting the
-model thinks that over instead, and runs out of the 512 tokens the request allows before it has a title: 5 s a
-request with Qwen3.6 on an 8 GB laptop ([more](DETAILS.md#using-it)). The second one it needs with the 32K context
-setup suggests: Claude Code asks for
-32,000 tokens of room for the answer in every request, and the server refuses a request when the prompt leaves less
-than that. With the setting the server gives it the room that is left. With `"warm_start": true` as well, the server
+For Claude Code, also add `"anthropic_thinking": "on_request"` to `strata-<model>.json` and restart. Claude Code
+first asks for a session title, and without the setting the model thinks that over instead, and runs out of the 512
+tokens the request allows before it has a title: 5 s a request with Qwen3.6 on an 8 GB laptop
+([more](DETAILS.md#using-it)). Claude Code also asks for 32,000 tokens of room for the answer in every request,
+more than the 32K context setup suggests leaves after the prompt. Since 0.2.17 the server gives it the room that is
+left (`"fit_max_tokens"`, on by default; 0.1.45-poly.10 and earlier refused such a request unless the config set it
+to `true`). `"fit_max_tokens": false` refuses it with a 400 again. With `"warm_start": true` as well, the server
 keeps Claude Code's system prompt and tool list and reads them when it starts, so the first request after a restart
 reads only the rest: 3.5 s instead of 11.1 s in a test.
 
@@ -151,13 +180,17 @@ window says how many messages it left out. Each request is cut again from the fu
 the model has forgotten what was dropped. Claude Code, Codex and OpenCode compact the conversation themselves and do
 not need it. A larger context (`--max-context` in the same file) keeps more of the chat.
 
+If one very long message still does not fit, `"truncate_middle": true` trims the middle of the rendered text prompt,
+keeping its beginning (including the system prompt in a normal-sized prompt) and its newest ending. The setting is off
+by default. It does not truncate prompts containing images.
+
 ### Can the model see what it thought in earlier turns?
 
 With Qwen3.6, Ornith and Tiel Coder, if you ask for it. Their template leaves the thinking of earlier answers out of
 the prompt, so a model that thought of two numbers and said one makes the other up when asked for it later. Add
 `"preserve_thinking": true` to `strata-<model>.json` and restart, or send `"chat_template_kwargs":
 {"preserve_thinking": true}` with a request, as with llama.cpp. The server also remembers the thinking of the
-answers it wrote, so an app that sends an answer back without it (the chat page, Open WebUI) still gets it, as long as
+answers it wrote, so an app that sends an answer back without it (Open WebUI, for example) still gets it, as long as
 the answer's text comes back unchanged.
 
 ### Can several people use one server at once?

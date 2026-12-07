@@ -1,0 +1,69 @@
+Using the PolyStrata server already running at http://127.0.0.1:8099.
+Note: the server runs 1 request(s) at a time (--batch), so 2 clients will partly wait their turn.
+Running the suite (about 3-10 minutes) ...
+warming up (not measured) ...
+  calibrated: about 1.08 tokens per word
+chat: 3 short questions x 3 runs, up to 100 new tokens
+  run 1 q1: decode 87.4 tok/s, first token 0.743 s, 100 tokens
+  run 1 q2: decode 80.7 tok/s, first token 0.796 s, 100 tokens
+  run 1 q3: decode 81.8 tok/s, first token 0.74 s, 100 tokens
+  run 2 q1: decode 98.2 tok/s, first token 0.754 s, 100 tokens
+  run 2 q2: decode 96.5 tok/s, first token 0.704 s, 100 tokens
+  run 2 q3: decode 93.8 tok/s, first token 0.695 s, 100 tokens
+  run 3 q1: decode 107.4 tok/s, first token 0.676 s, 100 tokens
+  run 3 q2: decode 100.2 tok/s, first token 0.731 s, 100 tokens
+  run 3 q3: decode 95.7 tok/s, first token 0.695 s, 100 tokens
+4K prompt: 3 fresh prompts of about 4096 tokens, 24 new tokens
+  run 1: 4019 tokens, prompt 1070.2 tok/s (0 reused), first token 3.796 s
+  run 2: 4019 tokens, prompt 1144.1 tok/s (0 reused), first token 3.948 s
+  run 3: 4019 tokens, prompt 872.8 tok/s (0 reused), first token 4.922 s
+16K prompt: 3 fresh prompts of about 16384 tokens, 24 new tokens
+  run 1: 16058 tokens, prompt 1142.9 tok/s (0 reused), first token 14.357 s
+  run 2: 16058 tokens, prompt 1147.6 tok/s (0 reused), first token 14.521 s
+  run 3: 16058 tokens, prompt 1107.4 tok/s (0 reused), first token 14.833 s
+agent: a session of 6 turns with four tools, x 3 runs (corpus: repo_docs)
+  run 1 turn 0: prompt 609, reused 0, read 609, first token 1.962 s
+  run 1 turn 1: prompt 4138, reused 602, read 3536, first token 4.355 s
+  run 1 turn 2: prompt 5778, reused 4131, read 1647, first token 2.625 s
+  run 1 turn 3: prompt 9139, reused 5771, read 3368, first token 4.514 s
+  run 1 turn 4: prompt 11982, reused 9132, read 2850, first token 4.073 s
+  run 1 turn 5: prompt 14978, reused 11975, read 3003, first token 4.889 s
+  run 2 turn 0: prompt 609, reused 0, read 609, first token 1.672 s
+  run 2 turn 1: prompt 4140, reused 602, read 3538, first token 3.868 s
+  run 2 turn 2: prompt 5780, reused 4133, read 1647, first token 2.627 s
+  run 2 turn 3: prompt 9135, reused 5773, read 3362, first token 4.525 s
+  run 2 turn 4: prompt 11980, reused 9128, read 2852, first token 4.076 s
+  run 2 turn 5: prompt 14976, reused 11973, read 3003, first token 4.855 s
+  run 3 turn 0: prompt 609, reused 0, read 609, first token 1.603 s
+  run 3 turn 1: prompt 4132, reused 602, read 3530, first token 3.938 s
+  run 3 turn 2: prompt 5772, reused 4125, read 1647, first token 2.625 s
+  run 3 turn 3: prompt 9133, reused 5765, read 3368, first token 4.518 s
+  run 3 turn 4: prompt 11978, reused 9126, read 2852, first token 4.071 s
+  run 3 turn 5: prompt 14972, reused 11971, read 3001, first token 4.901 s
+concurrency: 2 requests at once x 3 rounds, 128 new tokens each
+  round 1: 256 tokens in 4.4 s = 57.7 tok/s total
+  round 2: 256 tokens in 4.2 s = 60.9 tok/s total
+  round 3: 256 tokens in 4.3 s = 59.5 tok/s total
+32K prompt: 3 fresh prompts of about 32768 tokens, 24 new tokens
+  run 1: 32049 tokens, prompt 888.7 tok/s (0 reused), first token 36.114 s
+  run 2: 32049 tokens, prompt 888.4 tok/s (0 reused), first token 36.412 s
+  run 3: 32049 tokens, prompt 884.9 tok/s (0 reused), first token 36.596 s
+
+Results (median, range over the runs):
+  chat decode tok/s                     95.70   (80.70 - 107.40, n=9)
+  chat first token (s)                   0.73   (0.68 - 0.80, n=9)
+  4K prompt tok/s                     1070.20   (872.80 - 1144.10, n=3)
+  4K first token (s)                     3.95   (3.80 - 4.92, n=3)
+  16K prompt tok/s                    1142.90   (1107.40 - 1147.60, n=3)
+  16K first token (s)                   14.52   (14.36 - 14.83, n=3)
+  32K prompt tok/s                     888.40   (884.90 - 888.70, n=3)
+  32K first token (s)                   36.41   (36.11 - 36.60, n=3)
+  agent cache hit %                     68.70   (68.69 - 68.70, n=3)
+  agent re-read tokens/session         271.00   (267.00 - 273.00, n=3)
+  agent turn first token (s)             4.08   (2.62 - 4.90, n=15)
+  agent decode tok/s                    91.30   (75.30 - 105.10, n=15)
+  2 clients total tok/s                 59.52   (57.67 - 60.85, n=3)
+
+Report: <job-dir>/results/P11-qwen36-q4km/A/2026-12-06-community-unknown-qwen3-6-35b-a3b-ud-q4-k-m/README.md
+Share it: open a pull request that adds the folder <job-dir>/results/P11-qwen36-q4km/A/2026-12-06-community-unknown-qwen3-6-35b-a3b-ud-q4-k-m (see docs/COMMUNITY_BENCHMARKS.md), or paste README.md into a GitHub issue. Home folders, user and host names and IP addresses are already replaced; read it once before you share it.
+For results other people can compare with, run the standard benchmark: strata bench run (docs/BENCHMARK_PROTOCOL.md).

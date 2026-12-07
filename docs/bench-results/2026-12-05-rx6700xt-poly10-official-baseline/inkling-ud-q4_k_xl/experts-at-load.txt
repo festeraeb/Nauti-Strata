@@ -1,0 +1,21 @@
+load 1 (A-default-run1), engine started 2026-12-05 00:53:49Z:
+  strata-poly: loaded in 24.2 s; 1707 of 3072 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 2 (A-default-run2), engine started 2026-12-05 00:55:05Z:
+  strata-poly: loaded in 12.5 s; 1711 of 3072 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 3 (A-default-run3), engine started 2026-12-05 00:56:09Z:
+  strata-poly: loaded in 12.5 s; 1711 of 3072 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 4 (A-24000-run1), engine started 2026-12-05 00:57:13Z:
+  strata-poly: loaded in 12.5 s; 1710 of 3072 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 5 (A-24000-run2), engine started 2026-12-05 00:58:53Z:
+  strata-poly: loaded in 12.5 s; 1711 of 3072 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 6 (A-24000-run3), engine started 2026-12-05 01:00:34Z:
+  strata-poly: loaded in 12.6 s; 1711 of 3072 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+load 7 (B-strata_bench), engine started 2026-12-05 01:02:15Z:
+  strata-poly: loaded in 12.5 s; 1712 of 3072 routed experts in VRAM (7.4 GiB), 7 CPU threads
+  strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)

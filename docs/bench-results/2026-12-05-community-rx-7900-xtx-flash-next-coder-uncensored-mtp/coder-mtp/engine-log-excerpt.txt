@@ -1,0 +1,11 @@
+[strata] 2026-12-05 20:05:58 engine started: <models>/bin/strata --serve --pack <models>/packs/ista-coder-iq1_m --native <models>/ista-flash-next-coder-iq1_m/IQ1_M/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf --ple-gguf <models>/ista-flash-next-coder-iq1_m/IQ1_M/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00002-of-00002.gguf --expert-profile <PolyStrata>/terminal/data/expert-profile-coder.bin --expert-cache auto --prefill auto:16384 --spec 4 --spec-min-p 0.5 --max-context 262144 --kv int8 --vision --kv-resident 32768 --vram-reserve-mib 1024 --conversation-cache-mib 8192 --conversation-cache-slots 8 --prompt-cache 12 --mtp <models>/packs/qwen38-flash-next-mtp/rt --conversation-cache-min-tokens 1024
+strata generate: native pack: <models>/packs/ista-coder-iq1_m experts (largest blob 2.66 MB), token embedding IQ4_XS in mapped host memory (322 MiB, 0.2 s)
+strata generate: profile <PolyStrata>/terminal/data/expert-profile-coder.bin: 12288 ranked pairs, built for 12288 slots
+strata mtp: draft layer loaded (Q2_0 S2), 835 MiB of VRAM (experts 675, dense 111), files read in 0.33 s (2347 MiB/s)
+strata generate: loaded 23.42 GiB at 4.65 GiB/s
+strata generate: expert cache auto: 17.20 GiB free, 1024 MiB reserved (+218 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 8255 slots
+strata generate: expert cache 8280 slots, 15.76 GiB of VRAM; policy is
+strata generate: pre-filled 8280 of 8280 slots from the profile in 1.2 s (14077 MB/s); slot 0 verified
+strata generate: session is up (engine 0.1.66)
+strata mtp: draft head over 106299 tokens (212.9 MiB)
+strata serve: 986 MiB of VRAM free with everything loaded

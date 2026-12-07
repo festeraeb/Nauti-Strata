@@ -1,0 +1,14 @@
+CHANGES-v2 for poly11-cuda-rtx3060-qwen4-20261206-v2 (made from poly11-cuda-rtx3060-qwen4-20261206, which is unchanged)
+Privacy fix: owner, coordinator and host names replaced with neutral words (owner, coordinator, <host>).
+Nothing else changed. SHA256SUMS regenerated; this file is new. The removed names are not repeated here.
+
+ENV.txt line 1 (host name -> <host>); the line now reads:
+  Host: <host>; Windows 11 Pro 26H2 preview build 10.0.26300
+run/common.ps1 line 1 (host name -> <host>); the line now reads:
+  # Shared helpers for the 2026-12-06 <host> job (dot-sourced).
+run/runtask.ps1 line 4 (host name -> <host>); the line now reads:
+  $tn="<host>-Job20261206-$Name"
+run/runtask.ps1 line 10 (host name -> <host>, owner name -> owner, coordinator name -> coordinator); the line now reads:
+  Register-ScheduledTask -TaskName $tn -Action $a -Principal $p -Settings $s -Description '<host> job 2026-12-06 (owner via coordinator): one-shot, no trigger' -Force | Out-Null
+
+4 lines changed in 3 files, plus SHA256SUMS and this file.

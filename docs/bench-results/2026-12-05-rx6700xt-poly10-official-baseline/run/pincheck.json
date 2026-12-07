@@ -1,0 +1,270 @@
+[
+ {
+  "folder": "qwen36-UD-Q3_K_M",
+  "file": "Qwen3.6-35B-A3B-UD-Q3_K_M.gguf",
+  "symlink": true,
+  "bytes": 17104402720,
+  "sha256": "8966dd0cd8c543c4228490a2a8b0e0814fc4f1e6a8e199ceed4de6754ae7b8e1",
+  "pin": [
+   [
+    17104402720,
+    "8966dd0cd8c543c4228490a2a8b0e0814fc4f1e6a8e199ceed4de6754ae7b8e1"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "groot-Q4_K_M",
+  "file": "GrootTeam_Groot-19B-A3B-261023-Q4_K_M.gguf",
+  "symlink": true,
+  "bytes": 12484339584,
+  "sha256": "c941e12a231b40b8fb9f6ad7f6601878d72db39c2c62aefb185fbe5c7d0c2e29",
+  "pin": [
+   [
+    12484339584,
+    "c941e12a231b40b8fb9f6ad7f6601878d72db39c2c62aefb185fbe5c7d0c2e29"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "groot-Q4_K_M",
+  "file": "mmproj-GrootTeam_Groot-19B-A3B-261023-bf16.gguf",
+  "symlink": true,
+  "bytes": 902822208,
+  "sha256": "0140cef0473d63595a030c68b75b2c8d110bb623bb12ae5993c0cfdfb2d2b0a7",
+  "pin": [
+   [
+    902822208,
+    "0140cef0473d63595a030c68b75b2c8d110bb623bb12ae5993c0cfdfb2d2b0a7"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-QAT-UD-Q4_K_XL",
+  "file": "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
+  "symlink": true,
+  "bytes": 14249047104,
+  "sha256": "a7c5bc715f5ff8e99a3e8901ce7d2b42b402c669bf24f7c5250747633d0f5891",
+  "pin": [
+   [
+    14249047104,
+    "a7c5bc715f5ff8e99a3e8901ce7d2b42b402c669bf24f7c5250747633d0f5891"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-QAT-UD-Q4_K_XL",
+  "file": "mmproj-F16.gguf",
+  "symlink": true,
+  "bytes": 1193058784,
+  "sha256": "d00f211a7d4f7fb19bd9b75d8e9342eccffb5920b08fd9562167560fdfcc5dd1",
+  "pin": [
+   [
+    899283584,
+    "71f3cbc1f7cc0f30d09d41cfa924c0060827ebc33bf15ace7e86661e856f0160"
+   ],
+   [
+    908724544,
+    "39db176176a904b101f5173a4f03e785990f9279f94ab373c4fd629ae7011817"
+   ],
+   [
+    1193058784,
+    "d00f211a7d4f7fb19bd9b75d8e9342eccffb5920b08fd9562167560fdfcc5dd1"
+   ],
+   [
+    639348160,
+    "3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f"
+   ],
+   [
+    1193058784,
+    "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-QAT-UD-Q4_K_XL",
+  "file": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "symlink": true,
+  "bytes": 461785600,
+  "sha256": "75f58e20c32281d1adc086c0569d53f147e8d81a7b8493cf4a73a028415f67af",
+  "pin": [
+   [
+    461785600,
+    "75f58e20c32281d1adc086c0569d53f147e8d81a7b8493cf4a73a028415f67af"
+   ],
+   [
+    461766816,
+    "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "qwen4-UD-Q4_K_XL",
+  "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "symlink": true,
+  "bytes": 24719106144,
+  "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+  "pin": [
+   [
+    24719106144,
+    "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "qwen4-UD-Q4_K_XL",
+  "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+  "symlink": true,
+  "bytes": 11520258240,
+  "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+  "pin": [
+   [
+    11520258240,
+    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "qwen36-UD-Q4_K_M",
+  "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+  "symlink": true,
+  "bytes": 22663387424,
+  "sha256": "0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b",
+  "pin": [
+   [
+    22663387424,
+    "0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "ornith-APEX-I-COMPACT",
+  "file": "Ornith-1.5-35B-A3B-APEX-MTP-I-Compact.gguf",
+  "symlink": true,
+  "bytes": 17437861408,
+  "sha256": "67e6cdff678e67180d3cd4eef55277277563319057de287b8855c4d1fbff4165",
+  "pin": [
+   [
+    17437861408,
+    "67e6cdff678e67180d3cd4eef55277277563319057de287b8855c4d1fbff4165"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "tiel-UD-Q3_K_XL",
+  "file": "Tiel-Coder-35B-A3B-MTP-UD-Q3_K_XL.gguf",
+  "symlink": true,
+  "bytes": 17234935648,
+  "sha256": "46b8fbeba6e888c9a101e49cc717baa9bb8dfa0d203ec7b3185288159543ec14",
+  "pin": [
+   [
+    17234935648,
+    "46b8fbeba6e888c9a101e49cc717baa9bb8dfa0d203ec7b3185288159543ec14"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-UD-Q3_K_M",
+  "file": "gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
+  "symlink": true,
+  "bytes": 12728497888,
+  "sha256": "811882f6df81c8ea204a5d382f196d6bd601245091786912d4c70df41cdfa052",
+  "pin": [
+   [
+    12728497888,
+    "811882f6df81c8ea204a5d382f196d6bd601245091786912d4c70df41cdfa052"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-UD-Q3_K_M",
+  "file": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "symlink": false,
+  "bytes": 461766816,
+  "sha256": "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b",
+  "pin": [
+   [
+    461785600,
+    "75f58e20c32281d1adc086c0569d53f147e8d81a7b8493cf4a73a028415f67af"
+   ],
+   [
+    461766816,
+    "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-UD-Q4_K_M",
+  "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "symlink": true,
+  "bytes": 16947541728,
+  "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+  "pin": [
+   [
+    16947541728,
+    "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-UD-Q4_K_M",
+  "file": "mmproj-F16.gguf",
+  "symlink": true,
+  "bytes": 1193058784,
+  "sha256": "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f",
+  "pin": [
+   [
+    899283584,
+    "71f3cbc1f7cc0f30d09d41cfa924c0060827ebc33bf15ace7e86661e856f0160"
+   ],
+   [
+    908724544,
+    "39db176176a904b101f5173a4f03e785990f9279f94ab373c4fd629ae7011817"
+   ],
+   [
+    1193058784,
+    "d00f211a7d4f7fb19bd9b75d8e9342eccffb5920b08fd9562167560fdfcc5dd1"
+   ],
+   [
+    639348160,
+    "3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f"
+   ],
+   [
+    1193058784,
+    "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f"
+   ]
+  ],
+  "result": "MATCH"
+ },
+ {
+  "folder": "gemma4-UD-Q4_K_M",
+  "file": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+  "symlink": true,
+  "bytes": 461766816,
+  "sha256": "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b",
+  "pin": [
+   [
+    461785600,
+    "75f58e20c32281d1adc086c0569d53f147e8d81a7b8493cf4a73a028415f67af"
+   ],
+   [
+    461766816,
+    "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b"
+   ]
+  ],
+  "result": "MATCH"
+ }
+]

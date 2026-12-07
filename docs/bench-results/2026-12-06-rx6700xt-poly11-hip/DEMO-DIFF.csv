@@ -1,0 +1,61 @@
+comparison,config,against,prompt,part,result,first_differing_char,similarity_ratio,tokens_config,tokens_against
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),1-coding,reasoning,differs,247,0.734,694,763
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),1-coding,answer,differs,84,0.634,520,550
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),1-coding,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),2-concept,reasoning,differs,47,0.176,118,833
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),2-concept,answer,differs,2,0.426,269,256
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),2-concept,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),3-logic,reasoning,differs,141,0.942,94,92
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),3-logic,answer,differs,69,0.46,309,351
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),3-logic,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),4-summary,reasoning,identical,,1.0,9,9
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),4-summary,answer,differs,223,0.859,96,96
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),4-summary,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),5-toolcall,reasoning,identical,,1.0,11,11
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),5-toolcall,answer,identical,,1.0,0,0
+poly.11 vs poly.10 (last night),P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl (last night),5-toolcall,tool_calls,identical,,,1,1
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),1-coding,reasoning,differs,247,0.539,694,1033
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),1-coding,answer,differs,105,0.578,520,610
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),1-coding,tool_calls,identical,,,0,0
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),2-concept,reasoning,differs,92,0.704,118,131
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),2-concept,answer,differs,37,0.508,269,260
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),2-concept,tool_calls,identical,,,0,0
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),3-logic,reasoning,differs,141,0.99,94,94
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),3-logic,answer,differs,239,0.718,309,367
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),3-logic,tool_calls,identical,,,0,0
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),4-summary,reasoning,identical,,1.0,9,9
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),4-summary,answer,differs,174,0.829,96,100
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),4-summary,tool_calls,identical,,,0,0
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),5-toolcall,reasoning,identical,,1.0,11,11
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),5-toolcall,answer,identical,,1.0,0,0
+"poly.11 vs poly.10 (today, same start profile)",P11-qwen4-q4kxl,poly.10 P-qwen4-q4kxl-ts0 (today),5-toolcall,tool_calls,identical,,,1,1
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),1-coding,reasoning,differs,339,0.66,1033,763
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),1-coding,answer,differs,84,0.729,610,550
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),1-coding,tool_calls,identical,,,0,0
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),2-concept,reasoning,differs,47,0.161,131,833
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),2-concept,answer,differs,2,0.383,260,256
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),2-concept,tool_calls,identical,,,0,0
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),3-logic,reasoning,differs,164,0.952,94,92
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),3-logic,answer,differs,69,0.503,367,351
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),3-logic,tool_calls,identical,,,0,0
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),4-summary,reasoning,identical,,1.0,9,9
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),4-summary,answer,differs,174,0.919,100,96
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),4-summary,tool_calls,identical,,,0,0
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),5-toolcall,reasoning,identical,,1.0,11,11
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),5-toolcall,answer,identical,,1.0,0,0
+poly.10 rerun drift (noise reference),poly.10 P-qwen4-q4kxl-ts0 (today),poly.10 P-qwen4-q4kxl (last night),5-toolcall,tool_calls,identical,,,1,1
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),1-coding,reasoning,differs,381,0.45,2704,2830
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),1-coding,answer,differs,294,0.781,397,395
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),1-coding,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),2-concept,reasoning,differs,472,0.407,2902,1900
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),2-concept,answer,differs,62,0.429,194,181
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),2-concept,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),3-logic,reasoning,differs,42,0.494,1622,1584
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),3-logic,answer,differs,112,0.813,201,192
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),3-logic,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),4-summary,reasoning,differs,291,0.633,1058,858
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),4-summary,answer,differs,92,0.707,58,49
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),4-summary,tool_calls,identical,,,0,0
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),5-toolcall,reasoning,differs,108,0.572,638,406
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),5-toolcall,answer,identical,,1.0,0,0
+poly.11 vs poly.10 (last night),P11-qwen36-q4km,poly.10 P-qwen36-q4km (last night),5-toolcall,tool_calls,identical,,,1,1

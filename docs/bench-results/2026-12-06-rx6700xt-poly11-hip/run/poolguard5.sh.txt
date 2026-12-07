@@ -1,0 +1,13 @@
+#!/bin/bash
+# <host> thin-pool guard for <container> <bench-unit> (transient): writes the pool % into <container> every 15 s; >= 97%: fstrim <container>, then stop the job if still >= 97%.
+L=<path>; J=<job-dir>
+sleep 20
+while pct exec 104 -- systemctl is-active -q <bench-unit>; do
+  p=$(lvs --noheadings -o data_percent pve/data | tr -d " "); pct exec 104 -- sh -c "echo $p > $J/pool-pct.txt"; pi=${p%.*}
+  if [ "$pi" -ge 97 ]; then echo "$(date -u +%T) p11: pool $p% >= 97: fstrim <container>" >> $L; pct fstrim 104 >> $L 2>&1
+    p=$(lvs --noheadings -o data_percent pve/data | tr -d " "); pi=${p%.*}
+    if [ "$pi" -ge 97 ]; then echo "$(date -u +%T) p11: pool still $p%: stopping" >> $L
+      pct exec 104 -- bash -c "echo \"POOLGUARD \$(date -u +%T): pool $p% >= 97% after fstrim; job stopped\" >> $J/results/FAILURES-raw.txt; systemctl stop <bench-unit> <bench-unit>; env -i HOME=<path> PATH=/usr/bin:/bin <path> launch --stop"; exit 0; fi; fi
+  sleep 15
+done
+echo "$(date -u +%T) p11 ended; poolguard5 exits" >> $L

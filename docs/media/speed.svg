@@ -1,62 +1,85 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 450" width="960" height="450" role="img" aria-label="Writing speed in tokens per second. Laptop with an 8 GB card: LFM2.5-24B-A2B 70 to 73, Qwen3.6-35B-A3B 94 to 100, Gemma 4 26B-A4B 92 to 93, Ornith 1.5 76 to 82, Tiel Coder 35B-A3B 83, MiniCPM-V 4.7 64. Workstation with a 32 GB card: LFM2.5-24B-A2B 480 to 485, Qwen3.6-35B-A3B 394 to 395, Gemma 4 26B-A4B 353 to 356, Ornith 1.5 316 to 319, Tiel Coder 35B-A3B 337 to 345, MiniCPM-V 4.7 308 to 311, GLM 5.3 Flash 59 to 66, DeepSeek V4 Flash 56."><title>Writing speed of the eight added models, tokens per second</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 628" width="960" height="628" role="img" aria-label="Tokens per second while writing an answer, 0.2.20. Laptop: RTX 4070 Laptop (8 GB), 32 GB RAM: LFM2.5-24B-A2B 86, Flint 40B-A2.5B 64, Qwen3.6-35B-A3B 106, Clover-35B-A3B 83, Ornith 1.5 87, Gemma 4 26B-A4B 92, Tiel Coder 35B-A3B 89, MiniCPM-V 4.7 79, Kolibri 1 66, Inkling 2 Mini 53, Groot 19B-A3B 97. RTX 4090 D (24 GB): LFM2.5-24B-A2B 365, Flint 40B-A2.5B 166, Qwen3.6-35B-A3B 374, Clover-35B-A3B 250, Ornith 1.5 273, Gemma 4 26B-A4B 281, Tiel Coder 35B-A3B 311, MiniCPM-V 4.7 263, Kolibri 1 157, Inkling 2 Mini 221, Groot 19B-A3B 330">
+<title>Tokens per second while writing an answer: 0.2.20</title>
 <style>
 text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
 .h{font-size:21px;font-weight:700;fill:#f2f4f7}
 .s{font-size:13px;fill:#98a2b3}
 .p{font-size:14px;font-weight:600;fill:#d0d5dd}
-.m{font-size:14px;fill:#e4e7ec}
-.v{font-size:14px;font-weight:700;fill:#f2f4f7}
-.t{fill:#1d2939}
+.m{font-size:13px;fill:#e4e7ec}
+.o{font-size:12px;fill:#98a2b3}
+.v{font-size:13px;font-weight:700;fill:#f2f4f7}
 </style>
-<rect width="960" height="450" rx="14" fill="#101828"/>
+<rect width="960" height="628" rx="14" fill="#101828"/>
 <text x="32" y="46" class="h">Tokens per second while writing an answer</text>
-<text x="32" y="68" class="s">in a short chat, the first size of each model</text>
-
-<text x="32" y="110" class="p">Laptop: RTX 4070 Laptop (8 GB), 32 GB RAM</text>
-<text x="32" y="150" class="m">LFM2.5-24B-A2B</text>
-<rect x="176" y="136" width="240" height="18" rx="4" class="t"/><rect x="176" y="136" width="143" height="18" rx="4" fill="#b79cff"/>
-<text x="424" y="150" class="v">70-73</text>
-<text x="32" y="184" class="m">Qwen3.6-35B-A3B</text>
-<rect x="176" y="170" width="240" height="18" rx="4" class="t"/><rect x="176" y="170" width="194" height="18" rx="4" fill="#7c9cff"/>
-<text x="424" y="184" class="v">94-100</text>
-<text x="32" y="218" class="m">Gemma 4 26B-A4B</text>
-<rect x="176" y="204" width="240" height="18" rx="4" class="t"/><rect x="176" y="204" width="185" height="18" rx="4" fill="#5ad1a4"/>
-<text x="424" y="218" class="v">92-93</text>
-<text x="32" y="252" class="m">Ornith 1.5</text>
-<rect x="176" y="238" width="240" height="18" rx="4" class="t"/><rect x="176" y="238" width="158" height="18" rx="4" fill="#f5b25c"/>
-<text x="424" y="252" class="v">76-82</text>
-<text x="32" y="286" class="m">Tiel Coder 35B-A3B</text>
-<rect x="176" y="272" width="240" height="18" rx="4" class="t"/><rect x="176" y="272" width="166" height="18" rx="4" fill="#67d4e6"/>
-<text x="424" y="286" class="v">83</text>
-<text x="32" y="320" class="m">MiniCPM-V 4.7</text>
-<rect x="176" y="306" width="240" height="18" rx="4" class="t"/><rect x="176" y="306" width="128" height="18" rx="4" fill="#ff8f7a"/>
-<text x="424" y="320" class="v">64</text>
-<text x="32" y="354" class="s">The card holds part of the experts, the CPU computes the rest.</text>
-
-<text x="512" y="110" class="p">Workstation: RTX 5090 (32 GB)</text>
-<text x="512" y="150" class="m">LFM2.5-24B-A2B</text>
-<rect x="656" y="136" width="216" height="18" rx="4" class="t"/><rect x="656" y="136" width="208" height="18" rx="4" fill="#b79cff"/>
-<text x="880" y="150" class="v">480-485</text>
-<text x="512" y="184" class="m">Qwen3.6-35B-A3B</text>
-<rect x="656" y="170" width="216" height="18" rx="4" class="t"/><rect x="656" y="170" width="170" height="18" rx="4" fill="#7c9cff"/>
-<text x="880" y="184" class="v">394-395</text>
-<text x="512" y="218" class="m">Gemma 4 26B-A4B</text>
-<rect x="656" y="204" width="216" height="18" rx="4" class="t"/><rect x="656" y="204" width="153" height="18" rx="4" fill="#5ad1a4"/>
-<text x="880" y="218" class="v">353-356</text>
-<text x="512" y="252" class="m">Ornith 1.5</text>
-<rect x="656" y="238" width="216" height="18" rx="4" class="t"/><rect x="656" y="238" width="137" height="18" rx="4" fill="#f5b25c"/>
-<text x="880" y="252" class="v">316-319</text>
-<text x="512" y="286" class="m">Tiel Coder 35B-A3B</text>
-<rect x="656" y="272" width="216" height="18" rx="4" class="t"/><rect x="656" y="272" width="147" height="18" rx="4" fill="#67d4e6"/>
-<text x="880" y="286" class="v">337-345</text>
-<text x="512" y="320" class="m">MiniCPM-V 4.7</text>
-<rect x="656" y="306" width="216" height="18" rx="4" class="t"/><rect x="656" y="306" width="134" height="18" rx="4" fill="#ff8f7a"/>
-<text x="880" y="320" class="v">308-311</text>
-<text x="512" y="354" class="m">GLM 5.3 Flash</text>
-<rect x="656" y="340" width="216" height="18" rx="4" class="t"/><rect x="656" y="340" width="27" height="18" rx="4" fill="#e88bd0"/>
-<text x="880" y="354" class="v">59-66</text>
-<text x="512" y="388" class="m">DeepSeek V4 Flash</text>
-<rect x="656" y="374" width="216" height="18" rx="4" class="t"/><rect x="656" y="374" width="24" height="18" rx="4" fill="#9db4cc"/>
-<text x="880" y="388" class="v">56</text>
-<text x="512" y="418" class="s">GLM and DeepSeek are files of 79 to 114 GB, mostly kept in RAM.</text>
+<text x="32" y="68" class="s">in a short chat, the fastest of three runs</text>
+<text x="32" y="102" class="p">Laptop: RTX 4070 Laptop (8 GB), 32 GB RAM</text>
+<text x="32" y="134" class="m">LFM2.5-24B-A2B</text>
+<rect x="160" y="124" width="210.9" height="14" rx="3" fill="#12b76a"/>
+<text x="376.9" y="136" class="v">86</text>
+<text x="32" y="174" class="m">Flint 40B-A2.5B</text>
+<rect x="160" y="164" width="157.0" height="14" rx="3" fill="#12b76a"/>
+<text x="323.0" y="176" class="v">64</text>
+<text x="32" y="214" class="m">Qwen3.6-35B-A3B</text>
+<rect x="160" y="204" width="260.0" height="14" rx="3" fill="#12b76a"/>
+<text x="426.0" y="216" class="v">106</text>
+<text x="32" y="254" class="m">Clover-35B-A3B</text>
+<rect x="160" y="244" width="203.6" height="14" rx="3" fill="#12b76a"/>
+<text x="369.6" y="256" class="v">83</text>
+<text x="32" y="294" class="m">Ornith 1.5</text>
+<rect x="160" y="284" width="213.4" height="14" rx="3" fill="#12b76a"/>
+<text x="379.4" y="296" class="v">87</text>
+<text x="32" y="334" class="m">Gemma 4 26B-A4B</text>
+<rect x="160" y="324" width="225.7" height="14" rx="3" fill="#12b76a"/>
+<text x="391.7" y="336" class="v">92</text>
+<text x="32" y="374" class="m">Tiel Coder 35B-A3B</text>
+<rect x="160" y="364" width="218.3" height="14" rx="3" fill="#12b76a"/>
+<text x="384.3" y="376" class="v">89</text>
+<text x="32" y="414" class="m">MiniCPM-V 4.7</text>
+<rect x="160" y="404" width="193.8" height="14" rx="3" fill="#12b76a"/>
+<text x="359.8" y="416" class="v">79</text>
+<text x="32" y="454" class="m">Kolibri 1</text>
+<rect x="160" y="444" width="161.9" height="14" rx="3" fill="#12b76a"/>
+<text x="327.9" y="456" class="v">66</text>
+<text x="32" y="494" class="m">Inkling 2 Mini</text>
+<rect x="160" y="484" width="130.0" height="14" rx="3" fill="#12b76a"/>
+<text x="296.0" y="496" class="v">53</text>
+<text x="32" y="534" class="m">Groot 19B-A3B</text>
+<rect x="160" y="524" width="237.9" height="14" rx="3" fill="#12b76a"/>
+<text x="403.9" y="536" class="v">97</text>
+<text x="496" y="102" class="p">RTX 4090 D (24 GB)</text>
+<text x="496" y="134" class="m">LFM2.5-24B-A2B</text>
+<rect x="624" y="124" width="253.7" height="14" rx="3" fill="#12b76a"/>
+<text x="883.7" y="136" class="v">365</text>
+<text x="496" y="174" class="m">Flint 40B-A2.5B</text>
+<rect x="624" y="164" width="115.4" height="14" rx="3" fill="#12b76a"/>
+<text x="745.4" y="176" class="v">166</text>
+<text x="496" y="214" class="m">Qwen3.6-35B-A3B</text>
+<rect x="624" y="204" width="260.0" height="14" rx="3" fill="#12b76a"/>
+<text x="890.0" y="216" class="v">374</text>
+<text x="496" y="254" class="m">Clover-35B-A3B</text>
+<rect x="624" y="244" width="173.8" height="14" rx="3" fill="#12b76a"/>
+<text x="803.8" y="256" class="v">250</text>
+<text x="496" y="294" class="m">Ornith 1.5</text>
+<rect x="624" y="284" width="189.8" height="14" rx="3" fill="#12b76a"/>
+<text x="819.8" y="296" class="v">273</text>
+<text x="496" y="334" class="m">Gemma 4 26B-A4B</text>
+<rect x="624" y="324" width="195.3" height="14" rx="3" fill="#12b76a"/>
+<text x="825.3" y="336" class="v">281</text>
+<text x="496" y="374" class="m">Tiel Coder 35B-A3B</text>
+<rect x="624" y="364" width="216.2" height="14" rx="3" fill="#12b76a"/>
+<text x="846.2" y="376" class="v">311</text>
+<text x="496" y="414" class="m">MiniCPM-V 4.7</text>
+<rect x="624" y="404" width="182.8" height="14" rx="3" fill="#12b76a"/>
+<text x="812.8" y="416" class="v">263</text>
+<text x="496" y="454" class="m">Kolibri 1</text>
+<rect x="624" y="444" width="109.1" height="14" rx="3" fill="#12b76a"/>
+<text x="739.1" y="456" class="v">157</text>
+<text x="496" y="494" class="m">Inkling 2 Mini</text>
+<rect x="624" y="484" width="153.6" height="14" rx="3" fill="#12b76a"/>
+<text x="783.6" y="496" class="v">221</text>
+<text x="496" y="534" class="m">Groot 19B-A3B</text>
+<rect x="624" y="524" width="229.4" height="14" rx="3" fill="#12b76a"/>
+<text x="859.4" y="536" class="v">330</text>
+<text x="32" y="588" class="s">Measured with python polystrata.py benchmark --prompt-tokens 24000. The laptop holds part of the</text>
+<text x="32" y="606" class="s">experts on the card and computes the rest on the CPU; the RTX 4090 D holds more of them. Every size and condition: each model's page.</text>
 </svg>

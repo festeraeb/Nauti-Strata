@@ -1,0 +1,12 @@
+# card-level package check, 2026-12-06T06:29:27Z, first load of the poly.11 rdna2 engine on a physical RX 6700 XT (gfx1031)
+engine: {"source":"release-hip","backend":"hip","platform":"linux-x64","family":"rdna2","version":"0.1.66","archs":["gfx1030","gfx1031","gfx1032"],"rocm":"10.2.0a20260930","hipblaslt_version":100500,"vision":"none","lib_dirs":["rocm/lib"],"src":"e46c569f3d3b738d","portable":true}
+health: {"status": "ok", "max_context": 65536, "model": "qwen4-35b-a3b-ud-q4_k_xl", "images": false, "api_key": false, "image_generation": false, "api_monitor": false, "loaded": true, "service": "strata"}
+--- engine log, load lines:
+[strata] 2026-12-06 06:29:20 engine started: <polystrata-checkout>/terminal/engine-poly/strata-poly --serve --model <polystrata-data>/models/qwen4-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 65536 --expert-profile <polystrata-data>/packs/qwen4-ud-q4_k_xl/expert-profile.txt --conversation-cache-mib auto --kv-whole
+strata-poly: GPU device 0 of 1: no integrated device, all 1 device(s) are kept
+strata-poly: loaded in 6.6 s; 3197 of 10496 routed experts in VRAM (6.1 GiB), 7 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+--- short chat (temperature 0, max_tokens 64, thinking off):
+{"id": "chatcmpl-b259e47f96a749d2b309b110", "object": "chat.completion", "created": 1796538567, "model": "qwen4-35b-a3b-ud-q4_k_xl", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ready"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 30, "completion_tokens": 2, "total_tokens": 32, "prompt_tokens_details": {"cached_tokens": 0}}, "timings": {"cache_n": 0, "prompt_n": 30, "prompt_ms": 469.6, "prompt_per_token_ms": 15.653, "prompt_per_second": 63.9, "predicted_n": 2, "predicted_ms": 58.8, "predicted_per_token_ms": 29.4, "predicted_per_second": 34.0, "draft_n": 1, "draft_n_accepted": 0}}
+--- error scan of the engine log so far:
+--- vision: none in this package (BUILD.json vision none; setup: images off on AMD); no vision smoke possible
