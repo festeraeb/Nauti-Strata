@@ -15,6 +15,7 @@
 #pragma once
 
 #include "cpu_experts.hpp"
+#include "host_res_alloc.hpp"
 #include "strata/poly/kernels.hpp"
 #include "strata/poly/vram_budget.hpp"
 
@@ -1004,6 +1005,8 @@ protected:
     /// coherent (hipHostMallocCoherent), so the card never reads it from a cache; on CUDA all pinned memory is.
     void* hmalloc(size_t bytes, const char* what, bool live = false);
     void hfree(void* p);
+    void alloc_h_res(int need_rows, size_t r_bytes);
+    void free_h_res() noexcept;
     std::vector<uint8_t> ram_keep(const std::vector<float>* lately = nullptr) const;
     bool read_file(uint8_t* dst, const uint8_t* src, size_t n, bool copy = false) const;
     /// A write into VRAM, on st_.  Every one of them goes through these two or is an async call on a stream of
@@ -1246,8 +1249,7 @@ protected:
     bool carry_lent_ = false;
     float* carry_take(size_t bytes, size_t most);
     void carry_give();
-    float* h_res_ = nullptr;  ///< h_res_rows_ tokens' rows, pinned: as many as the longest read so far that needed it
-    int h_res_rows_ = 0;
+    HostResBuffer h_res_buf_; ///< read()'s host residual rows: pinned first, pageable fallback when pinning fails
     void* rs_ = nullptr;      ///< the stream of those copies
     void* ev_in_[2] = {};     ///< marks a call's rows in each half of r_
     void* ev_out_[2] = {};    ///< marks the card done with a call in each half

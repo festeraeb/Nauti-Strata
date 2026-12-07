@@ -1009,6 +1009,7 @@ Engine::~Engine() {
     vmm_free(work_map_);
     for (unsigned long long h : vpool_) cuMemRelease(h);   // the pool goes back to the card with the engine
     vpool_.clear();
+    free_h_res();
     for (void* p : host_allocs_) cudaFreeHost(p);
     for (void* e : {ev_stage_[0], ev_stage_[1], ev_ahead_, ev_free_, ev_slot_free_[0], ev_slot_free_[1], ev_slot_ready_[0],
                     ev_slot_ready_[1], ev_in_[0], ev_in_[1], ev_out_[0], ev_out_[1], ev_hr_, ev_saved_, ev_bell_})
@@ -1084,6 +1085,38 @@ void Engine::hfree(void* p) {
     if (!p) return;
     host_allocs_.erase(std::find(host_allocs_.begin(), host_allocs_.end(), p));
     ck(cudaFreeHost(p), "freeing pinned memory");
+}
+
+void Engine::free_h_res() noexcept {
+    h_res_buf_.release(
+        [](void* p) {
+            if (cudaFreeHost(p) != cudaSuccess) cudaGetLastError();
+        },
+        [](void* p) { std::free(p); });
+}
+
+void Engine::alloc_h_res(int need_rows, size_t r_bytes) {
+    h_res_buf_.ensure(
+        need_rows, read_rows_, r_bytes,
+        [](void** p, size_t bytes) -> int {
+            const cudaError_t e = cudaMallocHost(p, bytes);
+            if (e != cudaSuccess) {
+                cudaGetLastError();
+                *p = nullptr;
+            }
+            return (int) e;
+        },
+        [](void* p) {
+            if (cudaFreeHost(p) != cudaSuccess) cudaGetLastError();
+        },
+        [](size_t bytes) -> void* { return std::malloc(bytes); },
+        [](void* p) { std::free(p); },
+        [](size_t bytes, int err) {
+            std::fprintf(stderr,
+                         "strata-poly: prompt residual buffer (%.1f MiB): pinned memory unavailable (%s), "
+                         "using pageable host memory\n",
+                         (double) bytes / (1 << 20), cudaGetErrorString((cudaError_t) err));
+        });
 }
 
 // A write into VRAM and a run of zeros in it, both on st_.
@@ -5245,6 +5278,7 @@ void Engine::save_state(uint8_t* dst) {
     if (h_state_bytes_ < bytes) {
         hfree(h_state_);
         h_state_ = nullptr;
+        h_state_bytes_ = 0;
         h_state_ = (uint8_t*) hmalloc(bytes, "pinned memory");
         h_state_bytes_ = bytes;
     }
@@ -5580,9 +5614,7 @@ void Engine::trim() {
                     drop_pages);
         }
     }
-    hfree(h_res_);
-    h_res_ = nullptr;
-    h_res_rows_ = 0;
+    free_h_res();
 #if !defined(STRATA_GPU_METAL)
     if (h_bell_ && n_swap_ == 0 && d_use_) {   // the doorbell's picks into the profile, which follow() does with swaps
         const size_t count = layers_.size() * (size_t) n_expert_;
@@ -5630,11 +5662,9 @@ size_t Engine::shrink_host_ram() {
         }
         h_marks_.clear();
         marks_wanted_ = 0;
-        if (h_res_) {
-            freed += (size_t) h_res_rows_ * (size_t) streams() * (size_t) n_embd_ * sizeof(float);
-            hfree(h_res_);
-            h_res_ = nullptr;
-            h_res_rows_ = 0;
+        if (h_res_buf_.ptr) {
+            freed += h_res_buf_.bytes;
+            free_h_res();
         }
     }
     const size_t ne = (size_t) n_expert_;
@@ -8507,6 +8537,7 @@ void Engine::build_mirror() {
         // portable: a worker has no card of its own (cudaSetDevice())
         if (m.registered && cudaHostRegister(m.base, m.bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) !=
                                 cudaSuccess) {
+            cudaGetLastError();
             host_free(m.base);
             failed = true;
             return;
@@ -8745,23 +8776,34 @@ void Engine::lock_loop() {
             if (slots[c].empty() && !failed) {
                 const size_t n = std::max<size_t>(1, (size_t(32) << 20) / stride);
                 MirrorPiece m{nullptr, n * stride, mirror_registered_};
-                if (m.registered) {
-                    m.base = host_alloc(m.bytes);
-                    if (m.base && cudaHostRegister(m.base, m.bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) !=
-                                      cudaSuccess) {
-                        host_free(m.base);
+                constexpr size_t kLockLoopHeadroom = size_t(4) << 30;
+                const size_t floor_bytes = std::max<size_t>((size_t) host_min_free_bytes_, kLockLoopHeadroom);
+                if (lock_loop_has_headroom(ram_available(), floor_bytes, m.bytes)) {
+                    if (m.registered) {
+                        m.base = host_alloc(m.bytes);
+                        if (m.base) {
+                            const bool overlaps = host_range_overlaps_registered(mirror_blocks_, m.base, m.bytes) ||
+                                                  host_range_overlaps_registered(lock_blocks_, m.base, m.bytes);
+                            if (overlaps ||
+                                cudaHostRegister(m.base, m.bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) !=
+                                    cudaSuccess) {
+                                cudaGetLastError();
+                                host_free(m.base);
+                                m.base = nullptr;
+                            }
+                        }
+                    } else if (cudaMallocHost((void**) &m.base, m.bytes) != cudaSuccess) {
+                        cudaGetLastError();
                         m.base = nullptr;
                     }
-                } else if (cudaMallocHost((void**) &m.base, m.bytes) != cudaSuccess) {
-                    m.base = nullptr;
-                }
-                if (m.base) {
-                    lock_blocks_.push_back(m);
-                    for (size_t i = n; i > 0; --i) slots[c].push_back(m.base + (i - 1) * stride);
-                    grown += m.bytes;
-                } else {
-                    cudaGetLastError();
-                    failed = true;
+                    if (m.base) {
+                        lock_blocks_.push_back(m);
+                        for (size_t i = n; i > 0; --i) slots[c].push_back(m.base + (i - 1) * stride);
+                        grown += m.bytes;
+                    } else {
+                        cudaGetLastError();
+                        failed = true;
+                    }
                 }
             }
             if (slots[c].empty()) {
@@ -10855,9 +10897,11 @@ float* Engine::pass_rows(int n) {
     if (h_pass_rows_ < n) {
         hfree(h_pass_);
         h_pass_ = nullptr;
-        h_pass_rows_ = std::max(n, rows_);
-        h_pass_ = (float*) hmalloc((size_t) h_pass_rows_ * (streams() + carry_rows()) * n_embd_ * sizeof(float),
+        h_pass_rows_ = 0;
+        const int want = std::max(n, rows_);
+        h_pass_ = (float*) hmalloc((size_t) want * (streams() + carry_rows()) * n_embd_ * sizeof(float),
                                    "pinned memory");
+        h_pass_rows_ = want;
     }
     return h_pass_;
 }
@@ -11272,13 +11316,9 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
     float* const r0 = r_;
     const int64_t pos0 = pos_;
     const bool host = n_packs > 2;
-    if (host && h_res_rows_ < all) {   // for this read's tokens and some more, so that a longer one seldom asks again
-        hfree(h_res_);
-        h_res_ = nullptr;
-        h_res_rows_ = std::min(read_rows_, (all + 4095) / 4096 * 4096);
-        h_res_ = (float*) hmalloc((size_t) h_res_rows_ * r_bytes, "pinned memory");
-    }
-    const auto home = [&](int p) { return h_res_ + (size_t) packs_[(size_t) p].at * r_row; };
+    if (host && (!h_res_buf_.ptr || h_res_buf_.rows < all))
+        alloc_h_res(all, r_bytes);
+    const auto home = [&](int p) { return h_res_buf_.ptr + (size_t) packs_[(size_t) p].at * r_row; };
     const auto half = [&](int p) { return r0 + (size_t) (host ? p % 2 : p) * part; };
     // pack p's rows back into its half of r_, behind whatever the stream has there of the half's last pack
     const auto fetch = [&](int p) {
@@ -11432,7 +11472,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
     r_ = r0;
     pos_ = pos0;
     if (next_) {
-        next_->pass_ = host ? h_res_ : h_pass_;
+        next_->pass_ = host ? h_res_buf_.ptr : h_pass_;
         next_->pass_at_ = pos0;
         std::vector<Mark> on(marks, marks + n_marks);   // the next card's part of each state is after this one's
         for (Mark& m : on)

@@ -34,6 +34,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(sparse_logits_test src/poly/sparse_logits_test.cpp)
   target_include_directories(sparse_logits_test PRIVATE src/poly)
   add_test(NAME sparse_logits_test COMMAND sparse_logits_test)
+  add_executable(poly_host_res_alloc_test src/poly/host_res_alloc_test.cpp)
+  target_include_directories(poly_host_res_alloc_test PRIVATE src/poly)
+  add_test(NAME poly_host_res_alloc_test COMMAND poly_host_res_alloc_test)
 
 endif()
 
