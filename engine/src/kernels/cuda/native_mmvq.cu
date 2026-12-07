@@ -238,7 +238,7 @@ __global__ void native_swiglu_quantize_q8_1_kernel(const float* __restrict__ gat
 // --use_fast_math).  Then every thread of the block takes values, a warp 32 of one Q8_1 block, and quantizes them as
 // native_quantize_q8_1_kernel does: more threads than the sum's make the row's quantization fewer steps.
 template<int SUM>
-__launch_bounds__(256, 1)
+__launch_bounds__(1024, 1)
 __global__ void native_add_rms_norm_q8_1_kernel(float* __restrict__ x, const float* __restrict__ add,
                                                 const float* __restrict__ w, float* __restrict__ y,
                                                 Q81Block* __restrict__ yq, int n, float eps) {
@@ -3712,7 +3712,7 @@ void native_add_rms_norm_q8_1(float* x, const float* add, const float* w, float*
     if (rows < 1) return;
     const auto s = static_cast<cudaStream_t>(stream);
     auto* q = static_cast<Q81Block*>(y_q8_1);
-    const int block = std::max(threads, std::min(256, n));   // n is a multiple of 32, and so is this
+    const int block = std::max(threads, std::min(1024, n));   // n is a multiple of 32, and so is this
     switch (threads) {
     case 128: native_add_rms_norm_q8_1_kernel<128><<<rows, block, 0, s>>>(x, add, w, y, q, n, eps); break;
     case 256: native_add_rms_norm_q8_1_kernel<256><<<rows, block, 0, s>>>(x, add, w, y, q, n, eps); break;
