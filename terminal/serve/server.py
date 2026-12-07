@@ -5464,7 +5464,7 @@ class Service:
         ctx = self.reported_ctx()
         # the context size under the names other APIs use too (vLLM's max_model_len, OpenRouter's context_length), so
         # a client that sizes its window from /v1/models reads it
-        model = {"id": self.model, "object": "model", "status": {"value": "loaded"},
+        model = {"id": self.model, "object": "model", "owned_by": "polystrata", "status": {"value": "loaded"},
                  "max_model_len": ctx, "context_length": ctx, "max_context_length": ctx, "meta": {"n_ctx": ctx},
                  "architecture": {"input_modalities": ["text", "image"] if self.vision is not None or self.has_vision() else ["text"],
                                   "output_modalities": ["text"]}}

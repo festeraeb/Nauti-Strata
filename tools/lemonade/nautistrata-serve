@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""nautistrata-serve: the process Lemonade's `nautistrata` backend starts.
+
+    nautistrata-serve --model MODEL.gguf --port N --gpu INDEX [--ctx TOKENS] [--host ADDR]
+
+It writes strata-poly's run config for the GGUF and then replaces itself with Nauti-Strata's OpenAI
+server (terminal/serve/server.py), which starts strata-poly and answers /health, /v1/models and
+/v1/chat/completions on the port Lemonade picked.
+
+Bundle layout (relative to this file's real path, <root>/bin/nautistrata-serve):
+    <root>/bin/strata-poly        the engine
+    <root>/cuda12-libs/           libcudart / libcublas / libcublasLt .so.12 (optional; the host driver is enough)
+    <root>/terminal/              serve/, tools/, ... from the Nauti-Strata repo
+    <root>/venv/                  Python venv with terminal/requirements.txt (install.sh makes it; else system python3)
+
+The tokenizer is written from the GGUF itself (terminal/tools/strata_tokenizer.py extract) into
+~/.cache/nautistrata/; a `tokenizer/` folder beside the GGUF, or NAUTISTRATA_TOKENIZER, overrides that.
+Environment: NAUTISTRATA_CTX (default 8192), NAUTISTRATA_THREADS (CPU threads for experts that are not in VRAM).
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="nautistrata-serve")
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--gpu", default="0")
+    ap.add_argument("--ctx", type=int, default=int(os.environ.get("NAUTISTRATA_CTX", "8192")))
+    ap.add_argument("--host", default="127.0.0.1")
+    a, extra = ap.parse_known_args()
+
+    root = Path(__file__).resolve().parent.parent
+    exe = root / "bin" / "strata-poly"
+    server = root / "terminal" / "serve" / "server.py"
+    for p in (exe, server):
+        if not p.exists():
+            print(f"[nautistrata-serve] missing {p}", file=sys.stderr)
+            return 2
+    gguf = Path(os.path.abspath(a.model))      # not resolved: a symlinked GGUF keeps its own folder
+    if not gguf.is_file():
+        print(f"[nautistrata-serve] not a file: {gguf}", file=sys.stderr)
+        return 2
+    venv_py = root / "venv" / "bin" / "python"      # made by install.sh from terminal/requirements.txt
+    py = str(venv_py) if venv_py.exists() else (sys.executable or "python3")
+    state = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") / "nautistrata"
+    state.mkdir(parents=True, exist_ok=True)
+    # Tokenizer: NAUTISTRATA_TOKENIZER, else a `tokenizer/` folder beside the GGUF, else written from the GGUF itself.
+    tok = Path(os.environ.get("NAUTISTRATA_TOKENIZER") or gguf.parent / "tokenizer")
+    if not (tok / "token_type.json").exists():
+        out = state / ("tok-" + gguf.stem)
+        tok = out / "tokenizer"
+        if not (tok / "token_type.json").exists():
+            code = ("import sys; sys.path.insert(0, %r); import strata_tokenizer as S; S.extract(%r, %r)"
+                    % (str(root / "terminal" / "tools"), str(gguf), str(out)))
+            r = subprocess.run([py, "-c", code], capture_output=True, text=True)
+            if r.returncode != 0 or not (tok / "token_type.json").exists():
+                print("[nautistrata-serve] could not write the tokenizer from the GGUF:\n" + r.stderr[-800:], file=sys.stderr)
+                return 2
+    libs = root / "cuda12-libs"
+    engine_args = ["--model", str(gguf), "--max-context", str(a.ctx)]
+    if os.environ.get("NAUTISTRATA_THREADS"):
+        engine_args += ["--threads", os.environ["NAUTISTRATA_THREADS"]]
+    cfg = {
+        "exe": str(exe),
+        "args": engine_args + extra,
+        "cwd": str(gguf.parent),
+        "tokenizer": str(tok),
+        "model_name": gguf.stem,
+        "display_name": gguf.stem + " (Nauti-Strata)",
+        "lib_dirs": [str(libs)] if libs.is_dir() else [],
+        "host": a.host,
+        "port": a.port,
+        "gpu": [int(a.gpu)],
+        "gpus_asked": True,
+        "cuda": 12,
+    }
+    cfg_path = state / f"strata-lemonade-{a.port}.json"
+    cfg_path.write_text(json.dumps(cfg, indent=1))
+    env = dict(os.environ)
+    env.setdefault("STRATA_ENGINE_READY_S", "1800")
+    env.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    os.execve(py, [py, str(server), "--engine", "strata", "--config", str(cfg_path),
+                   "--host", a.host, "--port", str(a.port)], env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
