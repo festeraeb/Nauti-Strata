@@ -4,6 +4,7 @@
 #include "quantized.hpp"
 #include "launch.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -130,7 +131,10 @@ static void gemv(const void* w, const float* x, float* y, int ni, int no, int gr
                              4ULL * size_t(ni) * size_t(rows) * size_t(no / group), 4ULL * size_t(no) * size_t(rows)};
     if (group == no && (ni & 3) == 0 && ni >= 512 && rows <= 8 && gpu::metal::optimize()) {
         a.count = uint64_t(rows);
-        launch(rows == 1 ? "poly_gemv_v4_1" : "poly_gemv_v4_r8", a, stream, {uint32_t(no), 1, 1}, 128,
+        const char* kname = rows == 1 ? "poly_gemv_v4_1" :
+                            (rows == 2 ? "poly_gemv_v4_r2" :
+                            (rows <= 4 ? "poly_gemv_v4_r4" : "poly_gemv_v4_r8"));
+        launch(kname, a, stream, {uint32_t(no), 1, 1}, 128,
                {a.p, 3, true, nullptr, modes, sizes});
         return;
     }
@@ -304,6 +308,27 @@ void expert_weights(float* w,const float* scale,const int32_t* ids,int rows,void
     expert_rows(nullptr,w,1,rows,sc,1,0,s);
 }
 void moe_sum(const float* x,const float* w,float* acc,int n,int used,int rows,void* s) {
+    if (n <= 0 || rows <= 0 || used <= 0) return;
+    if ((n & 3) == 0 && ((reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(acc)) & 15u) == 0 &&
+        gpu::metal::optimize()) {
+        const int n4 = n >> 2;
+        const uint64_t count4 = uint64_t(n4) * uint64_t(rows);
+        BasicArgs a{{x, w, acc, nullptr}};
+        a.n = n4; a.stride = used; a.count = count4;
+        if (__builtin_expect(gpu::metal::prof_level() > 0, 0)) {
+            const uint64_t b = 4ULL * uint64_t(n) * uint64_t(rows) * (uint64_t(used) + 2ULL)
+                             + 4ULL * uint64_t(used) * uint64_t(rows);
+            gpu::metal::prof_push_hint({gpu::metal::ProfCat::NormElem, b, 2ULL * uint64_t(n) * uint64_t(rows) * uint64_t(used)});
+        }
+        const gpu::metal::Access modes[3] = {gpu::metal::Access::R, gpu::metal::Access::R, gpu::metal::Access::RW};
+        const size_t sizes[3] = {4ULL * size_t(n) * size_t(rows) * size_t(used),
+                                 4ULL * size_t(rows) * size_t(used),
+                                 4ULL * size_t(n) * size_t(rows)};
+        const uint32_t threads = 64u;
+        launch("poly_moe_sum_v4", a, s, {uint32_t((count4 + threads - 1u) / threads), 1, 1}, threads,
+               {a.p, 3, true, nullptr, modes, sizes});
+        return;
+    }
     BasicArgs a{{x,w,acc}}; a.n=n; a.stride=used; a.count=uint64_t(n)*rows; a.kind=7; element(a,s);
 }
 void mul_sigmoid(float* acc,const float* g,int n,int rows,int stride,bool one,void* s) {

@@ -1,5 +1,6 @@
 #include "strata/poly/kernels.hpp"
 #include "strata/gpu/runtime.hpp"
+#include "strata/gpu/metal.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -57,6 +58,81 @@ int main() {
         ck(g::stream_synchronize(stream)); auto y=dy.read(n);
         for(int i=0;i<n;++i) fails+=!near(y[i],2*std::tanh((.75*x[i]+bias[i])/2));
     }
+    // Extended parity: poly_gemv_v4_1 / r2 / r4 / r8 (group == no, ni == 2048) with NaN-initialized output
+    {
+        const int ni = 2048, no = 257;
+        std::vector<float> wf(size_t(no) * ni);
+        for (size_t i = 0; i < wf.size(); ++i) wf[i] = std::cos(double(i) * 0.17) * 0.025f;
+        std::vector<uint16_t> wbf(wf.size());
+        std::vector<float> wf_bf(wf.size());
+        for (size_t i = 0; i < wf.size(); ++i) {
+            uint32_t u; std::memcpy(&u, &wf[i], 4);
+            wbf[i] = uint16_t(u >> 16);
+            u &= 0xffff0000u;
+            std::memcpy(&wf_bf[i], &u, 4);
+        }
+        Dev dwf(wf.size() * 4), dwbf(wbf.size() * 2);
+        dwf.put(wf.data(), wf.size() * 4);
+        dwbf.put(wbf.data(), wbf.size() * 2);
+        for (bool opt : {false, true}) {
+            g::metal::set_optimize(opt);
+            for (int rows : {1, 2, 3, 4, 5, 8}) {
+                std::vector<float> x(size_t(rows) * ni);
+                for (size_t i = 0; i < x.size(); ++i) x[i] = std::sin(double(i) * 0.31 + rows);
+                std::vector<float> nan_y(size_t(rows) * no, NAN);
+                Dev dx(x.size() * 4), dy(nan_y.size() * 4);
+                dx.put(x.data(), x.size() * 4);
+                for (int bf = 0; bf < 2; ++bf) {
+                    dy.put(nan_y.data(), nan_y.size() * 4);
+                    if (bf) p::gemv_bf16(static_cast<uint16_t*>(dwbf.ptr), dx.f(), dy.f(), ni, no, no, rows, stream);
+                    else p::gemv_f32(dwf.f(), dx.f(), dy.f(), ni, no, no, rows, stream);
+                    ck(g::stream_synchronize(stream));
+                    auto y = dy.read(size_t(rows) * no);
+                    const auto& wr = bf ? wf_bf : wf;
+                    for (int r = 0; r < rows; ++r) {
+                        for (int o = 0; o < no; ++o) {
+                            double sum = 0;
+                            for (int i = 0; i < ni; ++i) sum += double(wr[size_t(o) * ni + i]) * x[size_t(r) * ni + i];
+                            fails += !near(y[size_t(r) * no + o], sum);
+                        }
+                    }
+                }
+            }
+        }
+        g::metal::set_optimize(true);
+    }
+    // Extended parity: moe_sum (vectorized poly_moe_sum_v4 K=8 fast path, general K, and scalar fallback)
+    for (bool opt : {false, true}) {
+        g::metal::set_optimize(opt);
+        for (int n : {17, 256, 2048}) {
+            for (int used : {1, 4, 8, 10}) {
+                for (int rows : {1, 2, 4}) {
+                    std::vector<float> x(size_t(rows) * used * n);
+                    std::vector<float> w(size_t(rows) * used);
+                    std::vector<float> acc0(size_t(rows) * n);
+                    for (size_t i = 0; i < x.size(); ++i) x[i] = std::sin(double(i) * 0.23 + used);
+                    for (size_t i = 0; i < w.size(); ++i) w[i] = 0.1f + 0.07f * std::cos(double(i) * 0.51);
+                    for (size_t i = 0; i < acc0.size(); ++i) acc0[i] = std::cos(double(i) * 0.13) * 0.5f;
+                    Dev dx(x.size() * 4), dw(w.size() * 4), dacc(acc0.size() * 4);
+                    dx.put(x.data(), x.size() * 4);
+                    dw.put(w.data(), w.size() * 4);
+                    dacc.put(acc0.data(), acc0.size() * 4);
+                    p::moe_sum(dx.f(), dw.f(), dacc.f(), n, used, rows, stream);
+                    ck(g::stream_synchronize(stream));
+                    auto got = dacc.read(acc0.size());
+                    for (int r = 0; r < rows; ++r) {
+                        for (int c = 0; c < n; ++c) {
+                            double ref = acc0[size_t(r) * n + c];
+                            for (int k = 0; k < used; ++k)
+                                ref += double(w[size_t(r) * used + k]) * x[size_t(r * used + k) * n + c];
+                            fails += !near(got[size_t(r) * n + c], ref);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    g::metal::set_optimize(true);
     ck(g::stream_destroy(stream));
     std::printf("poly basic CPU-reference mismatches: %d\n",fails);
     return fails ? 1 : 0;

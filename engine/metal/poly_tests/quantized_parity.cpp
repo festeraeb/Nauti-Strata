@@ -684,6 +684,145 @@ int main(){
                 bad += compare(dy1.read(size_t(n1)), cpu_ref(n0, n1, 1), lbl, 1e-3f);
             }
         }
+        // (d) BW2 multi-row & odd-tail parity for Q6_K/Q5_K/Q4_K/Q8_0:
+        // Covers rows in {1,2,3,4,5,8} and non-multiple-of-4/8/16/64 no in {1,3,17,255,257,1025,2051}
+        // (exercising both fast_r2/r3/r4/r8 and mma256 with NaN-initialized output + OOB guard floats),
+        // plus Q8_0 ni=288 (multiple of 32, non-multiple of 256) and native_mmvq_many_rows with total>=2048.
+        {
+            const int bni = 512, bno_max = 2051, kPad = 64;
+            const float kGuard = -123456.75f;
+            auto bx = values(size_t(8) * bni, 0.7f);
+            Buffer dbx(bx), bq(k::native_q8_1_bytes(bni, 8));
+            k::native_quantize_q8_1(dbx.as(), bq.ptr, bni, 8, stream);
+            ck(g::stream_synchronize(stream));
+            auto bqb = bq.read<uint8_t>(k::native_q8_1_bytes(bni, 8));
+            std::vector<float> bxq(bx.size());
+            for (size_t i = 0; i < bx.size(); ++i) {
+                _Float16 d; std::memcpy(&d, bqb.data() + (i / 32) * 36, 2);
+                bxq[i] = float(d) * reinterpret_cast<int8_t*>(bqb.data())[(i / 32) * 36 + 4 + i % 32];
+            }
+            auto bwf = values(size_t(bno_max) * bni, 0.4f);
+            std::vector<float> bimp(bni, 1.0f);
+
+            for (int t : {14, 13, 12, 8}) {
+                auto gt = ggml_type(t);
+                ggml_quantize_init(gt);
+                const size_t wb = k::native_mmvq_weight_bytes(t, bni, bno_max);
+                const size_t rb = wb / size_t(bno_max);
+                std::vector<uint8_t> packed(wb);
+                ggml_quantize_chunk(gt, bwf.data(), packed.data(), 0, bno_max, bni, bimp.data());
+                std::vector<float> dwf(bwf.size());
+                ggml_get_type_traits(gt)->to_float(packed.data(), dwf.data(), dwf.size());
+                Buffer dw(wb);
+                dw.put(packed.data(), wb);
+
+                // Precompute full [8, bno_max] CPU reference once per type
+                std::vector<float> ref_all(size_t(8) * bno_max);
+                for (int r = 0; r < 8; ++r) {
+                    for (int o = 0; o < bno_max; ++o) {
+                        double acc = 0.0;
+                        for (int i = 0; i < bni; ++i)
+                            acc += double(dwf[size_t(o) * bni + i]) * bxq[size_t(r) * bni + i];
+                        ref_all[size_t(r) * bno_max + o] = float(acc);
+                    }
+                }
+
+                for (int no : {1, 3, 17, 255, 257, 1025, 2051}) {
+                    for (int rows : {1, 2, 3, 4, 5, 8}) {
+                        const size_t out_n = size_t(rows) * no;
+                        std::vector<float> init(out_n + kPad, NAN);
+                        for (int p = 0; p < kPad; ++p) init[out_n + p] = kGuard;
+                        Buffer dy(init.size() * 4);
+                        dy.put(init.data(), init.size() * 4);
+                        k::native_mmvq(t, dw.ptr, bq.ptr, dy.as(), bni, no, rows, stream);
+                        ck(g::stream_synchronize(stream));
+                        auto got_full = dy.read(init.size());
+                        int oob = 0;
+                        for (int p = 0; p < kPad; ++p) if (got_full[out_n + p] != kGuard) ++oob;
+                        if (oob) { std::printf("FAIL: bw2 %s no=%d r=%d wrote %d OOB guard floats\n", ggml_type_name(gt), no, rows, oob); bad += oob; }
+                        std::vector<float> got(got_full.begin(), got_full.begin() + ptrdiff_t(out_n));
+                        std::vector<float> ref(out_n);
+                        for (int r = 0; r < rows; ++r)
+                            std::copy_n(ref_all.data() + size_t(r) * bno_max, no, ref.data() + size_t(r) * no);
+                        char lbl[96];
+                        std::snprintf(lbl, sizeof(lbl), "bw2 %s no=%d r=%d", ggml_type_name(gt), no, rows);
+                        bad += compare(got, ref, lbl, 1e-3f);
+                    }
+                }
+
+                // native_mmvq_many_rows with total >= 2048 (mma256 + kind=9 odd tails: {1025, 1026})
+                for (int rows : {2, 3, 4, 5, 8}) {
+                    const int n0 = 1025, n1 = 1026;
+                    std::vector<float> i0(size_t(rows) * n0 + kPad, NAN), i1(size_t(rows) * n1 + kPad, NAN);
+                    for (int p = 0; p < kPad; ++p) { i0[size_t(rows) * n0 + p] = kGuard; i1[size_t(rows) * n1 + p] = kGuard; }
+                    Buffer dy0(i0.size() * 4), dy1(i1.size() * 4);
+                    dy0.put(i0.data(), i0.size() * 4); dy1.put(i1.data(), i1.size() * 4);
+                    k::NativeMmvqMany m{};
+                    m.count = 2;
+                    m.w[0] = dw.ptr; m.w[1] = static_cast<uint8_t*>(dw.ptr) + size_t(n0) * rb;
+                    m.x_q8_1[0] = bq.ptr; m.x_q8_1[1] = bq.ptr;
+                    m.y[0] = dy0.as(); m.y[1] = dy1.as();
+                    m.n_out[0] = n0; m.n_out[1] = n1;
+                    k::native_mmvq_many_rows(t, m, bni, rows, stream);
+                    ck(g::stream_synchronize(stream));
+                    auto g0 = dy0.read(i0.size()), g1 = dy1.read(i1.size());
+                    for (int p = 0; p < kPad; ++p) {
+                        if (g0[size_t(rows) * n0 + p] != kGuard || g1[size_t(rows) * n1 + p] != kGuard) ++bad;
+                    }
+                    std::vector<float> r0(size_t(rows) * n0), r1(size_t(rows) * n1);
+                    for (int r = 0; r < rows; ++r) {
+                        std::copy_n(ref_all.data() + size_t(r) * bno_max, n0, r0.data() + size_t(r) * n0);
+                        std::copy_n(ref_all.data() + size_t(r) * bno_max + n0, n1, r1.data() + size_t(r) * n1);
+                    }
+                    char lbl[96];
+                    std::snprintf(lbl, sizeof(lbl), "bw2 many_rows %s {1025,1026} r=%d m0", ggml_type_name(gt), rows);
+                    bad += compare(std::vector<float>(g0.begin(), g0.begin() + ptrdiff_t(size_t(rows) * n0)), r0, lbl, 1e-3f);
+                    std::snprintf(lbl, sizeof(lbl), "bw2 many_rows %s {1025,1026} r=%d m1", ggml_type_name(gt), rows);
+                    bad += compare(std::vector<float>(g1.begin(), g1.begin() + ptrdiff_t(size_t(rows) * n1)), r1, lbl, 1e-3f);
+                }
+            }
+
+            // Q8_0 with ni=288 (multiple of 32, NOT multiple of 256)
+            {
+                const int qni = 288, qno_max = 2051;
+                ggml_quantize_init(GGML_TYPE_Q8_0);
+                auto qx = values(size_t(8) * qni, 0.7f);
+                Buffer dqx(qx), qq(k::native_q8_1_bytes(qni, 8));
+                k::native_quantize_q8_1(dqx.as(), qq.ptr, qni, 8, stream);
+                ck(g::stream_synchronize(stream));
+                auto qqb = qq.read<uint8_t>(k::native_q8_1_bytes(qni, 8));
+                std::vector<float> qxq(qx.size());
+                for (size_t i = 0; i < qx.size(); ++i) {
+                    _Float16 d; std::memcpy(&d, qqb.data() + (i / 32) * 36, 2);
+                    qxq[i] = float(d) * reinterpret_cast<int8_t*>(qqb.data())[(i / 32) * 36 + 4 + i % 32];
+                }
+                auto qwf = values(size_t(qno_max) * qni, 0.4f);
+                std::vector<float> qimp(qni, 1.0f);
+                const size_t wb = k::native_mmvq_weight_bytes(GGML_TYPE_Q8_0, qni, qno_max);
+                std::vector<uint8_t> packed(wb);
+                ggml_quantize_chunk(GGML_TYPE_Q8_0, qwf.data(), packed.data(), 0, qno_max, qni, qimp.data());
+                std::vector<float> dwf(qwf.size());
+                ggml_get_type_traits(GGML_TYPE_Q8_0)->to_float(packed.data(), dwf.data(), dwf.size());
+                Buffer dw(wb); dw.put(packed.data(), wb);
+                for (int no : {1, 3, 2051}) {
+                    for (int rows : {1, 2, 3, 4, 5, 8}) {
+                        std::vector<float> init(size_t(rows) * no, NAN);
+                        Buffer dy(init.size() * 4); dy.put(init.data(), init.size() * 4);
+                        k::native_mmvq(GGML_TYPE_Q8_0, dw.ptr, qq.ptr, dy.as(), qni, no, rows, stream);
+                        ck(g::stream_synchronize(stream));
+                        std::vector<float> ref(size_t(rows) * no);
+                        for (int r = 0; r < rows; ++r) for (int o = 0; o < no; ++o) {
+                            double acc = 0.0;
+                            for (int i = 0; i < qni; ++i) acc += double(dwf[size_t(o) * qni + i]) * qxq[size_t(r) * qni + i];
+                            ref[size_t(r) * no + o] = float(acc);
+                        }
+                        char lbl[96];
+                        std::snprintf(lbl, sizeof(lbl), "bw2 q8_0 ni=288 no=%d r=%d", no, rows);
+                        bad += compare(dy.read(ref.size()), ref, lbl, 1e-3f);
+                    }
+                }
+            }
+        }
     }
 
     p::metal_detail::allow_mm_rows(true);

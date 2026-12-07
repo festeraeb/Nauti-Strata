@@ -86,45 +86,81 @@ kernel void poly_gemv_v4_1(constant BasicArgs& a [[buffer(0)]], uint o [[threadg
     if (tid == 0u) a.p[2][o] = partial[0] + partial[1] + partial[2] + partial[3];
 }
 
-kernel void poly_gemv_v4_r8(constant BasicArgs& a [[buffer(0)]], uint o [[threadgroup_position_in_grid]],
-                            uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float partial[8][4];
+template<int MAXR>
+kernel void poly_gemv_v4_r_t(constant BasicArgs& a [[buffer(0)]], uint o [[threadgroup_position_in_grid]],
+                             uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float partial[MAXR][4];
     const uint warp = tid >> 5u, lane = tid & 31u;
     const int n4 = a.n >> 2;
     const int ntok = int(a.count);
     device const float4* x4 = reinterpret_cast<device const float4*>(a.p[1]);
-    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    float acc[MAXR];
+#pragma clang loop unroll(full)
+    for (int t = 0; t < MAXR; ++t) acc[t] = 0.0f;
     if (a.kind) {
         device const ushort4* w4 = reinterpret_cast<device const ushort4*>(a.p[0]) + ulong(o) * ulong(n4);
         for (int i = int(tid); i < n4; i += 128) {
             const ushort4 u = w4[i];
             const float4 wf = float4(as_type<float>(uint(u.x) << 16), as_type<float>(uint(u.y) << 16),
                                      as_type<float>(uint(u.z) << 16), as_type<float>(uint(u.w) << 16));
-            for (int t = 0; t < 8; ++t) {
-                if (t >= ntok) break;
-                acc[t] += dot(wf, x4[ulong(t) * ulong(n4) + uint(i)]);
+#pragma clang loop unroll(full)
+            for (int t = 0; t < MAXR; ++t) {
+                if (MAXR == 2 || t < ntok) acc[t] += dot(wf, x4[ulong(t) * ulong(n4) + uint(i)]);
             }
         }
     } else {
         device const float4* w4 = reinterpret_cast<device const float4*>(a.p[0]) + ulong(o) * ulong(n4);
         for (int i = int(tid); i < n4; i += 128) {
             const float4 wf = w4[i];
-            for (int t = 0; t < 8; ++t) {
-                if (t >= ntok) break;
-                acc[t] += dot(wf, x4[ulong(t) * ulong(n4) + uint(i)]);
+#pragma clang loop unroll(full)
+            for (int t = 0; t < MAXR; ++t) {
+                if (MAXR == 2 || t < ntok) acc[t] += dot(wf, x4[ulong(t) * ulong(n4) + uint(i)]);
             }
         }
     }
-    for (int t = 0; t < 8; ++t) {
-        if (t >= ntok) break;
-        const float ws = simd_sum(acc[t]);
-        if (lane == 0u) partial[t][warp] = ws;
+#pragma clang loop unroll(full)
+    for (int t = 0; t < MAXR; ++t) {
+        if (MAXR == 2 || t < ntok) {
+            const float ws = simd_sum(acc[t]);
+            if (lane == 0u) partial[t][warp] = ws;
+        }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (tid < uint(ntok)) {
         a.p[2][ulong(tid) * ulong(a.rows) + o] =
             partial[tid][0] + partial[tid][1] + partial[tid][2] + partial[tid][3];
     }
+}
+template [[host_name("poly_gemv_v4_r2")]] kernel decltype(poly_gemv_v4_r_t<2>) poly_gemv_v4_r_t<2>;
+template [[host_name("poly_gemv_v4_r4")]] kernel decltype(poly_gemv_v4_r_t<4>) poly_gemv_v4_r_t<4>;
+template [[host_name("poly_gemv_v4_r8")]] kernel decltype(poly_gemv_v4_r_t<8>) poly_gemv_v4_r_t<8>;
+
+kernel void poly_moe_sum_v4(constant BasicArgs& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    if (i >= a.count) return;
+    const uint n4 = uint(a.n);
+    const ulong row = ulong(i) / ulong(n4);
+    const ulong col4 = ulong(i) - row * ulong(n4);
+    device const float4* x4 = reinterpret_cast<device const float4*>(a.p[0]);
+    device const float* w = a.p[1] + row * ulong(a.stride);
+    device float4* acc4 = reinterpret_cast<device float4*>(a.p[2]);
+    float4 sum = float4(0.0f);
+    if (a.stride == 8) {
+        const ulong base = row * 8ul * ulong(n4) + col4;
+        sum = fma(float4(w[0]), x4[base + 0ul * ulong(n4)], sum);
+        sum = fma(float4(w[1]), x4[base + 1ul * ulong(n4)], sum);
+        sum = fma(float4(w[2]), x4[base + 2ul * ulong(n4)], sum);
+        sum = fma(float4(w[3]), x4[base + 3ul * ulong(n4)], sum);
+        sum = fma(float4(w[4]), x4[base + 4ul * ulong(n4)], sum);
+        sum = fma(float4(w[5]), x4[base + 5ul * ulong(n4)], sum);
+        sum = fma(float4(w[6]), x4[base + 6ul * ulong(n4)], sum);
+        sum = fma(float4(w[7]), x4[base + 7ul * ulong(n4)], sum);
+    } else {
+        const ulong base = row * ulong(a.stride) * ulong(n4) + col4;
+        for (int k = 0; k < a.stride; ++k) {
+            sum = fma(float4(w[k]), x4[base + ulong(k) * ulong(n4)], sum);
+        }
+    }
+    acc4[i] += sum;
 }
 
 kernel void poly_elementwise(constant BasicArgs& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
