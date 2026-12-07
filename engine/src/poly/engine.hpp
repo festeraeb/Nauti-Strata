@@ -270,7 +270,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 3;
+constexpr uint32_t kPolyEngineAbiRev = 4;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -585,6 +585,9 @@ public:
     void copy_seq(int from, int to);
     /// Core Engine layout as compiled into engine.cpp (for check_tu_abi() cross-TU verification).
     PolyEngineAbiLayout core_abi_layout() const noexcept;
+    /// Whether this architecture's route_card() applies Options::cache_bias on the card (via slots_moved()),
+    /// allowing bell_on() and picks_like_alone() when --cache-bias > 0.
+    virtual bool card_cache_bias() const { return false; }
 
 protected:
     /// Verifies that the caller's translation unit agrees with engine.cpp on Options/Engine sizes and key offsets.

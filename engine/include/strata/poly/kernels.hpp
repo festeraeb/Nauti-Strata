@@ -279,11 +279,15 @@ void geglu_rows(const float* gate_up, float* out, int n, int rows, void* stream,
 void expert_weights(float* w, const float* scale, const int32_t* ids, int rows, void* stream);
 /// The routing of `rows` tokens from their router scores (n_expert a token, times in_scale), as an architecture's
 /// route() does it on the host: probabilities by `gate` (0 softmax, 1 sigmoid, 2 sqrt(softplus), 3 sigmoid with the
-/// pick on the bare scores), the n_used largest of the probabilities plus `bias` (null: none), the lower expert
-/// first among equals; their weights are the probabilities, with `norm` divided by their sum (ggml's floor under
-/// it), times escale[expert] (null: none), times w_scale (0: not).  ids and w: n_used a token, on the card.  Gate 3
-/// is llama.cpp's SIGMOID_LOGIT_ADD, Kolibri 1's: the weights are sigmoid(scores) and the pick is scores + bias.
+/// pick on the bare scores, 4 softmax over only the chosen experts with the pick on scaled scores + bias), the n_used
+/// largest of the probabilities plus `bias` (null: none), the lower expert first among equals; their weights are the
+/// probabilities, with `norm` divided by their sum (ggml's floor under it), times escale[expert] (null: none), times
+/// w_scale (0: not).  ids and w: n_used a token, on the card.  Gate 3 is llama.cpp's SIGMOID_LOGIT_ADD, Kolibri 1's:
+/// the weights are sigmoid(scores) and the pick is scores + bias.  Gate 4 (kGateSoftmaxLogitAdd) is --cache-bias for
+/// softmax routers: pick Top-K on `logits * in_scale + bias`, then compute final weights via softmax over ONLY the
+/// chosen `n_used` unbiased scaled logits `exp(raw[id_k] - mx_chosen) / sum`, matching CPU Engine::route_cached().
 /// Throws std::invalid_argument past 512 experts.
+inline constexpr int kGateSoftmaxLogitAdd = 4;
 void route_rows(const float* logits, int n_expert, int n_used, int rows, int gate, float in_scale, const float* bias,
                 const float* escale, bool norm, float w_scale, int32_t* ids, float* w, void* stream);
 /// acc[t] += sum over k < n_used of w[t * n_used + k] * x[t * n_used + k], for rows of n values: a token's

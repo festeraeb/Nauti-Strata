@@ -33,6 +33,7 @@ public:
     int64_t whole(int64_t at, int64_t m) const override;
     bool can_fuse_draft() const override;
     int draft_block_cap() const override;
+    bool card_cache_bias() const override { return true; }
 
 protected:
     void load_geometry() override;

@@ -276,10 +276,17 @@ kernel void poly_route(constant RouteArgs& a [[buffer(0)]], uint row [[threadgro
             pick[k]=e<a.experts ? p[k]+(a.bias?a.bias[e]:0): -INFINITY;
             p[k]=e<a.experts ? 1.0f/(1.0f+exp(-p[k])) : -INFINITY;
         }
+    } else if(a.gate==4) {
+        // softmax_logit_add (--cache-bias): pick on scaled raw logits + bias; final weights are softmax over only the
+        // chosen n_used unbiased scaled logits, matching CPU Engine::route_cached()
+        for(int k=0;k<per;++k) {
+            int e=lane+32*k;
+            pick[k]=e<a.experts ? p[k]+(a.bias?a.bias[e]:0.0f) : -INFINITY;
+        }
     } else {
         for(int k=0;k<per;++k) { float x=p[k]; p[k]=a.gate==1 ? 1.0f/(1.0f+exp(-x)) : sqrt(x>20 ? x:log(1.0f+exp(x))); }
     }
-    if(a.gate!=3) for(int k=0;k<per;++k) {
+    if(a.gate!=3 && a.gate!=4) for(int k=0;k<per;++k) {
         int e=lane+32*k;
         pick[k]=e<a.experts ? p[k]+(a.bias?a.bias[e]:0): -INFINITY;
     }
@@ -298,6 +305,15 @@ kernel void poly_route(constant RouteArgs& a [[buffer(0)]], uint row [[threadgro
         }
         sum+=pw;
         if(int(lane)==j) {mine=pw;my_id=at;}
+    }
+    if(a.gate==4) {
+        const bool ok = int(lane) < a.used && my_id >= 0 && my_id < a.experts && isfinite(mine);
+        float mx_c = ok ? mine : -INFINITY;
+        mx_c = simd_max(mx_c);
+        float wc = (ok && isfinite(mx_c)) ? exp(mine - mx_c) : 0.0f;
+        float sum_c = simd_sum(wc);
+        mine = wc;
+        sum = sum_c;
     }
     if(int(lane)>=a.used) return;
     if(my_id<0 || my_id>=a.experts) {

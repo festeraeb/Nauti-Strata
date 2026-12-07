@@ -200,7 +200,7 @@ void conv4_silu(const float* x, float* state, const float* w, float* out, int ch
 void route_rows(const float* logits, int experts, int used, int rows, int gate, float in_scale,
                 const float* bias, const float* escale, bool norm, float w_scale, int32_t* ids, float* weights, void* stream) {
     if (rows <= 0) return;
-    if (experts < 1 || experts > 512 || used < 1 || used > 32 || used > experts || gate < 0 || gate > 3)
+    if (experts < 1 || experts > 512 || used < 1 || used > 32 || used > experts || gate < 0 || gate > 4)
         throw std::invalid_argument("invalid Metal expert routing shape");
     struct Args {
         const void* logits; const void* bias; const void* escale; void* ids; void* weights;

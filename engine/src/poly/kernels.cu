@@ -1414,6 +1414,13 @@ __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int
             pick[k] = e < n_expert ? p[k] + (bias ? bias[e] : 0.0f) : -INFINITY;
             p[k] = e < n_expert ? 1.0f / (1.0f + expf(-p[k])) : -INFINITY;
         }
+    } else if (gate == 4) {   // softmax_logit_add (--cache-bias): pick on scaled raw logits + bias; final weights
+                              // are softmax over only the chosen n_used unbiased scaled logits (Engine::route_cached())
+#pragma unroll
+        for (int k = 0; k < PER; ++k) {
+            const int e = lane + k * WARP;
+            pick[k] = e < n_expert ? p[k] + (bias ? bias[e] : 0.0f) : -INFINITY;
+        }
     } else {
 #pragma unroll
         for (int k = 0; k < PER; ++k) {
@@ -1421,7 +1428,7 @@ __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int
             p[k] = gate == 1 ? 1.0f / (1.0f + expf(-x)) : sqrtf(x > 20.0f ? x : logf(1.0f + expf(x)));
         }
     }
-    if (gate != 3) {
+    if (gate != 3 && gate != 4) {
 #pragma unroll
         for (int k = 0; k < PER; ++k) {
             const int e = lane + k * WARP;
@@ -1436,7 +1443,7 @@ __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int
         const int e = lane + k * WARP;
         if (e < n_expert && !(pick[k] > -INFINITY)) {
             pick[k] = -FLT_MAX;
-            p[k] = 0.0f;
+            p[k] = gate == 4 ? -INFINITY : 0.0f;
         }
     }
     float sum = 0.0f, mine = 0.0f;
@@ -1454,16 +1461,25 @@ __global__ void route_kernel(const float* __restrict__ logits, int n_expert, int
             if (b > best || (b == best && a < at)) best = b, at = a;
         }
         if (at >= n_expert) at = j < n_expert ? j : 0;
-        float pw = 0.0f;
+        float pw = gate == 4 ? -INFINITY : 0.0f;
         if (at < n_expert) {
 #pragma unroll
             for (int k = 0; k < PER; ++k)
                 if (lane + k * WARP == at) pw = p[k], pick[k] = -INFINITY;
             pw = __shfl_sync(0xffffffff, pw, at % WARP, WARP);
-            if (!isfinite(pw)) pw = 0.0f;
+            if (gate != 4 && !isfinite(pw)) pw = 0.0f;
         }
         sum += pw;
         if (lane == j) mine = pw, my_id = at;
+    }
+    if (gate == 4) {
+        const bool ok = lane < n_used && my_id >= 0 && my_id < n_expert && isfinite(mine);
+        float mx_c = ok ? mine : -INFINITY;
+#pragma unroll
+        for (int o = WARP / 2; o > 0; o >>= 1) mx_c = fmaxf(mx_c, __shfl_xor_sync(0xffffffff, mx_c, o, WARP));
+        const float wc = (ok && isfinite(mx_c)) ? expf(mine - mx_c) : 0.0f;
+        mine = wc;
+        sum = warp_sum(wc);
     }
     if (lane >= n_used) return;
     // A degenerate row (all logits -inf or NaN) leaves my_id at the sentinel n_expert: emit in-range id 0 with
