@@ -37,6 +37,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(poly_host_res_alloc_test src/poly/host_res_alloc_test.cpp)
   target_include_directories(poly_host_res_alloc_test PRIVATE src/poly)
   add_test(NAME poly_host_res_alloc_test COMMAND poly_host_res_alloc_test)
+  if(NOT MSVC)
+    add_executable(poly_metal_compat_fp16_test src/poly/metal_compat_fp16_test.cpp)
+    target_include_directories(poly_metal_compat_fp16_test PRIVATE metal/include)
+    add_test(NAME poly_metal_compat_fp16_test COMMAND poly_metal_compat_fp16_test)
+  endif()
 
 endif()
 
