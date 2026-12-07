@@ -1,0 +1,25 @@
+{
+ "tag": "p10-long",
+ "wall_s": 83.87110090255737,
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 101571,
+  "prompt_ms": 79894.3,
+  "prompt_per_token_ms": 0.787,
+  "prompt_per_second": 1271.3,
+  "predicted_n": 128,
+  "predicted_ms": 3211.6,
+  "predicted_per_token_ms": 28.421,
+  "predicted_per_second": 35.2,
+  "draft_n": 54,
+  "draft_n_accepted": 41
+ },
+ "usage": {
+  "prompt_tokens": 101571,
+  "completion_tokens": 128,
+  "total_tokens": 101699,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ }
+}

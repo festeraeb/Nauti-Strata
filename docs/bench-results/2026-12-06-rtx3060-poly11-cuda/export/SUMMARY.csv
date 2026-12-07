@@ -1,0 +1,23 @@
+engine,model,context,tool,case,metric,value,unit
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,chat,decode median,53.7,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,chat,first token median,0.87,s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,prompt-4k,prompt,995.1,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,prompt-4k,first token,4.07,s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,prompt-16k,prompt,1274.2,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,prompt-16k,first token,12.74,s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,prompt-32k,skipped by the tool,,context 32768
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,agent,decode,74.0,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,agent,conversation cache hit,69.03,%
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,agent,turn first token,4.37,s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,strata_bench --clients 2 --long,2 clients,total decode,32.37,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,needle_bench,32k x3 depths,found,3/3,
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,needle_bench ladder,8k/16k/32k x3 depths,found,9/9,48k/60k exceed context
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,polystrata.py benchmark,short,decode,35.7,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,polystrata.py benchmark,short,TTFT,0.526,s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,polystrata.py benchmark,long-2000,prefill,514.4,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,polystrata.py benchmark,long-2000,decode,44.1,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,polystrata.py benchmark,long-8000,prefill,595.2,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,polystrata.py benchmark,long-8000,decode,64.5,tok/s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,run,load,model load,50,s
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,run,whole run,peak VRAM,11556,MiB
+PolyStrata poly.11 / strata-poly 0.1.66,qwen4-35b-a3b-ud-q4_k_xl,32768,run,whole run,min MemAvailable,24.5,GB

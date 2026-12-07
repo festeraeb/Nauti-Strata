@@ -1,0 +1,23 @@
+Benchmark load: 3354 of 10496 routed experts cached in VRAM (6697 MiB), the rest computed on 11 CPU threads;
+conversation cache 8192 MiB x 4 slots; VRAM reserve 1024 MiB; 978 MiB free after load.
+Engine log lines about placement:
+[strata] 2026-12-06 03:06:38 engine started: <poly11>\terminal\engine-poly\strata-poly.exe --serve --model <poly11-data>\models\qwen4-UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <poly11-data>\packs\qwen4-ud-q4_k_xl\expert-profile.txt --conversation-cache-mib auto
+strata-poly: the experts outside VRAM stay in the mapped files: no pinned copy of them on Windows (STRATA_POLY_MIRROR=1 makes one)
+strata-poly: loaded in 46.9 s; 3354 of 10496 routed experts in VRAM (6.5 GiB), 11 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+strata-poly: VRAM pressure guard: dxgi=10324/11302 MiB cuda_free=978 MiB -> arena=6592 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3354 -> 3302 experts (6.44 GiB) for the VRAM free now, 1086 MiB left
+strata-poly: VRAM pressure guard: dxgi=10810/11302 MiB cuda_free=492 MiB -> arena=6592 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10300/11302 MiB cuda_free=1002 MiB -> arena=7104 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10284/11302 MiB cuda_free=1018 MiB -> arena=7040 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 3561 -> 3532 experts (6.87 GiB) for the VRAM free now, 1082 MiB left
+strata-poly: VRAM pressure guard: dxgi=10782/11302 MiB cuda_free=520 MiB -> arena=6528 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10832/11302 MiB cuda_free=470 MiB -> arena=6528 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10832/11302 MiB cuda_free=470 MiB -> arena=7090 MiB vpool=0 MiB released=0 MiB
+strata-poly: conversation cache: parked 1027 tokens in 11.7 ms; parked=1 bytes=161336848 evictions=0
+strata-poly: VRAM pressure guard: dxgi=10836/11302 MiB cuda_free=466 MiB -> arena=6528 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10292/11302 MiB cuda_free=1010 MiB -> arena=7040 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10838/11302 MiB cuda_free=464 MiB -> arena=6464 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10824/11302 MiB cuda_free=478 MiB -> arena=6464 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10824/11302 MiB cuda_free=478 MiB -> arena=6464 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=10824/11302 MiB cuda_free=478 MiB -> arena=6464 MiB vpool=0 MiB released=0 MiB

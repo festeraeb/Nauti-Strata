@@ -1,0 +1,15 @@
+set,length,depth_pct,prompt_tokens,seconds,found
+needle-32k,32k,10,28044,27.4,True
+needle-32k,32k,50,28044,24.4,True
+needle-32k,32k,90,28045,15.3,True
+ladder,8k,10,7325,7.2,True
+ladder,8k,50,7325,6.7,True
+ladder,8k,90,7326,7.1,True
+ladder,16k,10,14378,14.3,True
+ladder,16k,50,14376,10.3,True
+ladder,16k,90,14376,10.4,True
+ladder,32k,10,28044,24.5,True
+ladder,32k,50,28044,14.7,True
+ladder,32k,90,28045,15.0,True
+ladder,48k,,,,not run: beyond context 32768
+ladder,60k,,,,not run: beyond context 32768

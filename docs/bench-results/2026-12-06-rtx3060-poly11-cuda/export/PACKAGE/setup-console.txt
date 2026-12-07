@@ -1,0 +1,155 @@
+linked Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+linked Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+setup start 2026-12-06T02:18:54.5912677-06:00
+PolyStrata - Qwen4-35B-A3B on a normal PC (a GPU + system RAM + CPU)
+  Models you already have in D:\PolyStrata-data stay there; new downloads go to <poly11-data>.
+
+=== Step 1: checking your PC ===
+  [ok] GPU: NVIDIA GeForce RTX 3060, 12.0 GB VRAM, compute capability 8.6, driver 591.59
+  [ok] RAM: 64 GB
+  [ok] CPU: Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz (AVX2)
+  [ok] PCIe: 3.0 x16 (the card supports 4.0, the board 3.0)
+
+=== Step 2: your choices ===
+
+  Qwen4-35B-A3B - Qwen; Dynamic GGUFs by Unsloth: 35B mixture-of-experts (3B active, 256 experts top-8, 40 layers + PLE n-gram table) on the strata-poly engine; fits 16-48 GB PCs with compact thinking and tool calling
+  [ok] model: Qwen4-35B-A3B
+  Its license: Apache 2.0: https://huggingface.co/Qwen/Qwen4-35B-A3B
+
+  1) UD-IQ2_XS  ~2-bit i-quant (Unsloth Dynamic), smallest; fits 16 GB RAM PCs; download 24.5 GB, RAM ~16 GB   <- fits
+  2) UD-Q2_K_XL 2-3-bit i-quant (Unsloth Dynamic), good balance for 20-24 GB RAM; download 27.7 GB, RAM ~20 GB   <- fits
+  3) UD-Q3_K_XL 3-4-bit mixed (Unsloth Dynamic), strong quality for 24-32 GB RAM; download 30.9 GB, RAM ~24 GB   <- fits
+  4) UD-IQ4_XS  ~4-bit i-quant/K-quant mix (Unsloth Dynamic), compact 4-bit; download 32.0 GB, RAM ~24 GB   <- fits
+  5) UD-Q4_K_XL (recommended) 4-6-bit K-quant (Unsloth Dynamic), recommended for 32+ GB RAM; download 36.2 GB, RAM ~32 GB   <- fits
+  6) UD-Q6_K_XL 6-bit K-quant experts with Q8_0 PLE table, near-lossless; download 52.2 GB, RAM ~40 GB   <- fits
+  7) UD-Q8_K_XL 8-bit reference quality (Q8_0 experts + Q8_0 PLE table); download 62.3 GB, RAM ~48 GB   <- fits
+  [ok] size: UD-Q4_K_XL
+
+  Images: Qwen4-35B-A3B can also read pictures (mmproj-BF16.gguf, ~0.9 GB download).
+  [ok] images: off
+
+  Context length = how much text Qwen4-35B-A3B can see at once (trained up to 262,144 tokens).
+  1) 8K tokens
+  2) 32K tokens   (recommended)
+  3) 64K tokens
+  4) 128K tokens
+  [ok] context: 32768 tokens
+  [ok] drafter: embedded MTP layer (native strata-poly)
+
+=== Step 3: Python packages ===
+  Installing numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil ...
+  > <poly11>\terminal\.venv\Scripts\python.exe -m pip install --quiet --disable-pip-version-check numpy==2.5.3; python_version >= "3.12" numpy==2.4.6; python_version == "3.11" numpy==2.2.6; python_version < "3.11" jinja2==3.1.6 regex==2026.9.10 pyyaml==6.0.3 tqdm==4.70.1 requests==2.34.2 pillow==13.0.0; python_version >= "3.11" pillow==12.3.0; python_version < "3.11" psutil==7.2.2 markupsafe==3.0.3 certifi==2026.10.19 truststore==0.10.5; python_version >= "3.10" charset-normalizer==3.5.1 idna==3.20 urllib3==2.8.0 colorama==0.4.6; sys_platform == "win32"
+  [ok] numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil installed
+
+=== Step 4: the strata-poly engine ===
+  Downloading the ready-made strata-poly engine ...
+  [ok] strata-poly engine copied
+  [!]  could not get a SHA-256 for strata-poly-windows-x64-2b4f42c548a8bd87.zip from GitHub (offline, rate limited, or not a release URL), so it was NOT verified. Installing it as it is.
+  Installing NVIDIA CUDA libraries (cuBLAS, CUDA runtime; ~0.4 GB) ...
+  > <poly11>\terminal\.venv\Scripts\python.exe -m pip install --quiet --disable-pip-version-check nvidia-cublas==13.0.2.14 nvidia-cuda-runtime==13.0.96
+  [ok] NVIDIA CUDA libraries (cuBLAS, CUDA runtime; ~0.4 GB) installed
+  [ok] ready-made strata-poly for sm_75, sm_80, sm_86, sm_89, sm_120 (CUDA 13.0)
+  [ok] strata-poly already downloaded for this PC
+  [ok] engine: <poly11>\terminal\engine-poly\strata-poly.exe
+
+=== Step 5: downloading Qwen4-35B-A3B UD-Q4_K_XL ===
+  [ok] Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf already downloaded
+  [ok] Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf already downloaded
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf (SHA-256, 24.7 GB) ...
+
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   0.02 / 24.72 GB (0%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   0.94 / 24.72 GB (3%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   1.86 / 24.72 GB (7%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   2.79 / 24.72 GB (11%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   3.71 / 24.72 GB (14%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   4.63 / 24.72 GB (18%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   5.55 / 24.72 GB (22%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   6.46 / 24.72 GB (26%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   7.37 / 24.72 GB (29%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   8.27 / 24.72 GB (33%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:   9.18 / 24.72 GB (37%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  10.08 / 24.72 GB (40%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  10.99 / 24.72 GB (44%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  11.90 / 24.72 GB (48%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  12.80 / 24.72 GB (51%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  13.71 / 24.72 GB (55%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  14.61 / 24.72 GB (59%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  15.52 / 24.72 GB (62%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  16.42 / 24.72 GB (66%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  17.33 / 24.72 GB (70%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  18.24 / 24.72 GB (73%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  19.14 / 24.72 GB (77%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  20.05 / 24.72 GB (81%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  20.94 / 24.72 GB (84%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  21.84 / 24.72 GB (88%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  22.75 / 24.72 GB (92%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  23.66 / 24.72 GB (95%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:  24.56 / 24.72 GB (99%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf (SHA-256, 11.5 GB) ...
+
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   0.02 / 11.52 GB (0%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   0.92 / 11.52 GB (8%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   1.83 / 11.52 GB (15%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   2.73 / 11.52 GB (23%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   3.64 / 11.52 GB (31%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   4.55 / 11.52 GB (39%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   5.45 / 11.52 GB (47%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   6.38 / 11.52 GB (55%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   7.30 / 11.52 GB (63%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   8.22 / 11.52 GB (71%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:   9.13 / 11.52 GB (79%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:  10.03 / 11.52 GB (87%)   
+  checking Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:  10.82 / 11.52 GB (93%)   
+  [ok] model files present
+
+=== Step 6: preparing the model for PolyStrata ===
+  > <poly11>\terminal\.venv\Scripts\python.exe <poly11>\terminal\tools\strata_tokenizer.py --gguf <poly11-data>\models\qwen4-UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --out <poly11-data>\packs\qwen4-ud-q4_k_xl
+tokenizer/: vocab 248320, merges 247587, pre qwen4, specials {'tokenizer.ggml.eos_token_id': 248046, 'tokenizer.ggml.padding_token_id': 248044}
+  [ok] model prepared: <poly11-data>\packs\qwen4-ud-q4_k_xl
+
+=== Step 7: writing the start script ===
+  [ok] start script: run-qwen4-ud-q4_k_xl.bat
+
+All set.
+  API (OpenAI):     http://127.0.0.1:8099/v1   (any API key; model name: anything)
+  API (Anthropic):  http://127.0.0.1:8099/v1/messages
+  Next time:        just run START-HERE.bat (or run-qwen4-ud-q4_k_xl.bat) - it starts right away
+setup exit 0 2026-12-06T02:21:13.3161292-06:00
+--- strata-qwen4-ud-q4_k_xl.json
+{
+ "exe": "<poly11>\\terminal\\engine-poly\\strata-poly.exe",
+ "args": [
+  "--model",
+  "<poly11-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly11-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ],
+ "cwd": "<poly11>\\terminal",
+ "tokenizer": "<poly11-data>\\packs\\qwen4-ud-q4_k_xl\\tokenizer",
+ "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+ "display_name": "Qwen4-35B-A3B UD-Q4_K_XL",
+ "arch": "qwen4exp",
+ "log": "<poly11>\\terminal\\strata-qwen4-ud-q4_k_xl.log",
+ "lib_dirs": [
+  "<poly11>\\terminal\\.venv\\Lib\\site-packages\\nvidia\\cu13\\bin\\x86_64"
+ ],
+ "port": 8099,
+ "gpu": 0,
+ "gpus_asked": true,
+ "host": "127.0.0.1",
+ "args_written": [
+  "--model",
+  "<poly11-data>\\models\\qwen4-UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "--max-context",
+  "32768",
+  "--expert-profile",
+  "<poly11-data>\\packs\\qwen4-ud-q4_k_xl\\expert-profile.txt",
+  "--conversation-cache-mib",
+  "auto"
+ ]
+}
+run-qwen4-ud-q4_k_xl.bat

@@ -1,0 +1,14 @@
+# card-level package check, 2026-12-06T03:07:26.5955602-06:00, first load of poly.11's Windows CUDA 13 engine on the RTX 3060 (sm_86)
+engine BUILD.json: { "source": "release", "version": "0.1.66", "archs": [ 75, 80, 86, 89, 120 ], "cuda": "13.0", "src": "e46c569f3d3b738d", "vision": "gpu", "vision_src": "ff10911c24d92e04" }
+load to /health loaded: 50 s
+health: {"status":"ok","max_context":32768,"model":"qwen4-35b-a3b-ud-q4_k_xl","images":false,"api_key":false,"image_generation":false,"api_monitor":false,"loaded":true,"service":"strata"}
+--- engine log, load lines:
+[strata] 2026-12-06 03:06:38 engine started: <poly11>\terminal\engine-poly\strata-poly.exe --serve --model <poly11-data>\models\qwen4-UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --max-context 32768 --expert-profile <poly11-data>\packs\qwen4-ud-q4_k_xl\expert-profile.txt --conversation-cache-mib auto
+strata-poly: the experts outside VRAM stay in the mapped files: no pinned copy of them on Windows (STRATA_POLY_MIRROR=1 makes one)
+strata-poly: loaded in 46.9 s; 3354 of 10496 routed experts in VRAM (6.5 GiB), 11 CPU threads
+strata-poly: conversation cache sized from the free RAM: 8192 MiB for up to 4 parked conversations (--conversation-cache-mib N sets it, 0 turns it off)
+--- short chat (temperature 0, max_tokens 64, thinking off):
+{"id": "chatcmpl-25cd0ef730e64be99aea38bc", "object": "chat.completion", "created": 1796548046, "model": "qwen4-35b-a3b-ud-q4_k_xl", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ready"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 30, "completion_tokens": 2, "total_tokens": 32, "prompt_tokens_details": {"cached_tokens": 0}}, "timings": {"cache_n": 0, "prompt_n": 30, "prompt_ms": 42595.8, "prompt_per_token_ms": 1419.86, "prompt_per_second": 0.7, "predicted_n": 2, "predicted_ms": 761.4, "predicted_per_token_ms": 380.7, "predicted_per_second": 2.6, "draft_n": 1, "draft_n_accepted": 0}}
+reply: [ready]
+--- engine log error scan so far:
+none

@@ -1,0 +1,9 @@
+No failures: no OOM, CUDA error, crash, garbage output or low RAM. No error lines in engine.log
+(only informational "VRAM pressure guard" lines).
+Notes:
+- strata_bench skipped its 32K prompt case itself: the recommended context is 32768.
+- needle ladder 48k and 60k not run: they do not fit a 32768 context (8k/16k/32k ran, 9/9).
+- The job runner could not read the tools' exit codes (PowerShell Start-Process returned none); each tool's result was
+  judged from its own output files, which are all complete.
+- At the end the graceful taskkill of the server tree was refused ("can only be terminated forcefully"), so the runner
+  used taskkill /F on its own server PID tree; no process was left running.
